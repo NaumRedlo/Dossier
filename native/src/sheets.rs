@@ -526,17 +526,28 @@ fn holder_card<'a>(ground: &Ground<'a>, at: usize, person: &'a Person, earned: O
         .into()
 }
 
-fn waiting_card<'a>(ground: &Ground<'a>, you: &'a Person, left: Option<u32>) -> Element<'a, Message> {
+fn waiting_card<'a>(ground: &Ground<'a>, you: &'a Person) -> Element<'a, Message> {
     let w = ground.words;
     let k = ui::fade();
     let name = row![text(you.name.clone()).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(INK)), chip(w.t("score-you"), YOURS)].spacing(6).align_y(iced::Center);
-    let left = left.map_or(String::new(), |left| w.with("title-left", &[("n", w.lang().group(u64::from(left)))]));
-    let inside = column![ui::fading(0.45, || screen::face(ground, you, 52.0)), container(name).clip(true), caption(w.t("title-not-yet")), mono(left, 12.0, MUTED, false)].spacing(6).align_x(iced::Center).width(Length::Fill);
+    let inside = column![ui::fading(0.45, || screen::face(ground, you, 52.0)), container(name).clip(true), caption(w.t("title-not-yet"))].spacing(6).align_x(iced::Center).width(Length::Fill);
     container(inside)
         .padding([14, 10])
         .width(Length::Fill)
         .style(move |_| container::Style { border: Border { color: crate::theme::outline(Color::from_rgba(0.353, 0.137, 0.149, k)), width: 1.0, radius: 14.0.into() }, ..container::Style::default() })
         .into()
+}
+
+pub(crate) fn title_progress<'a>(w: &Words, current: u32, target: u32) -> Element<'a, Message> {
+    let remaining = match target - current {
+        0 => w.t("title-progress-pending"),
+        left => w.with("title-left", &[("n", w.lang().group(u64::from(left)))]),
+    };
+    column![
+        row![mono(w.of(u64::from(current), u64::from(target)), 13.0, INK, false),
+            ui::grow(), caption(remaining)].spacing(8).align_y(iced::Center),
+        bar(&[(current as f32 / target as f32, ACCENT)], 6.0),
+    ].spacing(6).width(Length::Fill).into()
 }
 
 pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> Element<'a, Message> {
@@ -589,12 +600,12 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
         ..container::Style::default()
     });
 
-    let you = catalog.people.iter().find(|person| person.you);
+    let you = catalog.you();
     let yours = you.is_some_and(|you| you.titles.iter().any(|held| held == code));
-    let progress = catalog.me.as_ref().and_then(|me| me.title_progress.get(code).copied());
+    let progress = catalog.locked_title_progress(title);
     let mut cards: Vec<Element<'a, Message>> = ordered.iter().map(|at| holder_card(ground, *at, &catalog.people[*at], earned(&catalog.people[*at]), first, who == Some(catalog.people[*at].id))).collect();
     if let (Some(you), false) = (you, yours) {
-        cards.push(waiting_card(ground, you, progress.filter(|_| title.target > 1).map(|value| title.target.saturating_sub(value))));
+        cards.push(waiting_card(ground, you));
     }
     let waiting: Vec<&Person> = catalog.people.iter().filter(|person| ground.title_scope.takes(person) && !person.you && !person.titles.iter().any(|held| held == code)).collect();
     let mut list = column![screen::grid(cards, 3, 10.0)].spacing(14);
@@ -625,17 +636,10 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
                     .style(move |_| container::Style { background: Some(Background::Color(wash)), border: Border { color: crate::theme::outline(edge), width: 1.0, radius: 14.0.into() }, ..container::Style::default() }),
             );
         }
-        (false, Some(_), Some(value)) if title.target > 1 => {
-            let done = (value.min(title.target) as f32 / title.target as f32) * 4.0;
-            let mut steps = row![].spacing(4);
-            let mut marks = row![].spacing(4);
-            for at in 0..4u32 {
-                steps = steps.push(container(bar(&[((done - at as f32).clamp(0.0, 1.0), ACCENT)], 10.0)).width(Length::FillPortion(1)));
-                marks = marks.push(container(mono(w.lang().group(u64::from(title.target) * u64::from(at + 1) / 4), 11.0, FAINT, false)).width(Length::FillPortion(1)).align_x(iced::alignment::Horizontal::Right));
-            }
-            let head = row![text(w.t("title-progress")).font(theme::SANS_SEMI).size(14.0).color(ui::faded(INK)), ui::grow(), mono(w.of(u64::from(value.min(title.target)), u64::from(title.target)), 14.0, INK, false)].align_y(iced::Center);
+        (false, Some(_), Some(value)) => {
+            let head = text(w.t("title-progress")).font(theme::SANS_SEMI).size(14.0).color(ui::faded(INK));
             right = right.push(
-                container(column![head, steps, marks].spacing(10))
+                container(column![head, title_progress(w, value, title.target)].spacing(10))
                     .padding([14, 16])
                     .style(move |_| container::Style { border: Border { color: crate::theme::outline(Color::from_rgba(0.353, 0.137, 0.149, k)), width: 1.0, radius: 14.0.into() }, ..container::Style::default() }),
             );
@@ -649,6 +653,22 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_progress_handles_unstarted_earned_and_one_off_titles() {
+        let mut catalog = crate::community::Catalog::staged(Vec::new(), "NaumRedlo", 1_789_560_000);
+        let title = catalog.title_of("ss_100").unwrap().clone();
+        assert_eq!(catalog.locked_title_progress(&title), Some(45));
+        assert_eq!(catalog.locked_title_progress(catalog.title_of("daily_report").unwrap()), Some(0));
+        assert_eq!(catalog.locked_title_progress(catalog.title_of("registered").unwrap()), None);
+        let me = catalog.me.as_mut().unwrap();
+        me.title_progress.insert(title.code.clone(), 101);
+        assert_eq!(catalog.locked_title_progress(&title), Some(100));
+        catalog.me.as_mut().unwrap().person.titles.push(title.code.clone());
+        assert_eq!(catalog.locked_title_progress(&title), None);
+        catalog.me = None;
+        assert_eq!(catalog.locked_title_progress(&title), None);
+    }
 
     #[test]
     fn a_map_line_gives_its_song_its_artist_and_its_difficulty() {

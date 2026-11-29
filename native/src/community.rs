@@ -566,6 +566,17 @@ impl Catalog {
         self.titles.iter().find(|title| title.code == code)
     }
 
+    pub fn locked_title_progress(&self, title: &Title) -> Option<u32> {
+        let me = self.me.as_ref()?;
+        if title.target <= 1 || me.person.titles.contains(&title.code)
+            || self.people.iter().any(|person| person.you && person.titles.contains(&title.code))
+        {
+            return None;
+        }
+        let current = me.title_progress.get(&title.code).copied().unwrap_or_default();
+        Some(current.min(title.target))
+    }
+
     pub fn shown_title(&self, person: &Person) -> Option<&Title> {
         person.title.as_deref().and_then(|code| self.title_of(code))
     }

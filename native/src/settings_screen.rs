@@ -708,8 +708,12 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             let shows = [
                 ("notices", "overlay-show-notices", s.overlay_notices),
                 ("card", "overlay-show-card", s.overlay_card),
+                ("card-accuracy", "overlay-show-card-accuracy", s.overlay_card_accuracy),
+                ("card-pp", "overlay-show-card-pp", s.overlay_card_pp),
+                ("card-date", "overlay-show-card-date", s.overlay_card_date),
                 ("pp", "overlay-show-pp", s.overlay_pp),
                 ("rate", "overlay-show-rate", s.overlay_rate),
+                ("hits", "overlay-show-hits", s.overlay_hits),
                 ("maxpp", "overlay-show-maxpp", s.overlay_maxpp),
                 ("maxcombo", "overlay-show-maxcombo", s.overlay_maxcombo),
                 ("profile", "overlay-show-profile", s.overlay_profile),

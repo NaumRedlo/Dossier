@@ -27,6 +27,9 @@ const WINDOWS: [i32; 2] = [0x5B, 0x5C];
 const HIDE_KEY: i32 = 0x48;
 const BOARD_KEY: i32 = 0x44;
 const PROFILE_KEY: i32 = 0x50;
+const HELP_KEY: i32 = 0x70;
+const PREVIEW_PP_KEY: i32 = 0x4A;
+const PREVIEW_RATE_KEY: i32 = 0x55;
 const BIGGER: [i32; 2] = [0xBB, 0x6B];
 const SMALLER: [i32; 2] = [0xBD, 0x6D];
 const LEFT_BUTTON: i32 = 0x01;
@@ -192,6 +195,9 @@ pub fn chord() -> Chord {
         hide: down(HIDE_KEY),
         board: down(BOARD_KEY),
         profile: down(PROFILE_KEY),
+        help: down(HELP_KEY),
+        preview_pp: down(PREVIEW_PP_KEY),
+        preview_rate: down(PREVIEW_RATE_KEY),
         bigger: BIGGER.into_iter().any(down),
         smaller: SMALLER.into_iter().any(down),
     }
@@ -421,7 +427,9 @@ impl Panes {
             self.held.values().for_each(|pane| pane.grabbable(on));
         }
         if !on {
-            self.drag = None;
+            if self.drag.take().is_some() {
+                self.save_layout();
+            }
             self.pressed = (false, false);
             return Touched::default();
         }

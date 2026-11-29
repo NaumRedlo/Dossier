@@ -252,6 +252,11 @@ impl Publisher {
                     max_combo: u32::from(play.max_combo.max(play.combo)),
                     accuracy,
                     misses: u32::from(c.miss),
+                    hits: (play.ruleset == 0).then_some(dossier_overlay::HitCounts {
+                        n300: u32::from(c.n300),
+                        n100: u32::from(c.n100),
+                        n50: u32::from(c.n50),
+                    }),
                     legacy_mods: Some(play.mods),
                     mods: Vec::new(),
                     unstable_rate: unstable_rate(&play.errors, clock_rate(play.mods)),

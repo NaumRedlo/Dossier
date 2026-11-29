@@ -1350,16 +1350,19 @@ impl Main {
         use crate::witness::Event;
         if let Event::OverlayShut(mask) = event {
             for (name, bit) in crate::witness::PLATE_BITS {
-                if mask & bit != 0 {
+                let on_bit = bit << crate::witness::PLATE_ON_SHIFT;
+                if mask & (bit | on_bit) != 0 {
+                    let on = mask & on_bit != 0;
                     match name {
-                        "pp" => self.settings.overlay_pp = false,
-                        "rate" => self.settings.overlay_rate = false,
-                        "notices" => self.settings.overlay_notices = false,
-                        "card" => self.settings.overlay_card = false,
-                        "maxpp" => self.settings.overlay_maxpp = false,
-                        "maxcombo" => self.settings.overlay_maxcombo = false,
-                        "profile" => self.settings.overlay_profile = false,
-                        _ => self.settings.overlay_duel = false,
+                        "pp" => self.settings.overlay_pp = on,
+                        "rate" => self.settings.overlay_rate = on,
+                        "hits" => self.settings.overlay_hits = on,
+                        "notices" => self.settings.overlay_notices = on,
+                        "card" => self.settings.overlay_card = on,
+                        "maxpp" => self.settings.overlay_maxpp = on,
+                        "maxcombo" => self.settings.overlay_maxcombo = on,
+                        "profile" => self.settings.overlay_profile = on,
+                        _ => self.settings.overlay_duel = on,
                     }
                 }
             }
@@ -1392,7 +1395,17 @@ impl Main {
                 let (hash, beatmap, chat) = (state.md5.clone(), state.id as u64, self.settings.chat_id);
                 ui::in_thread(move || {
                     let places = crate::bot::map_board(&server, &token, &name, chat, beatmap, false).map(|board| {
-                        board.rows.iter().take(3).map(|row| dossier_hud::Place { place: row.place, name: row.name.clone(), accuracy: f64::from(row.play.accuracy), you: row.you }).collect()
+                        board.rows.iter().take(3).map(|row| dossier_hud::Place {
+                            place: row.place,
+                            name: row.name.clone(),
+                            accuracy: f64::from(row.play.accuracy),
+                            pp: (row.play.pp > 0.0).then(|| f64::from(row.play.pp)),
+                            date: row.play.at
+                                .filter(|at| *at > 0)
+                                .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+                                .map(|at| at.format("%d.%m.%Y").to_string()),
+                            you: row.you,
+                        }).collect()
                     }).unwrap_or_default();
                     Message::OverlayPlaces(hash, places)
                 })
@@ -7259,6 +7272,10 @@ impl Main {
                 self.remember_mark(match key {
                     "notices" => "overlay-show-notices",
                     "card" => "overlay-show-card",
+                    "card-accuracy" => "overlay-show-card-accuracy",
+                    "card-pp" => "overlay-show-card-pp",
+                    "card-date" => "overlay-show-card-date",
+                    "hits" => "overlay-show-hits",
                     "pp" => "overlay-show-pp",
                     "maxpp" => "overlay-show-maxpp",
                     "maxcombo" => "overlay-show-maxcombo",
@@ -7269,6 +7286,10 @@ impl Main {
                 let shown = match key {
                     "notices" => &mut self.settings.overlay_notices,
                     "card" => &mut self.settings.overlay_card,
+                    "card-accuracy" => &mut self.settings.overlay_card_accuracy,
+                    "card-pp" => &mut self.settings.overlay_card_pp,
+                    "card-date" => &mut self.settings.overlay_card_date,
+                    "hits" => &mut self.settings.overlay_hits,
                     "pp" => &mut self.settings.overlay_pp,
                     "maxpp" => &mut self.settings.overlay_maxpp,
                     "maxcombo" => &mut self.settings.overlay_maxcombo,

@@ -615,6 +615,7 @@ mod tests {
         assert!((travelled - LINE).abs() < 0.3);
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn edge_scroll_stops_when_a_carried_row_is_cancelled_or_the_window_loses_focus() {
         #[derive(Debug, Clone)]

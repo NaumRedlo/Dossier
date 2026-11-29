@@ -68,7 +68,7 @@ pub struct Words {
     lang: Lang,
     bundle: FluentBundle<FluentResource>,
     before: Option<(FluentBundle<FluentResource>, f32)>,
-    zone: Option<chrono::FixedOffset>,
+    zone: Option<jiff::tz::Offset>,
 }
 
 impl Clone for Words {
@@ -107,16 +107,17 @@ impl Words {
     }
 
     pub fn in_zone(mut self, seconds_east: i32) -> Words {
-        self.zone = chrono::FixedOffset::east_opt(seconds_east);
+        self.zone = jiff::tz::Offset::from_seconds(seconds_east).ok();
         self
     }
 
-    fn local(&self, unix: i64) -> Option<chrono::DateTime<chrono::FixedOffset>> {
-        use chrono::TimeZone;
-        match self.zone {
-            Some(zone) => zone.timestamp_opt(unix, 0).single(),
-            None => chrono::Local.timestamp_opt(unix, 0).single().map(|t| t.fixed_offset()),
-        }
+    fn local(&self, unix: i64) -> Option<jiff::Zoned> {
+        let at = jiff::Timestamp::from_second(unix).ok()?;
+        let zone = match self.zone {
+            Some(offset) => jiff::tz::TimeZone::fixed(offset),
+            None => jiff::tz::TimeZone::system(),
+        };
+        Some(at.to_zoned(zone))
     }
 
     pub fn retyping_into(self, lang: Lang) -> Words {
@@ -180,12 +181,15 @@ impl Words {
     }
 
     pub fn week_span(&self, began: i64) -> String {
-        use chrono::Datelike;
-        let Some(start) = chrono::DateTime::from_timestamp(began + 3 * 3600, 0) else {
+        let (Ok(start_ts), Ok(end_ts)) = (
+            jiff::Timestamp::from_second(began + 3 * 3600),
+            jiff::Timestamp::from_second(began + 3 * 3600 + 6 * 86_400),
+        ) else {
             return String::new();
         };
-        let end = start + chrono::Duration::days(6);
-        let month = |m: u32| self.t(&format!("month-{m}"));
+        let start = start_ts.to_zoned(jiff::tz::TimeZone::UTC);
+        let end = end_ts.to_zoned(jiff::tz::TimeZone::UTC);
+        let month = |m: i8| self.t(&format!("month-{m}"));
         match (self.lang, start.month() == end.month()) {
             (Lang::Ru, true) => format!("{}–{} {}", start.day(), end.day(), month(end.month())),
             (Lang::Ru, false) => format!("{} {} – {} {}", start.day(), month(start.month()), end.day(), month(end.month())),
@@ -215,11 +219,10 @@ impl Words {
     }
 
     pub fn day(&self, unix: i64, now: i64) -> String {
-        use chrono::Datelike;
         let (Some(when), Some(today)) = (self.local(unix), self.local(now)) else {
             return String::new();
         };
-        if when.date_naive() == today.date_naive() {
+        if when.date() == today.date() {
             return self.t("today");
         }
         let month = self.t(&format!("month-{}", when.month()));
@@ -248,13 +251,15 @@ impl Words {
 
     pub fn days_back(&self, unix: i64, now: i64) -> i64 {
         match (self.local(unix), self.local(now)) {
-            (Some(when), Some(today)) => (today.date_naive() - when.date_naive()).num_days().max(0),
+            (Some(when), Some(today)) => today
+                .date()
+                .since(when.date())
+                .map_or_else(|_| (now - unix).div_euclid(86_400).max(0), |span| i64::from(span.get_days()).max(0)),
             _ => (now - unix).div_euclid(86_400).max(0),
         }
     }
 
     pub fn clock(&self, unix: i64) -> String {
-        use chrono::Timelike;
         match self.local(unix) {
             Some(when) => format!("{:02}:{:02}", when.hour(), when.minute()),
             None => String::new(),
@@ -262,15 +267,14 @@ impl Words {
     }
 
     pub fn compact_date(&self, unix: i64, now: i64) -> String {
-        use chrono::Datelike;
         let (Some(when), Some(today)) = (self.local(unix), self.local(now)) else {
             return String::new();
         };
-        if when.date_naive() == today.date_naive() {
-            return format!("{} {}", self.t("today"), when.format("%H:%M"));
+        if when.date() == today.date() {
+            return format!("{} {}", self.t("today"), when.strftime("%H:%M"));
         }
         let format = if when.year() == today.year() { "%d.%m %H:%M" } else { "%d.%m.%y %H:%M" };
-        when.format(format).to_string()
+        when.strftime(format).to_string()
     }
 
     pub fn decimal(&self, value: f64, places: usize) -> String {
@@ -494,11 +498,18 @@ mod tests {
 
     #[test]
     fn a_day_is_named_the_way_its_language_says_it() {
-        use chrono::TimeZone;
-        let now = chrono::Local.with_ymd_and_hms(2026, 9, 16, 12, 0, 0).single().unwrap().timestamp();
-        let same_day = chrono::Local.with_ymd_and_hms(2026, 9, 16, 9, 30, 0).single().unwrap().timestamp();
-        let august = chrono::Local.with_ymd_and_hms(2026, 8, 14, 21, 34, 0).single().unwrap().timestamp();
-        let last_year = chrono::Local.with_ymd_and_hms(2025, 5, 10, 8, 0, 0).single().unwrap().timestamp();
+        let local = |y, m, d, h, min| {
+            jiff::civil::date(y, m, d)
+                .at(h, min, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::system())
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+        let now = local(2026, 9, 16, 12, 0);
+        let same_day = local(2026, 9, 16, 9, 30);
+        let august = local(2026, 8, 14, 21, 34);
+        let last_year = local(2025, 5, 10, 8, 0);
         let en = Words::new(Lang::En);
         let ru = Words::new(Lang::Ru);
         assert_eq!(en.day(same_day, now), "today");
@@ -515,8 +526,14 @@ mod tests {
 
     #[test]
     fn a_day_in_the_feed_turns_at_local_midnight() {
-        use chrono::TimeZone;
-        let utc = |d, h, min| chrono::Utc.with_ymd_and_hms(2026, 10, d, h, min, 0).unwrap().timestamp();
+        let utc = |d, h, min| {
+            jiff::civil::date(2026, 10, d)
+                .at(h, min, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
         let moscow = Words::new(Lang::Ru).in_zone(3 * 3600);
         let now = utc(1, 22, 30);
         assert_eq!(moscow.days_back(utc(1, 21, 10), now), 0);
@@ -529,8 +546,14 @@ mod tests {
 
     #[test]
     fn compact_video_dates_use_the_local_day_and_keep_the_year_when_needed() {
-        use chrono::TimeZone;
-        let utc = |y, m, d, h, min| chrono::Utc.with_ymd_and_hms(y, m, d, h, min, 0).unwrap().timestamp();
+        let utc = |y, m, d, h, min| {
+            jiff::civil::date(y, m, d)
+                .at(h, min, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
         let ru = Words::new(Lang::Ru).in_zone(3 * 3600);
         let now = utc(2026, 9, 27, 0, 0);
         assert_eq!(ru.compact_date(utc(2026, 9, 26, 22, 15), now), "сегодня 01:15");

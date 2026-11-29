@@ -1402,8 +1402,7 @@ impl Main {
                             pp: (row.play.pp > 0.0).then(|| f64::from(row.play.pp)),
                             date: row.play.at
                                 .filter(|at| *at > 0)
-                                .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
-                                .map(|at| at.format("%d.%m.%Y").to_string()),
+                                .map(|at| crate::clock::format_utc(at, "%d.%m.%Y")),
                             you: row.you,
                         }).collect()
                     }).unwrap_or_default();
@@ -5176,7 +5175,7 @@ impl Main {
                 Task::none()
             }
             Message::UpdateChecked(Ok(None)) => {
-                self.update = UpdateState::Latest { at: chrono::Utc::now().timestamp() };
+                self.update = UpdateState::Latest { at: crate::clock::now() };
                 Task::none()
             }
             Message::UpdateChecked(Err(why)) => {

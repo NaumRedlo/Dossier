@@ -334,7 +334,7 @@ pub struct Queue {
 
 impl Queue {
     pub fn since_unix(&self) -> Option<i64> {
-        (self.status == "waiting").then(|| chrono::DateTime::parse_from_rfc3339(&self.since).ok().map(|date| date.timestamp())).flatten()
+        (self.status == "waiting").then(|| crate::clock::parse_rfc3339_seconds(&self.since)).flatten()
     }
 }
 
@@ -499,7 +499,7 @@ pub fn heard_of(text: &str) -> Option<Heard> {
         }),
         "witness" => Some(Heard::Witness { duel, player, state: said.get("state").cloned().unwrap_or(Value::Null) }),
         "error" => Some(Heard::Refused { duel, code: said.get("error").and_then(Value::as_str).unwrap_or_default().to_owned() }),
-        "heartbeat" => said.get("server_time").and_then(Value::as_str).and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| Heard::Clock(at.timestamp_millis())),
+        "heartbeat" => said.get("server_time").and_then(Value::as_str).and_then(crate::clock::parse_rfc3339_millis).map(Heard::Clock),
         _ => None,
     }
 }

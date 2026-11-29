@@ -214,9 +214,9 @@ dependencies = [
 
 [[package]]
 name = "async-executor"
-version = "1.14.0"
+version = "1.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c96bf972d85afc50bf5ab8fe2d54d1586b4e0b46c97c50a0c9e71e2f7bcd812a"
+checksum = "f426a31126c735126297bc5ea7a521263c9faff4f63ca415267ee625651c4f37"
 dependencies = [
  "async-task",
  "concurrent-queue",
@@ -623,9 +623,9 @@ dependencies = [
 
 [[package]]
 name = "clipboard-win"
-version = "5.4.1"
+version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bde03770d3df201d4fb868f2c9c59e66a3e4e2bd06692a0fe701e7103c7e84d4"
+checksum = "052af7878466feccda12ba7a6a67d019d712f296809559b47c12c8cc196d3a9a"
 dependencies = [
  "error-code",
 ]
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "dossier-assay"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "dossier-beatmap",
  "dossier-replay",
@@ -1119,18 +1119,18 @@ dependencies = [
 
 [[package]]
 name = "dossier-audio"
-version = "0.98.1"
+version = "0.98.2"
 
 [[package]]
 name = "dossier-beatmap"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "dossier-exhibit"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "dossier-beatmap",
  "dossier-replay",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "dossier-hud"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "dossier-overlay",
  "fontdue",
@@ -1151,9 +1151,8 @@ dependencies = [
 
 [[package]]
 name = "dossier-native"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
- "chrono",
  "cpal",
  "dossier-assay",
  "dossier-audio",
@@ -1171,6 +1170,7 @@ dependencies = [
  "iced",
  "iced_test",
  "image",
+ "jiff",
  "keepawake",
  "md-5",
  "naga",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "dossier-overlay"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "dossier-beatmap",
  "dossier-replay",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "dossier-produce"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "dossier-audio",
  "dossier-beatmap",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "dossier-render"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "dossier-beatmap",
  "dossier-replay",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "dossier-replay"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "lzma-rs",
  "thiserror 2.0.20",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "dossier-sim"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "dossier-beatmap",
  "dossier-replay",
@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "dossier-witness"
-version = "0.98.1"
+version = "0.98.2"
 dependencies = [
  "dossier-assay",
  "dossier-beatmap",
@@ -2555,6 +2555,58 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jiff"
+version = "0.2.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb-platform",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
+]
+
+[[package]]
+name = "jiff-core"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e599b80292e597019b8b3e392de3f4bea2959ddfb8c7dff60e035e9e311a2c1b"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "0.2.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
+dependencies = [
+ "jiff-tzdb",
+]
 
 [[package]]
 name = "jni"

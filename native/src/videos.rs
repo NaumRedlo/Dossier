@@ -52,7 +52,7 @@ impl Video {
             height,
             fps,
             size,
-            made_at: chrono::Utc::now().timestamp(),
+            made_at: crate::clock::now(),
             sent_at: None,
             background,
             remote: None,

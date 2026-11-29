@@ -777,8 +777,8 @@ pub fn seconds_left(duel: &Duel, now: i64) -> Option<i64> {
     duel.deadlines
         .iter()
         .filter_map(|deadline| deadline.at.as_deref())
-        .filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| (at.timestamp() - now).max(0))
+        .filter_map(crate::clock::parse_rfc3339_seconds)
+        .map(|at| (at - now).max(0))
         .min()
 }
 
@@ -1388,7 +1388,7 @@ mod tests {
 
     #[test]
     fn clocks_counts_and_sides_read_right() {
-        let at = chrono::DateTime::parse_from_rfc3339("2026-10-23T12:00:00Z").unwrap().timestamp();
+        let at = crate::clock::parse_rfc3339_seconds("2026-10-23T12:00:00Z").unwrap();
         assert_eq!(seconds_left(&duel("MATCH_OFFERED", &[]), at), Some(30));
         assert_eq!(seconds_left(&duel("MATCH_OFFERED", &[]), at + 5), Some(25));
         assert_eq!(seconds_left(&duel("MATCH_OFFERED", &[]), at + 40), Some(0));

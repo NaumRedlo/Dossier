@@ -550,6 +550,7 @@ fn closing_title_holders_keeps_the_original_dossier_return_point() {
     assert!(!main.person_fade.value());
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn long_replay_labels_leave_room_for_the_whole_accuracy() {
     let (_, main) = crate::gallery::main_states(crate::lang::Lang::Ru).into_iter().find(|(name, _)| name == "main-rest").unwrap();
@@ -577,6 +578,7 @@ fn shared_replay_avatars_use_cached_profiles_without_a_community_catalogue() {
     assert_eq!(main.shared_avatar("Unknown"), None);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_cached_profile_keeps_its_content_and_close_control_while_updating() {
     let backdrop = crate::ui::backdrop_handle();
@@ -1511,6 +1513,7 @@ fn the_bell_and_the_avatar_open_two_separate_panels_and_only_the_bell_reads_the_
     assert!(!main.menu_open.value());
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_bell_stands_left_of_the_avatar_and_the_menu_holds_the_account_and_the_subscription_in_one_panel() {
     let words = crate::lang::Words::new(crate::lang::Lang::En);
@@ -1924,6 +1927,7 @@ fn rows_far_from_the_view_are_left_out_and_one_scroll_burst_adds_one_page() {
     assert_eq!(main.feed_offset, 4000.0);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_page_leaves_nothing_behind_once_it_has_faded_out() {
     let dir = std::env::temp_dir().join(format!("dossier-leaving-{}", std::process::id()));

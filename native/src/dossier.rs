@@ -520,7 +520,7 @@ fn outline(_: &Theme, status: button::Status) -> button::Style {
 }
 
 fn numeric_date(at: i64) -> String {
-    chrono::DateTime::from_timestamp(at, 0).map_or_else(String::new, |when| when.format("%d.%m.%Y").to_string())
+    crate::clock::format_utc(at, "%d.%m.%Y")
 }
 
 fn years(words: &crate::lang::Words, joined: i64, now: i64) -> Option<String> {
@@ -1425,6 +1425,7 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
 mod chart_tests {
     use super::*;
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn a_bright_picture_never_shows_as_a_thin_light_edge_around_its_shade() {
         let white = iced::widget::image::Handle::from_rgba(32, 32, [255, 255, 255, 255].repeat(32 * 32));
@@ -1450,6 +1451,7 @@ mod chart_tests {
         }
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn a_picture_rounds_only_the_corners_it_is_asked_to() {
         let white = iced::widget::image::Handle::from_rgba(32, 32, [255, 255, 255, 255].repeat(32 * 32));
@@ -1524,6 +1526,7 @@ mod chart_tests {
         assert_eq!(chart.visible_hover(Some(0)), None);
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn chart_reveals_the_curve_without_hiding_date_labels() {
         use iced_test::Simulator;

@@ -135,6 +135,7 @@ pub fn glyph<'a, Message: 'a>(icon: Icon, side: f32, colour: Color) -> Element<'
 mod tests {
     use super::*;
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn a_small_icon_keeps_its_shape_at_every_interface_scale() {
         let dir = std::env::temp_dir().join(format!("dossier-icon-{}", std::process::id()));

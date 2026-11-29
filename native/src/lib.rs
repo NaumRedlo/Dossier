@@ -7,9 +7,11 @@ pub mod button;
 pub mod chronicle;
 pub mod checks;
 pub mod client_sounds;
+pub mod clock;
 pub mod community;
 pub mod compare;
 pub mod community_screen;
+pub mod crash;
 pub mod crops;
 pub mod donate;
 pub mod frames;
@@ -702,6 +704,7 @@ mod workspace_tests {
         assert!(!may_measure(true, false, false) && !may_measure(true, true, true));
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn queued_window_events_keep_navigation_within_the_retina_window() {
         let _lock = SCALE_TEST.lock().unwrap();

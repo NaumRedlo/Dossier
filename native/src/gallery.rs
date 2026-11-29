@@ -1605,7 +1605,7 @@ fn desk_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
 fn staged_desk() -> crate::desk_screen::State {
     use crate::desk::{Cell, CorpusMap, Coverage, Desk, Entry, Guess, Map, Odds, Opinions, Person, Reason, Stuck, Task, Totals, Version};
     use crate::duels::{Seat, Wins};
-    let stamp = |ago: i64| chrono::DateTime::from_timestamp(NOON - ago, 0).map(|at| at.to_rfc3339());
+    let stamp = |ago: i64| crate::clock::format_rfc3339(NOON - ago);
     let map = |id: i64, set: i64, title: &str, version: &str, mapper: &str, stars: f32| Map {
         bpm: Some(180.0),
         beatmap_id: id, beatmapset_id: Some(set), title: Some(title.into()), artist: Some("Artist".into()), version: Some(version.into()), mapper: Some(mapper.into()), stars: Some(stars), model: None,
@@ -2418,7 +2418,7 @@ pub fn write_main(dir: &Path) -> Result<usize, String> {
     Ok(written)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 mod tests {
     use super::*;
     use iced::mouse;
@@ -2640,7 +2640,7 @@ fn staged_duels(offer: bool) -> crate::duels_screen::State {
         ],
     };
     let mine = if offer {
-        let at = chrono::DateTime::from_timestamp(NOON + 12, 0).map(|at| at.to_rfc3339()).unwrap_or_default();
+        let at = crate::clock::format_rfc3339(NOON + 12).unwrap_or_default();
         vec![Duel {
             id: "offer".into(),
             mode: "rated".into(),
@@ -2680,7 +2680,7 @@ fn staged_duel(state: &str) -> crate::duels::Duel {
         slot: (*slot).into(), beatmap_id: 1000 + at as i64, beatmapset_id: Some(2000 + at as i64), stars: Some(*stars), title: Some((*title).into()), artist: Some((*artist).into()),
         version: Some((*version).into()), mapper: Some((*mapper).into()), ..Entry::default()
     }).collect();
-    let at = chrono::DateTime::from_timestamp(NOON + 64, 0).map(|at| at.to_rfc3339());
+    let at = crate::clock::format_rfc3339(NOON + 64);
     let me = Participant { player: 1, name: Some("NaumRedlo".into()), side: Some("A".into()), connection: "present".into(), ..Participant::default() };
     let them = Participant { player: 3, name: Some("ssnowy".into()), side: Some("B".into()), connection: "present".into(), ..Participant::default() };
     let turn = |turn: u32, kind: &str, slot: &str, by: i64| Turn { turn, kind: kind.into(), slot: slot.into(), by: Some(by), automatic: false };
@@ -2693,7 +2693,7 @@ fn staged_duel(state: &str) -> crate::duels::Duel {
     let scores = |a: i64, b: i64| [("1".to_owned(), Played { score: a, ..Played::default() }), ("3".to_owned(), Played { score: b, ..Played::default() })].into_iter().collect();
     match state {
         "WAITING_PLAYERS" => {
-            duel.deadlines = vec![Deadline { kind: "room_join".into(), at: chrono::DateTime::from_timestamp(NOON + 199, 0).map(|at| at.to_rfc3339()) }];
+            duel.deadlines = vec![Deadline { kind: "room_join".into(), at: crate::clock::format_rfc3339(NOON + 199) }];
             duel.actions = vec!["reinvite".into(), "surrender".into()];
             duel.pool = None;
         }
@@ -2728,8 +2728,8 @@ fn staged_duel(state: &str) -> crate::duels::Duel {
             duel.actions = vec!["bonus".into()];
             duel.rating = Some(crate::duels::Projection { before: 1612, after: 1635 });
             duel.deadlines = vec![
-                Deadline { kind: "bonus_tb".into(), at: chrono::DateTime::from_timestamp(NOON + 48, 0).map(|at| at.to_rfc3339()) },
-                Deadline { kind: "room_linger".into(), at: chrono::DateTime::from_timestamp(NOON + 252, 0).map(|at| at.to_rfc3339()) },
+                Deadline { kind: "bonus_tb".into(), at: crate::clock::format_rfc3339(NOON + 48) },
+                Deadline { kind: "room_linger".into(), at: crate::clock::format_rfc3339(NOON + 252) },
             ];
         }
         _ => {}

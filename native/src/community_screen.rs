@@ -1697,7 +1697,7 @@ fn boards<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     .width(Length::Fill)
     .max_width(920.0);
     if adaptive && catalog.collecting {
-        let date = chrono::DateTime::from_timestamp(catalog.week_began + 7 * 86_400 + 3 * 3600, 0).map_or_else(String::new, |at| at.format("%d.%m").to_string());
+        let date = crate::clock::format_utc(catalog.week_began + 7 * 86_400 + 3 * 3600, "%d.%m");
         page = page.push(container(empty(w.with("board-collecting", &[("date", date)]))).height(200.0));
         return rolled(page.into());
     }

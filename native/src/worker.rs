@@ -242,11 +242,11 @@ fn steps(
         true
     });
     DRAWING.store(false, Ordering::SeqCst);
-    match last {
-        Some(render::Step::Saved(..)) => {}
+    let drawn_media = match last {
+        Some(render::Step::Saved(_, media)) => media,
         Some(render::Step::Failed(why)) => return Err(why),
         _ => return Err("the render was stopped".to_owned()),
-    }
+    };
     gone(push, Step::Polishing { title: title.to_owned() })?;
     if let Ok(mut said) = progress.lock() {
         *said = serde_json::json!({"stage": "polishing"});
@@ -254,20 +254,23 @@ fn steps(
     let level = if job.settings.loudness < 0.0 { job.settings.loudness } else { -14.0 };
     let even = folder.join("even.mp4");
     loudness(&setup.ffmpeg, &raw, &even, level)?;
-    let length = length_of(&replay);
+    let drawn_length = Duration::from_millis(drawn_media.length_ms.max(1_000) as u64);
     let sent = if job.most > 0 && std::fs::metadata(&even).map(|m| m.len()).unwrap_or(0) > job.most {
         let fitted = folder.join("fitted.mp4");
-        fit(&setup.ffmpeg, &even, &fitted, job.most, length)?;
+        fit(&setup.ffmpeg, &even, &fitted, job.most, drawn_length)?;
         fitted
     } else {
         even
     };
+    let sent_media = crate::videos::probe(&setup.ffmpeg, &sent)
+        .ok_or_else(|| "could not read the final video's duration".to_owned())?;
+    verify_video_length(replay_real_duration(&replay), drawn_media.length_ms, sent_media.length_ms)?;
     if let Ok(mut said) = progress.lock() {
         *said = serde_json::json!({"stage": "sending"});
     }
     let size = std::fs::metadata(&sent).map(|m| m.len()).unwrap_or(0);
     gone(push, Step::Sending { title: title.to_owned(), done: 0, of: size })?;
-    let meta = serde_json::json!({"duration": length.as_secs(), "width": job.settings.width, "height": job.settings.height});
+    let meta = serde_json::json!({"duration": sent_media.length_ms.max(0) / 1000, "width": job.settings.width, "height": job.settings.height});
     bot::deliver(&setup.server, &setup.token, &setup.name, &job.id, &sent, &meta, |_| {}).map_err(|e| format!("sending: {e}"))
 }
 
@@ -415,11 +418,49 @@ fn skin_root(folder: &Path) -> Result<PathBuf, String> {
     found.ok_or_else(|| "the archive does not contain a skin".into())
 }
 
-fn length_of(replay: &Path) -> Duration {
-    std::fs::read(replay)
-        .ok()
-        .and_then(|bytes| dossier_replay::Replay::parse(&bytes).ok())
-        .map_or(Duration::ZERO, |r| Duration::from_millis(r.duration_ms().max(0) as u64))
+pub(crate) fn replay_clock_rate(replay: &dossier_replay::Replay) -> f64 {
+    if let Some(info) = &replay.score_info {
+        for (acronym, default) in [("DT", 1.5), ("NC", 1.5), ("HT", 0.75), ("DC", 0.75)] {
+            if let Some(m) = info.mod_named(acronym) {
+                return m.number("speed_change", default).clamp(0.25, 4.0);
+            }
+        }
+    }
+    dossier_witness::overlay::clock_rate(replay.mods.raw())
+}
+
+fn replay_real_duration(replay: &Path) -> Option<Duration> {
+    let bytes = std::fs::read(replay).ok()?;
+    let replay = dossier_replay::Replay::parse(&bytes).ok()?;
+    let ms = replay.duration_ms();
+    (ms > 0).then(|| Duration::from_secs_f64((ms as f64 / 1000.0) / replay_clock_rate(&replay)))
+}
+
+pub(crate) fn verify_video_length(replay_real: Option<Duration>, drawn_ms: i64, sent_ms: i64) -> Result<(), String> {
+    if sent_ms <= 0 {
+        return Err("the rendered video has zero duration".to_owned());
+    }
+    if drawn_ms > 0 {
+        let diff = (sent_ms - drawn_ms).abs();
+        let tolerance = (((drawn_ms as f64) * 0.10).round() as i64).max(3_000);
+        if diff > tolerance {
+            return Err(format!("post-processing changed the video length ({drawn_ms} ms -> {sent_ms} ms)"));
+        }
+    }
+    if let Some(replay_real) = replay_real {
+        let replay_ms = replay_real.as_millis() as i64;
+        if replay_ms >= 10_000 {
+            let min_ms = ((replay_ms as f64) * 0.45).round() as i64;
+            let max_ms = ((replay_ms as f64) * 2.5).round() as i64 + 30_000;
+            if sent_ms < min_ms && replay_ms - sent_ms > 15_000 {
+                return Err(format!("the rendered video ({sent_ms} ms) is much shorter than the replay ({replay_ms} ms)"));
+            }
+            if sent_ms > max_ms {
+                return Err(format!("the rendered video ({sent_ms} ms) is much longer than the replay ({replay_ms} ms)"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ffmpeg(binary: &Path, args: &[&str]) -> Result<(), String> {
@@ -572,5 +613,51 @@ mod tests {
     #[test]
     fn loudness_is_normalised_to_the_asked_level() {
         assert_eq!(loudness_filter(-14.0), "loudnorm=I=-14.0:TP=-1.5:LRA=11");
+    }
+
+    #[test]
+    fn verify_video_length_accepts_valid_and_rejects_broken_renders() {
+        assert!(verify_video_length(Some(Duration::from_secs(120)), 122_000, 122_100).is_ok());
+        assert!(verify_video_length(Some(Duration::from_secs(120)), 120_000, 125_000).is_ok());
+        assert!(verify_video_length(Some(Duration::from_secs(20)), 14_000, 14_000).is_ok());
+
+        assert!(verify_video_length(Some(Duration::from_secs(60)), 60_000, 0).is_err());
+        assert!(verify_video_length(Some(Duration::from_secs(120)), 120_000, 40_000).is_err());
+        assert!(verify_video_length(Some(Duration::from_secs(180)), 30_000, 30_000).is_err());
+        assert!(verify_video_length(Some(Duration::from_secs(60)), 250_000, 250_000).is_err());
+    }
+
+    #[test]
+    fn replay_clock_rate_respects_legacy_and_lazer_mods() {
+        use dossier_replay::{bits, GameMode, HitCounts, LazerMod, Mods, Replay, ScoreInfo, Setting};
+        let mut replay = Replay {
+            mode: GameMode::Standard,
+            game_version: 20260101,
+            beatmap_hash: String::new(),
+            player: String::new(),
+            replay_hash: String::new(),
+            hits: HitCounts::default(),
+            score: 0,
+            max_combo: 0,
+            perfect_combo: false,
+            mods: Mods::default(),
+            life_bar: String::new(),
+            timestamp_ticks: 0,
+            online_score_id: 0,
+            target_practice_accuracy: None,
+            frames: Vec::new(),
+            rng_seed: None,
+            score_info: None,
+        };
+        assert_eq!(replay_clock_rate(&replay), 1.0);
+        replay.mods = Mods::new(bits::DOUBLE_TIME);
+        assert_eq!(replay_clock_rate(&replay), 1.5);
+        replay.mods = Mods::new(bits::HALF_TIME);
+        assert_eq!(replay_clock_rate(&replay), 0.75);
+
+        let mut dt = LazerMod::plain("DT");
+        dt.settings.insert("speed_change".into(), Setting::Number(1.25));
+        replay.score_info = Some(ScoreInfo { mods: vec![dt], ..ScoreInfo::default() });
+        assert_eq!(replay_clock_rate(&replay), 1.25);
     }
 }

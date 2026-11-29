@@ -103,7 +103,7 @@ pub fn fetch(name: &str) -> Result<Card, String> {
         }
     }
     let previous = load_player(&card.username);
-    let now = chrono::Utc::now().timestamp();
+    let now = crate::clock::now();
     card.remember_country_rank(previous.as_ref(), now);
     save_player(&card);
     Ok(card)

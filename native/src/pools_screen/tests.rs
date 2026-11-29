@@ -249,6 +249,7 @@ fn the_publisher_is_whoever_is_signed_in_and_is_asked_for_again_each_time_the_po
     assert_eq!(shared.compiler, "Another Account");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_collection_names_only_its_publisher_and_nobody_can_retype_that_name() {
     let words = Words::new(crate::lang::Lang::En);
@@ -308,6 +309,7 @@ fn shown(state: &State) -> &Editor {
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 fn picture(state: &State, words: &Words, size: iced::Size, pointer: iced::Point, clocks: &Clocks, name: &str) -> ::image::RgbaImage {
     let thumbs = HashMap::new();
     let mut screen = iced_test::Simulator::with_size(crate::settings(), size, view(state, words, &thumbs, size.width, 1.0, clocks));
@@ -318,6 +320,7 @@ fn picture(state: &State, words: &Words, size: iced::Size, pointer: iced::Point,
     ::image::open(file).unwrap().to_rgba8()
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn tiles_behind_an_open_panel_do_not_answer_the_pointer_and_answer_it_again_once_it_is_closed() {
     let words = Words::new(crate::lang::Lang::En);
@@ -339,6 +342,7 @@ fn tiles_behind_an_open_panel_do_not_answer_the_pointer_and_answer_it_again_once
     assert!(picture(&state, &words, size, tile, &open, "closed-on-tile") != picture(&state, &words, size, away, &open, "closed-away"));
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_map_is_searched_right_in_its_slot_and_the_four_sources_hang_under_it_on_one_line() {
     let words = Words::new(crate::lang::Lang::En);
@@ -358,6 +362,7 @@ fn a_map_is_searched_right_in_its_slot_and_the_four_sources_hang_under_it_on_one
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_closed_panel_stays_while_it_fades_takes_no_clicks_and_is_gone_when_the_fade_is_over() {
     let words = Words::new(crate::lang::Lang::En);
@@ -391,6 +396,7 @@ fn a_closed_panel_stays_while_it_fades_takes_no_clicks_and_is_gone_when_the_fade
     assert!(differs(&early, &done) > differs(&late, &done) && differs(&late, &done) > 0);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_closing_panel_leaves_no_dark_slab_behind_while_it_fades_or_after() {
     let words = Words::new(crate::lang::Lang::En);
@@ -431,6 +437,7 @@ fn shelf_with(name: &str, makers: &[&str]) -> (State, String) {
     (state, id)
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_latest_draft_is_a_wide_card_with_its_facts_and_the_others_are_tiles() {
     let words = Words::new(crate::lang::Lang::En);
@@ -477,6 +484,7 @@ fn the_shelf_asks_for_the_covers_of_what_its_tab_shows() {
     assert_eq!(state.covers().into_iter().map(|(hash, _)| hash).collect::<Vec<_>>(), own);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_published_pool_shows_its_code_and_is_saved_once_into_its_own_tab() {
     let words = Words::new(crate::lang::Lang::En);
@@ -533,6 +541,7 @@ fn a_published_pool_shows_its_code_and_is_saved_once_into_its_own_tab() {
     assert!(screen.find("XQIS43GB").is_err(), "a saved pool is not among the drafts");
 }
 
+#[cfg(feature = "gpu-tests")]
 fn look<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, image::Handle>) -> iced_test::Simulator<'a, Message> {
     iced_test::Simulator::with_size(crate::settings(), iced::Size::new(1400.0, 900.0), view(state, words, thumbs, 1400.0, 1.0, &Clocks::settled()))
 }
@@ -568,6 +577,7 @@ fn deleting_a_game_collection_removes_the_database_entry_before_the_draft() {
     std::fs::remove_dir_all(game).unwrap();
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_saved_collection_can_be_deleted_from_its_page() {
     let words = Words::new(crate::lang::Lang::Ru);
@@ -662,6 +672,7 @@ fn a_saved_pool_downloads_what_is_missing_and_then_asks_for_its_collection() {
     assert!(pools::load_all(&state.dir).iter().any(|pool| pool.id == id && pool.saved.as_ref().is_some_and(|saved| saved.collected)), "and it is remembered on disk");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_saved_pool_tells_of_a_newer_issue_and_takes_it_on_request() {
     let words = Words::new(crate::lang::Lang::En);
@@ -704,6 +715,7 @@ fn a_saved_pool_tells_of_a_newer_issue_and_takes_it_on_request() {
     assert!(pools::load_all(&state.dir).iter().any(|pool| pool.id == id && pool.filled() == 3));
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_published_collection_is_saved_downloaded_and_renewed_like_a_pool() {
     let words = Words::new(crate::lang::Lang::En);
@@ -775,6 +787,7 @@ fn a_step_back_can_be_taken_again_until_something_new_is_done() {
     assert_eq!(names(&state), changed);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_slot_is_doubled_right_after_itself_and_the_pool_is_searched_by_what_a_slot_says() {
     let words = Words::new(crate::lang::Lang::En);
@@ -804,6 +817,7 @@ fn a_slot_is_doubled_right_after_itself_and_the_pool_is_searched_by_what_a_slot_
     assert!(pool_foot_says(&state, &words, 30).contains(&words.t("pool-foot-saved-now")) && pool_foot_says(&state, &words, 180) == words.n("pool-foot-saved-minutes", 3) && pool_foot_says(&state, &words, 7300) == words.n("pool-foot-saved-hours", 2));
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_slot_menu_and_the_commands_act_and_close_themselves() {
     let words = Words::new(crate::lang::Lang::En);
@@ -864,6 +878,7 @@ fn sorting_by_stars_keeps_each_category_in_its_places() {
     assert_eq!(state.editing().unwrap().slots[0].title, "t0");
 }
 
+#[cfg(feature = "gpu-tests")]
 fn pool_foot_says(state: &State, words: &Words, later: i64) -> String {
     let mut state = state.clone();
     state.unsaved.clear();
@@ -965,10 +980,12 @@ fn published_versions_are_kept_and_an_old_one_opens_as_its_own_draft() {
     assert!(opened.id != id && opened.name == "Spring duel v1" && opened.filled() == 3 && opened.published_revision == 0, "the old version is a draft of its own");
 }
 
+#[cfg(feature = "gpu-tests")]
 fn saved_count(state: &State) -> u64 {
     state.list.iter().find(|pool| pool.saved.is_some()).map_or(0, |pool| pool.slots.iter().filter(|slot| slot.hash.is_some()).count() as u64)
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_narrow_window_keeps_the_tiles_inside_and_an_empty_tab_says_what_to_do() {
     let words = Words::new(crate::lang::Lang::En);
@@ -1032,6 +1049,7 @@ fn category_numbers_follow_each_category_after_changes_and_reordering() {
     assert_eq!(numbers(state.editing().unwrap()), vec![1, 1, 2, 1]);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn long_candidate_names_scroll_and_leave_the_star_rating_visible() {
     let mut pool = Pool::new(Frame::Free, "", 100);
@@ -1057,6 +1075,7 @@ fn long_candidate_names_scroll_and_leave_the_star_rating_visible() {
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn clicking_a_free_slot_retargets_the_visible_candidate_and_keeps_its_category() {
     let mut state = state_with_songs("free-slot-candidate");
@@ -1583,6 +1602,7 @@ fn in_conflict(name: &str) -> (State, String, crate::bot::Publication) {
     (state, id, row)
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_conflict_is_told_with_both_versions_and_two_ways_out() {
     let words = Words::new(crate::lang::Lang::En);
@@ -1668,6 +1688,7 @@ fn the_tour_follows_what_was_done_waits_at_the_told_steps_and_ends_with_sharing(
     assert!(state.update(Message::Share(false), 108).iter().all(|effect| !matches!(effect, Effect::Guide(_))));
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_tour_hint_stands_on_the_screen_beside_what_it_tells_about_and_can_be_hidden() {
     let words = Words::new(crate::lang::Lang::En);
@@ -1768,6 +1789,7 @@ fn publication(id: &str, revision: u64) -> crate::bot::Publication {
     crate::bot::Publication { code: String::new(), id: format!("pub-{id}"), kind: "pool".into(), local_id: id.to_owned(), revision, name: "Spring duel".into(), content: serde_json::json!({}), mine: true }
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_publication_sheet_opens_from_the_toolbar_sends_only_a_ready_pool_and_closes_once_published() {
     let words = Words::new(crate::lang::Lang::En);
@@ -1811,6 +1833,7 @@ fn the_publication_sheet_opens_from_the_toolbar_sends_only_a_ready_pool_and_clos
     assert_eq!(state.editing().unwrap().published_revision, 1);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_sheets_grow_only_in_a_large_window() {
     assert_eq!(sheet_scale(929.0), 1.0);
@@ -1833,6 +1856,7 @@ fn the_sheets_grow_only_in_a_large_window() {
     assert!(large > small * 1.2, "the sheet is larger in a large window: {small} and {large}");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_check_leads_to_its_slot_and_a_publication_is_withdrawn_only_after_a_second_yes() {
     let (mut state, id) = ready_to_publish("publish-withdraw");
@@ -1890,6 +1914,7 @@ fn a_new_pool_begins_on_the_start_screen_and_a_new_collection_goes_straight_to_t
     assert!(matches!(&state.screen, Screen::Editor(editor) if !editor.starting), "an opened pool never starts over");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_start_screen_offers_two_frames_and_keeps_the_duel_for_later() {
     let words = Words::new(crate::lang::Lang::En);
@@ -1925,6 +1950,7 @@ fn the_start_screen_offers_two_frames_and_keeps_the_duel_for_later() {
     assert!(state.editing().unwrap().slots.iter().all(|slot| slot.is_empty() && slot.mods == Mod::Nm));
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_start_screen_grows_with_a_wide_window_and_stays_as_drawn_on_a_small_one() {
     assert_eq!(start_scale(929.0), 1.0);
@@ -1973,6 +1999,7 @@ fn each_way_to_begin_leaves_the_start_and_opens_its_source() {
     assert!(matches!(&state.screen, Screen::Editor(editor) if !editor.starting), "a map dropped on the start goes straight to the board");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_slot_in_trouble_says_what_is_wrong_and_offers_the_way_out() {
     let words = Words::new(crate::lang::Lang::En);
@@ -2520,6 +2547,7 @@ fn replacing_from_a_tile_targets_that_tile_and_undo_restores_its_map() {
     assert_eq!(state.editing().unwrap().slots, before);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn holding_the_category_header_does_not_open_details_or_start_a_drag() {
     let mut state = pool_with_maps("inline-controls", &["a1", "b2", "c3"]);
@@ -2540,6 +2568,7 @@ fn holding_the_category_header_does_not_open_details_or_start_a_drag() {
     assert!(screen.into_messages().all(|message| !matches!(message, Message::Move(..) | Message::Select(..))));
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_category_menu_changes_only_its_tile_and_replaces_the_old_measure() {
     let mut state = pool_with_maps("inline-category", &["a1", "b2"]);
@@ -2573,6 +2602,7 @@ fn the_category_menu_changes_only_its_tile_and_replaces_the_old_measure() {
     assert_eq!(state.editing().unwrap().slots, before);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn dragging_to_the_end_of_a_category_keeps_the_next_category_in_place() {
     let mut state = pool_with_maps("group-drag", &["a1", "b2", "c3"]);
@@ -2791,6 +2821,7 @@ fn a_suggestion_also_asks_the_osu_database_and_a_pick_from_it_is_looked_up_by_it
     assert!(!effects.iter().any(|effect| matches!(effect, Effect::SuggestRemote(..))), "a custom category has no star range to ask for");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_shut_sheet_is_still_drawn_for_a_moment_on_its_way_back_into_its_button() {
     let words = Words::new(crate::lang::Lang::En);
@@ -2904,6 +2935,7 @@ fn a_category_is_made_with_a_colour_from_the_palette_recoloured_and_removed() {
     assert!(state.editing().unwrap().categories.contains_key("FS"));
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn categories_stand_one_under_another_and_their_tiles_in_centred_rows() {
     let mut state = pool_with_maps("responsive-view", &["a1", "b2", "c3"]);
@@ -2927,6 +2959,7 @@ fn categories_stand_one_under_another_and_their_tiles_in_centred_rows() {
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn editor_toolbar_keeps_search_and_delete_confirmation_apart_in_both_languages() {
     let mut state = pool_with_maps("toolbar-reflow", &["a1", "b2"]);
@@ -2953,6 +2986,7 @@ fn editor_toolbar_keeps_search_and_delete_confirmation_apart_in_both_languages()
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn adding_a_map_in_a_small_window_keeps_the_source_buttons_visible() {
     let mut state = pool_with_maps("add-overlay-view", &["a1", "b2", "c3"]);
@@ -2966,6 +3000,7 @@ fn adding_a_map_in_a_small_window_keeps_the_source_buttons_visible() {
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn empty_search_stays_compact_and_its_answer_hangs_under_the_slot_at_every_width() {
     let mut state = pool_with_maps("compact-add-panel", &["a1", "b2"]);
@@ -2984,6 +3019,7 @@ fn empty_search_stays_compact_and_its_answer_hangs_under_the_slot_at_every_width
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn dragging_in_the_editor_publishes_a_move_without_opening_the_slot() {
     let mut state = pool_with_maps("drag-view", &["a1", "b2", "c3"]);
@@ -3013,6 +3049,7 @@ fn dragging_in_the_editor_publishes_a_move_without_opening_the_slot() {
     assert!(matches!(messages.as_slice(), [Message::Move(_, _, key, Some(before))] if *key == keys[0] && *before == keys[2]), "{messages:?}");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn carrying_a_slot_to_the_page_edge_scrolls_and_escape_stops_it() {
     let mut state = pool_with_maps("drag-edge", &["a1", "b2", "c3", "d4"]);

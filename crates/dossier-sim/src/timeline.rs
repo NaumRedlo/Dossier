@@ -285,8 +285,7 @@ fn resolve(
     };
 
     let (kind, end_ms) = match &obj.kind {
-        ObjectKind::Hold { .. } => panic!("mania holds require mania::Timeline"),
-        ObjectKind::Circle => (TimedKind::Circle, obj.time_ms),
+        ObjectKind::Hold { .. } | ObjectKind::Circle => (TimedKind::Circle, obj.time_ms),
         ObjectKind::Spinner { end_time_ms } => (TimedKind::Spinner, *end_time_ms),
         ObjectKind::Slider(slider) => {
             let points: Vec<Point> = slider.points.iter().map(|p| flip(*p)).collect();
@@ -410,4 +409,24 @@ fn time_slider(
         }
     }
     (slide, ticks, turns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mania_hold_objects_do_not_panic_in_standard_timeline() {
+        let map = Beatmap::parse(
+            "osu file format v14\n\
+             [General]\nMode: 3\n\
+             [Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\
+             [TimingPoints]\n0,500,4,2,0,100,1,0\n\
+             [HitObjects]\n64,192,1000,128,0,2000:0:0:0:0:\n",
+        )
+        .expect("beatmap parses");
+        let timeline = Timeline::build(&map, Mods::default());
+        assert_eq!(timeline.objects.len(), 1);
+        assert!(matches!(timeline.objects[0].kind, TimedKind::Circle));
+    }
 }

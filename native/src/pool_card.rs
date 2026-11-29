@@ -139,7 +139,7 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&staged.0, path).map_err(|why| why.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 mod tests {
     use super::*;
     use crate::lang::Lang;

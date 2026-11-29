@@ -907,14 +907,17 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[derive(Debug, Clone, PartialEq)]
     enum Action { Click(u8), Move(u8, Option<u8>) }
 
+    #[cfg(feature = "gpu-tests")]
     fn rows() -> Board<'static, Action, u8> {
         let pieces = (0..3).map(|key| (key, crate::button::button(iced::widget::Space::new().width(Length::Fill).height(56)).padding(4).on_press(Action::Click(key)).into())).collect();
         board(pieces, 4.0, Action::Move).across(1).anywhere()
     }
 
+    #[cfg(feature = "gpu-tests")]
     fn carry(screen: &mut iced_test::Simulator<'_, Action>) {
         screen.point_at(Point::new(30.0, 30.0));
         let _ = screen.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
@@ -923,6 +926,7 @@ mod tests {
         let _ = screen.simulate([iced::Event::Mouse(mouse::Event::CursorMoved { position })]);
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn releasing_a_fast_drag_moves_a_row_and_does_not_click_it() {
         let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(500.0, 240.0), rows());
@@ -931,6 +935,7 @@ mod tests {
         assert_eq!(screen.into_messages().collect::<Vec<_>>(), vec![Action::Move(0, None)]);
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn a_dragged_tile_is_drawn_outside_its_scroll_viewport() {
         use iced::widget::{container, scrollable, Space};
@@ -960,6 +965,7 @@ mod tests {
         assert!(pixel[0] > 240 && pixel[1] < 10 && pixel[2] < 10, "the red tile must remain visible beyond both viewport edges: {pixel:?}");
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn a_small_pointer_motion_keeps_the_regular_click() {
         let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(500.0, 240.0), rows());
@@ -971,6 +977,7 @@ mod tests {
         assert_eq!(screen.into_messages().collect::<Vec<_>>(), vec![Action::Click(0)]);
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn escape_and_losing_focus_cancel_a_drag_without_moving_or_clicking() {
         for escape in [true, false] {

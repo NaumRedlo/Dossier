@@ -69,6 +69,7 @@ jobs:
           python-version: "3.13"
       - run: pip install "ruff~=0.15.0"
       - run: ruff check .
+      - run: python3 -m unittest discover -s tools/tests -v
 
   native:
     name: native compilation (${{ matrix.os }})
@@ -86,6 +87,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+      - run: cargo test --release --lib --no-default-features
+        working-directory: native
       - run: cargo test --release --no-run
         working-directory: native
       - if: runner.os == 'Windows'

@@ -6018,6 +6018,7 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Reveal<'_, Me
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn a_corner_close_button_answers_where_it_is_drawn() {
         let press_at = |x: f32, y: f32| {
@@ -6050,6 +6051,7 @@ mod tests {
         assert_eq!(fitted("Insane", theme::SANS_SEMI, 14.0, 240.0), "Insane");
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn sliding_highlight_retargets_from_the_visible_position_and_settles_after_resize() {
         use iced::advanced::{Widget, widget::Tree, layout::Limits, Layout, Shell, renderer::Headless};
@@ -6086,6 +6088,7 @@ mod tests {
         assert_eq!(frame(&mut slide, &mut tree, half + std::time::Duration::from_secs(2)), settled);
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn a_card_whose_content_grows_takes_its_new_height_gradually() {
         use iced::advanced::{Widget, widget::Tree, layout::Limits, Layout, Shell, renderer::Headless};
@@ -6152,6 +6155,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn scaled_dropdowns_open_at_the_control_and_accept_the_visible_choice() {
         use iced::widget::{container, pick_list};

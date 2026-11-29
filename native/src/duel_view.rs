@@ -702,7 +702,7 @@ fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'
                     wide_button(w.t("duels-yes"), true, (!state.acting).then(|| Message::Act("bonus-tb", serde_json::json!({ "accept": true })))),
                 ].spacing(8),
             ].spacing(12);
-            let linger = duel.deadlines.iter().filter(|deadline| deadline.kind == "room_linger").filter_map(|deadline| deadline.at.as_deref()).filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| (at.timestamp() - now).max(0)).min();
+            let linger = duel.deadlines.iter().filter(|deadline| deadline.kind == "room_linger").filter_map(|deadline| deadline.at.as_deref()).filter_map(crate::clock::parse_rfc3339_seconds).map(|at| (at - now).max(0)).min();
             if let Some(open) = linger {
                 panel = panel.push(words(w.with("duels-room-open", &[("left", clock(open))]), 13.0, FAINT));
             }

@@ -329,6 +329,7 @@ mod tests {
         assert_eq!(next(Phase::Idle, true, false, later, Some(later - NEIGHBOUR)), Phase::Waiting(later));
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn an_open_tip_is_drawn_over_the_page_beside_what_it_explains() {
         use iced::widget::{column, container, row, text};

@@ -573,12 +573,7 @@ pub fn plan_name(plan: &Plan) -> String {
 }
 
 fn unix_of(value: &Option<String>) -> Option<i64> {
-    let said = value.as_deref()?.trim();
-    if let Ok(date) = chrono::DateTime::parse_from_rfc3339(said) {
-        return Some(date.timestamp());
-    }
-    let bare = said.trim_end_matches('Z').split('+').next().unwrap_or_default();
-    chrono::NaiveDateTime::parse_from_str(bare, "%Y-%m-%dT%H:%M:%S%.f").ok().map(|date| date.and_utc().timestamp())
+    crate::clock::parse_iso_or_naive_utc(value.as_deref()?)
 }
 
 pub fn until(held: &Subscription, words: &Words, now: i64) -> String {
@@ -1064,7 +1059,7 @@ mod tests {
     #[test]
     fn days_left_and_the_bar_follow_the_paid_through_date() {
         let now = 1_790_000_000;
-        let until = chrono::DateTime::from_timestamp(now + 21 * 86_400, 0).unwrap().to_rfc3339();
+        let until = crate::clock::format_rfc3339(now + 21 * 86_400).unwrap();
         let (days, fraction) = left(&held("active", true, Some(&until)), now).unwrap();
         assert_eq!(days, 21);
         assert!((fraction - 0.3).abs() < 0.01);
@@ -1092,7 +1087,7 @@ mod tests {
     #[test]
     fn a_held_subscription_changes_to_a_higher_tier_and_shows_what_is_carried_over() {
         let mut state = open();
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z").unwrap().timestamp();
+        let now = crate::clock::parse_rfc3339_seconds("2026-10-01T12:00:00Z").unwrap();
         state.email = "me@example.org".into();
         state.update(Message::Status(Ok(Some(Subscription { plan: plan("a", "MONTHLY", "RUB", "90.0"), ..held("active", true, Some("2026-10-21T12:00:00Z")) }))), Instant::now());
         assert!(state.may_change() && !state.can_pay());
@@ -1130,7 +1125,7 @@ mod tests {
         assert_eq!(state.step(&state.chosen().unwrap().clone()), Step::Up, "another term of the same tier is a change");
         assert!(state.can_pay());
         state.update(Message::Currency("USD".into()), Instant::now());
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z").unwrap().timestamp();
+        let now = crate::clock::parse_rfc3339_seconds("2026-10-01T12:00:00Z").unwrap();
         let wanted = state.chosen().unwrap().clone();
         assert_eq!(state.carried(&wanted, now), Some((20.0_f64 * (7.0 / 30.0) / (70.0 / 365.0)).floor() as i64), "the paid price is weighed in the new currency through the catalogue");
         state.update(Message::Change(false), Instant::now());

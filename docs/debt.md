@@ -18,7 +18,12 @@ and kept for 2 minutes). Nobody renders for someone else's chat except the share
 worker token. For accounts without Telegram, one's own job is matched by osu!
 player. This is deployed on the server.
 
-Left: compare the video's length with the replay's before posting it to a chat.
+Worker side done in 0.98.3: `native/src/worker.rs` now probes the final video
+with `ffmpeg` and verifies its duration against both the drawn render and the
+replay's rate-adjusted duration before uploading to the bot.
+
+Left: compare the video's length with the replay's on the bot server before
+posting it to a chat (in the `1984` repository).
 
 Pay off: 0.98.3.
 
@@ -213,9 +218,9 @@ vulnerability does. We wait for a new iced; our copy of `iced_wgpu` in
 
 RustSec RUSTSEC-2026-0543 reports that all versions of `chrono` are
 unmaintained; it does not report a vulnerability or offer a patched version.
-Dossier uses it for local dates and RFC 3339 timestamps, and `trash` also
-depends on it. `native/deny.toml` records only this advisory as an exception;
-security advisories remain errors. In 0.98.3, migrate date handling to a
-maintained library and review the version of `trash` before removing the
-exception. The `url` vulnerability RUSTSEC-2026-0592 is fixed by the lockfile
-update to 2.5.9 in 0.98.2.
+Direct date handling in `native` has been migrated to `jiff` (`native/src/clock.rs`),
+removing `chrono` from `native/Cargo.toml` and allowing the `RUSTSEC-2026-0543`
+exception to be removed from `native/deny.toml` (`cargo deny check advisories`
+passes without it). `trash` 5.2.9 still pulls `chrono` transitively, so keep an
+eye on future `trash` releases. The `url` vulnerability RUSTSEC-2026-0592 was
+fixed by the lockfile update to 2.5.9 in 0.98.2.

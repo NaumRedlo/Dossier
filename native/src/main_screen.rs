@@ -5121,7 +5121,7 @@ impl Main {
                 Task::none()
             }
             Message::UpdateChecked(Ok(None)) => {
-                self.update = UpdateState::Latest { at: chrono::Utc::now().timestamp() };
+                self.update = UpdateState::Latest { at: crate::clock::now() };
                 Task::none()
             }
             Message::UpdateChecked(Err(why)) => {

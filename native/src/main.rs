@@ -4,6 +4,7 @@ use dossier_native::{gallery, settings, App, WINDOW};
 use iced::{window, Size};
 
 fn main() -> iced::Result {
+    dossier_native::crash::install();
     let args: Vec<String> = std::env::args().collect();
     if let Some(at) = args.iter().position(|a| a == "--gallery") {
         let dir = args.get(at + 1).cloned().unwrap_or_else(|| "gallery".to_owned());
@@ -180,6 +181,7 @@ fn main() -> iced::Result {
         std::thread::spawn(|| {
             if let Err(why) = dossier_native::desktop::register() {
                 eprintln!("dossier: desktop entry: {why}");
+                dossier_native::crash::note(&format!("desktop entry: {why}"));
             }
         });
     }

@@ -79,7 +79,7 @@ impl Queue {
     pub fn push(&mut self, mark: Mark, words: String, detail: String, note: String, map_hash: String, link: Link) -> u64 {
         let id = self.next;
         self.next += 1;
-        self.notices.insert(0, Notice { id, mark, words, detail, note, map_hash, at: chrono::Utc::now().timestamp(), link, seen: false });
+        self.notices.insert(0, Notice { id, mark, words, detail, note, map_hash, at: crate::clock::now(), link, seen: false });
         self.notices.truncate(KEEP);
         self.save();
         id

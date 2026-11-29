@@ -1659,8 +1659,8 @@ fn feature(w: &Words, path: &str) -> String {
 }
 
 fn ago(w: &Words, stamp: Option<&str>, now: i64) -> String {
-    let Some(at) = stamp.and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok()) else { return String::new() };
-    let seconds = (now - at.timestamp()).max(0);
+    let Some(at) = stamp.and_then(crate::clock::parse_rfc3339_seconds) else { return String::new() };
+    let seconds = (now - at).max(0);
     match seconds {
         0..120 => w.t("duels-just-now"),
         120..3600 => w.with("desk-minutes", &[("count", (seconds / 60).to_string())]),
@@ -3138,7 +3138,7 @@ fn spoken(w: &Words, key: &str, fallback: &str) -> String {
 }
 
 fn unix_of(stamp: Option<&str>) -> Option<i64> {
-    stamp.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.timestamp())
+    stamp.and_then(crate::clock::parse_rfc3339_seconds)
 }
 
 fn mark_of(action: &str) -> (Icon, Color) {

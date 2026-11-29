@@ -440,6 +440,7 @@ mod tests {
         assert!((dest[1] - (1.0 - dest[3]) / 2.0).abs() < 1e-6);
     }
 
+    #[cfg(feature = "gpu-tests")]
     fn drawn(page: Element<'_, ()>, wide: f32, high: f32, frames: usize) -> image::RgbaImage {
         let mut ui = iced_test::Simulator::with_size(crate::settings(), iced::Size::new(wide, high), page);
         let stem = std::env::temp_dir().join(format!("dossier-film-{}-{}", std::process::id(), next()));
@@ -450,6 +451,7 @@ mod tests {
         image::open(crate::gallery::written_as(&stem)).unwrap().to_rgba8()
     }
 
+    #[cfg(feature = "gpu-tests")]
     fn black<'a>(inside: impl Into<Element<'a, ()>>, wide: f32, high: f32) -> Element<'a, ()> {
         iced::widget::container(inside).width(wide).height(high).style(|_| iced::widget::container::Style {
             background: Some(iced::Background::Color(iced::Color::BLACK)),
@@ -457,12 +459,14 @@ mod tests {
         }).into()
     }
 
+    #[cfg(feature = "gpu-tests")]
     fn light(picture: &image::RgbaImage, wide: f32, x: f32, y: f32) -> u32 {
         let scale = picture.width() as f32 / wide;
         let p = picture.get_pixel((x * scale) as u32, (y * scale) as u32).0;
         u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn one_frame_shown_twice_in_a_frame_draws_in_both_places() {
         let frame = Frame::new(reel(), 2, 2, vec![255; 16]);
@@ -474,6 +478,7 @@ mod tests {
         assert!(light(&picture, 240.0, 120.0, 50.0) < 60, "nothing between them");
     }
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     fn more_reels_on_screen_than_the_cache_keeps_still_all_draw() {
         let count = MAX_REELS + 8;

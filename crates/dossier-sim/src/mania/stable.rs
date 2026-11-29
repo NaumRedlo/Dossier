@@ -264,7 +264,7 @@ impl<'a> StableLane<'a> {
                     .map_or(ResultKind::Meh, |head| {
                         self.rules
                             .hold_result_for(head, self.rules.window(ResultKind::Meh))
-                            .unwrap()
+                            .unwrap_or(ResultKind::Meh)
                     })
             } else {
                 ResultKind::Miss
@@ -313,12 +313,12 @@ impl<'a> StableLane<'a> {
                             observer,
                         );
                     } else {
-                        let result = if state.broken || state.head_offset.is_none() {
-                            ResultKind::Meh
-                        } else {
-                            self.rules
-                                .hold_result_for(state.head_offset.unwrap(), offset)
-                                .unwrap()
+                        let result = match state.head_offset {
+                            Some(head) if !state.broken => self
+                                .rules
+                                .hold_result_for(head, offset)
+                                .unwrap_or(ResultKind::Meh),
+                            _ => ResultKind::Meh,
                         };
                         self.tails.remove(&index);
                         self.heads.remove(&index);

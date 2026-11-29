@@ -53,6 +53,9 @@ pub struct Chord {
     pub hide: bool,
     pub board: bool,
     pub profile: bool,
+    pub help: bool,
+    pub preview_pp: bool,
+    pub preview_rate: bool,
     pub bigger: bool,
     pub smaller: bool,
 }
@@ -62,6 +65,9 @@ pub enum Asked {
     Hide,
     Board,
     Profile,
+    Help,
+    PreviewPp,
+    PreviewRate,
     Bigger,
     Smaller,
 }
@@ -81,6 +87,9 @@ impl Chords {
             (now.hide, was.hide, Asked::Hide),
             (now.board, was.board, Asked::Board),
             (now.profile, was.profile, Asked::Profile),
+            (now.help, was.help, Asked::Help),
+            (now.preview_pp, was.preview_pp, Asked::PreviewPp),
+            (now.preview_rate, was.preview_rate, Asked::PreviewRate),
             (now.bigger, was.bigger, Asked::Bigger),
             (now.smaller, was.smaller, Asked::Smaller),
         ]

@@ -47,6 +47,8 @@ pub struct Place {
     pub place: u32,
     pub name: String,
     pub accuracy: f64,
+    pub pp: Option<f64>,
+    pub date: Option<String>,
     pub you: bool,
 }
 
@@ -122,8 +124,12 @@ pub struct Look {
     pub scale: u16,
     pub notices: bool,
     pub card: bool,
+    pub card_accuracy: bool,
+    pub card_pp: bool,
+    pub card_date: bool,
     pub pp: bool,
     pub rate: bool,
+    pub hits: bool,
     pub maxpp: bool,
     pub maxcombo: bool,
     pub profile: bool,
@@ -136,8 +142,12 @@ impl Default for Look {
             scale: 100,
             notices: true,
             card: true,
+            card_accuracy: true,
+            card_pp: true,
+            card_date: true,
             pp: true,
             rate: true,
+            hits: true,
             maxpp: true,
             maxcombo: true,
             profile: true,
@@ -185,6 +195,8 @@ pub struct Context {
     pub hidden: bool,
     pub panel: Option<Panel>,
     pub board: f32,
+    pub help: bool,
+    pub editing: bool,
     pub profile: Option<Profile>,
     pub profile_shown: f32,
     pub duel: Option<u64>,
@@ -378,6 +390,18 @@ fn top_centre(key: &'static str, node: Node) -> Placed {
     }
 }
 
+fn rate_plate(value: Option<f32>, scale: f32, lang: Lang, look: Look) -> Placed {
+    let node = plates::rate_value(value, lang, scale);
+    Placed {
+        glide: 1.0,
+        key: "rate",
+        anchor: Anchor::BottomCentre,
+        x: -node.measure().0 / 2.0,
+        y: METER_HIGH / (SIZE * look.share()) * scale.clamp(0.5, 3.0) + 6.0,
+        node,
+    }
+}
+
 pub fn plan(view: Option<&View>, context: &Context, stage: &Stage) -> Vec<Placed> {
     let Some(view) = view else {
         return Vec::new();
@@ -395,6 +419,13 @@ pub fn plan(view: Option<&View>, context: &Context, stage: &Stage) -> Vec<Placed
     let mut placed = Vec::new();
     if context.panel == Some(Panel::Tuning) && !playing {
         placed.push(top_centre("tuning", plates::tuning(look.scale, lang)));
+    }
+    if context.help {
+        let mut help = top_centre("help", plates::help(lang));
+        if context.panel == Some(Panel::Tuning) && !playing {
+            help.y += plates::tuning(look.scale, lang).measure().1 + GAP;
+        }
+        placed.push(help);
     }
     let board = context.board > 0.01;
     if board {
@@ -427,6 +458,15 @@ pub fn plan(view: Option<&View>, context: &Context, stage: &Stage) -> Vec<Placed
             ));
         }
         Screen::Selection => {
+            if context.editing {
+                if look.pp {
+                    corner.push(("pp", plates::preview_pp()));
+                }
+                if look.rate {
+                    let scale = view.snapshot.meter.filter(|meter| meter.shown).map_or(1.0, |meter| meter.scale);
+                    placed.push(rate_plate(None, scale, lang, look));
+                }
+            }
             // Where the ceiling stands does not depend on the chat's top, which comes later than the map:
             // a plate that has been dragged is placed from this spot, and it must not move when the top arrives.
             let above = EDGE + plates::card_height() + GAP;
@@ -434,7 +474,7 @@ pub fn plan(view: Option<&View>, context: &Context, stage: &Stage) -> Vec<Placed
                 .card
                 .as_ref()
                 .filter(|_| look.card)
-                .and_then(|card| plates::card(card, lang))
+                .and_then(|card| plates::card(card, lang, look))
             {
                 placed.push(Placed {
                     glide: 1.0,
@@ -481,22 +521,26 @@ pub fn plan(view: Option<&View>, context: &Context, stage: &Stage) -> Vec<Placed
             }
         }
         Screen::Playing if playing => {
+            if let Some((hits, misses)) = view.snapshot.gameplay.as_ref()
+                .filter(|game| look.hits && game.ruleset == 0)
+                .and_then(|game| game.hits.map(|hits| (hits, game.misses)))
+            {
+                placed.push(Placed {
+                    glide: 1.0,
+                    key: "hits",
+                    anchor: Anchor::BottomLeft,
+                    x: EDGE,
+                    y: EDGE,
+                    node: plates::hits(hits, misses, lang),
+                });
+            }
             if let Some(play) = &context.play {
                 if let Some(pp) = play.pp.filter(|_| look.pp) {
                     let shown = stage.pp.map_or(pp, f64::from);
                     corner.push(("pp", plates::reach(play, shown, lang, stage.eased())));
                 }
                 if let (Some(meter), Some(rate)) = (play.meter.filter(|_| look.rate), stage.rate) {
-                    let node = plates::rate(rate, lang, meter.scale);
-                    let wide = node.measure().0;
-                    placed.push(Placed {
-            glide: 1.0,
-                        key: "rate",
-                        anchor: Anchor::BottomCentre,
-                        x: -wide / 2.0,
-                        y: METER_HIGH / (SIZE * look.share()) * meter.scale.clamp(0.5, 3.0) + 6.0,
-                        node,
-                    });
+                    placed.push(rate_plate(Some(rate), meter.scale, lang, look));
                 }
             }
         }
@@ -526,7 +570,8 @@ pub fn plan(view: Option<&View>, context: &Context, stage: &Stage) -> Vec<Placed
         let tuning = context.panel == Some(Panel::Tuning);
         let node = plates::duel(seconds, lang);
         let wide = node.measure().0;
-        let drop = if tuning { 130.0 } else { 0.0 };
+        let drop = if tuning { 130.0 } else { 0.0 }
+            + if context.help { plates::help(lang).measure().1 + GAP } else { 0.0 };
         placed.push(Placed {
             glide: 1.0,
             key: "duel",
@@ -566,7 +611,7 @@ pub struct Sprite {
 
 /// The plates that have a cross on them while the panel is open, as they are named by their keys.
 pub fn closable(key: &str) -> bool {
-    matches!(key, "pp" | "rate" | "notice-1" | "notice-2" | "card" | "maxpp" | "maxcombo" | "profile" | "duel" | "board")
+    matches!(key, "pp" | "rate" | "hits" | "notice-1" | "notice-2" | "card" | "maxpp" | "maxcombo" | "profile" | "duel" | "board" | "help")
 }
 
 /// The switch in `Look` that a plate answers to, or none for the plates that have no switch.
@@ -574,6 +619,7 @@ pub fn switch_of(key: &str) -> Option<&'static str> {
     match key {
         "pp" => Some("pp"),
         "rate" => Some("rate"),
+        "hits" => Some("hits"),
         "notice-1" | "notice-2" => Some("notices"),
         "card" => Some("card"),
         "maxpp" => Some("maxpp"),
@@ -641,7 +687,7 @@ pub fn sprites(
     let unit = unit(viewport, context.look);
     plan(view, context, stage)
         .iter()
-        .filter_map(|placed| paint(placed, viewport, unit, context.board > 0.01))
+        .filter_map(|placed| paint(placed, viewport, unit, context.editing || context.board > 0.01))
         .collect()
 }
 
@@ -724,7 +770,7 @@ mod tests {
         let (view, context) = frame("select");
         assert_eq!(keys(&view, &context), ["card", "tile"]);
         let (view, context) = frame("play");
-        assert_eq!(keys(&view, &context), ["rate", "tile", "pp"]);
+        assert_eq!(keys(&view, &context), ["hits", "rate", "tile", "pp"]);
         for name in ["results", "hold", "saved"] {
             let (view, context) = frame(name);
             assert_eq!(keys(&view, &context), ["tile", "offer"], "{name}");
@@ -913,7 +959,7 @@ mod tests {
         );
         assert_eq!(
             keys(&view, &context),
-            ["rate", "tile"],
+            ["hits", "rate", "tile"],
             "the rate is shown, the counter waits for PP"
         );
         let game = view.snapshot.gameplay.as_mut().unwrap();
@@ -922,7 +968,7 @@ mod tests {
         told(&view, &mut context);
         let play = context.play.clone().unwrap();
         assert_eq!((play.pp, play.clean), (Some(212.4), Some(388.0)));
-        assert_eq!(keys(&view, &context), ["rate", "tile", "pp"]);
+        assert_eq!(keys(&view, &context), ["hits", "rate", "tile", "pp"]);
         view.snapshot.meter = Some(dossier_overlay::Meter {
             shown: false,
             scale: 1.5,
@@ -963,8 +1009,10 @@ mod tests {
         assert_eq!(keys(&view, &context), ["tile"]);
         let (view, mut context) = frame("play");
         context.look.pp = false;
-        assert_eq!(keys(&view, &context), ["rate", "tile"]);
+        assert_eq!(keys(&view, &context), ["hits", "rate", "tile"]);
         context.look.rate = false;
+        assert_eq!(keys(&view, &context), ["hits", "tile"]);
+        context.look.hits = false;
         assert_eq!(keys(&view, &context), ["tile"]);
         let (view, mut context) = frame("select");
         context.look.card = false;
@@ -996,7 +1044,7 @@ mod tests {
         assert_eq!(keys(&view, &context), ["tuning", "notice-1", "notice-2", "tile"]);
         let (view, mut playing) = frame("play");
         playing.panel = Some(Panel::Tuning);
-        assert_eq!(keys(&view, &playing), ["rate", "tile", "pp"]);
+        assert_eq!(keys(&view, &playing), ["hits", "rate", "tile", "pp"]);
         let (view, mut context) = frame("menu");
         context.hidden = true;
         context.panel = Some(Panel::Hidden);
@@ -1056,7 +1104,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<Context>(&text).unwrap(), context);
         let bare: Context = serde_json::from_str("{}").unwrap();
         assert_eq!(bare, Context::default());
-        let (view, _) = frame("play");
+        let (mut view, _) = frame("play");
+        view.snapshot.gameplay.as_mut().unwrap().hits = None;
         assert_eq!(keys(&view, &bare), ["tile"]);
     }
 
@@ -1132,6 +1181,34 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_top_can_show_each_score_detail_independently() {
+        fn words(node: &Node) -> Vec<&str> {
+            match node {
+                Node::Plate { child, .. } => words(child),
+                Node::Row { items, .. } | Node::Col { items, .. } => items.iter().flat_map(words).collect(),
+                Node::Text { text, .. } => vec![text],
+                _ => Vec::new(),
+            }
+        }
+
+        let look = Look::default();
+        let (_, context) = frame("select");
+        let card = context.card.unwrap();
+        for (show, expected) in [
+            (look, [true, true, true]),
+            (Look { card_accuracy: false, card_date: false, ..look }, [false, true, false]),
+            (Look { card_pp: false, card_accuracy: false, ..look }, [false, false, true]),
+            (Look { card_pp: false, card_date: false, ..look }, [true, false, false]),
+            (Look { card_pp: false, card_date: false, card_accuracy: false, ..look }, [false; 3]),
+        ] {
+            let node = plates::card(&card, Lang::En, show).unwrap();
+            let labels = words(&node);
+            assert!(labels.contains(&"kotofey"));
+            assert_eq!(["98.61%", "312.0 PP", "21.11.2026"].map(|label| labels.contains(&label)), expected);
+        }
+    }
+
+    #[test]
     fn crosses_are_drawn_only_while_the_panel_is_open_and_only_on_plates_that_can_be_closed() {
         let (view, context) = frame("menu");
         let sprites = |context: &Context| {
@@ -1163,7 +1240,7 @@ mod tests {
 
     #[test]
     fn every_closable_plate_but_the_panel_has_a_switch() {
-        for key in ["pp", "rate", "notice-1", "notice-2", "card", "maxpp", "maxcombo", "profile", "duel"] {
+        for key in ["pp", "rate", "hits", "notice-1", "notice-2", "card", "maxpp", "maxcombo", "profile", "duel"] {
             assert!(closable(key) && switch_of(key).is_some(), "{key}");
         }
         assert!(closable("board") && switch_of("board").is_none());

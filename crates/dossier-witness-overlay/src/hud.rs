@@ -17,6 +17,7 @@ fn has(look: &Look, flag: &str) -> bool {
     match flag {
         "pp" => look.pp,
         "rate" => look.rate,
+        "hits" => look.hits,
         "notices" => look.notices,
         "card" => look.card,
         "maxpp" => look.maxpp,
@@ -30,6 +31,7 @@ fn switch(look: &mut Look, flag: &str, on: bool) {
     match flag {
         "pp" => look.pp = on,
         "rate" => look.rate = on,
+        "hits" => look.hits = on,
         "notices" => look.notices = on,
         "card" => look.card = on,
         "maxpp" => look.maxpp = on,
@@ -57,8 +59,9 @@ pub struct Hud {
     chords: Chords,
     hidden: bool,
     profile_open: bool,
-    shut: Vec<(&'static str, Instant)>,
-    told_off: Vec<&'static str>,
+    help_open: bool,
+    pending: Vec<(&'static str, bool, Instant)>,
+    told_switches: Vec<(&'static str, bool)>,
     duel_secs: Option<u64>,
     board_k: f32,
     profile_k: f32,
@@ -72,7 +75,7 @@ pub struct Hud {
 
 impl Hud {
     pub fn new(lang: Lang, offers: bool) -> Hud {
-        Hud { context: Context { lang, ..Context::default() }, view: None, stage: Stage::default(), hold: Hold::default(), offers, last: None, receiver: Receiver::default(), dirty: false, packet: None, chords: Chords::default(), hidden: false, profile_open: false, shut: Vec::new(), told_off: Vec::new(), duel_secs: None, board_k: 0.0, profile_k: 0.0, panel: None, own_scale: None, told_scale: None, greeted: false, greeting: None, saved_at: None }
+        Hud { context: Context { lang, ..Context::default() }, view: None, stage: Stage::default(), hold: Hold::default(), offers, last: None, receiver: Receiver::default(), dirty: false, packet: None, chords: Chords::default(), hidden: false, profile_open: false, help_open: false, pending: Vec::new(), told_switches: Vec::new(), duel_secs: None, board_k: 0.0, profile_k: 0.0, panel: None, own_scale: None, told_scale: None, greeted: false, greeting: None, saved_at: None }
     }
 
     pub fn told(&mut self, frame: &Frame) -> bool {
@@ -135,8 +138,8 @@ impl Hud {
         if let Some((scale, _)) = self.own_scale {
             look.scale = scale;
         }
-        for (flag, _) in &self.shut {
-            switch(&mut look, flag, false);
+        for (flag, on, _) in &self.pending {
+            switch(&mut look, flag, *on);
         }
         look
     }
@@ -146,17 +149,28 @@ impl Hud {
     pub fn close(&mut self, key: &'static str, now: Instant) {
         if key == "board" {
             self.panel = None;
+        } else if key == "help" {
+            self.help_open = false;
         } else if let Some(flag) = dossier_hud::switch_of(key) {
-            if !self.shut.iter().any(|(held, _)| *held == flag) {
-                self.shut.push((flag, now));
-                self.told_off.push(flag);
-            }
+            self.set_plate(flag, false, now);
         }
         self.dirty = true;
     }
 
-    pub fn take_off(&mut self) -> Vec<&'static str> {
-        std::mem::take(&mut self.told_off)
+    fn set_plate(&mut self, flag: &'static str, on: bool, now: Instant) {
+        if has(&self.look(), flag) != on {
+            self.pending.retain(|(held, _, _)| *held != flag);
+            self.pending.push((flag, on, now));
+            self.told_switches.push((flag, on));
+        }
+    }
+
+    pub fn take_switches(&mut self) -> Vec<(&'static str, bool)> {
+        std::mem::take(&mut self.told_switches)
+    }
+
+    fn editing_selection(&self) -> bool {
+        self.board_open() && self.view.as_ref().is_some_and(|view| view.snapshot.screen == Screen::Selection)
     }
 
     pub fn chord(&mut self, chord: Chord, front: bool, now: Instant) {
@@ -172,17 +186,24 @@ impl Hud {
             Asked::Profile if !self.hidden => {
                 self.profile_open = !self.profile_open;
             }
+            Asked::Help if !self.hidden => self.help_open = !self.help_open,
+            Asked::PreviewPp | Asked::PreviewRate if self.editing_selection() => {
+                let flag = if asked == Asked::PreviewPp { "pp" } else { "rate" };
+                self.set_plate(flag, !has(&self.look(), flag), now);
+            }
             Asked::Board if !self.hidden => {
                 let open = matches!(self.panel, Some((Panel::Board, _)));
                 self.panel = (!open).then_some((Panel::Board, now));
             }
             _ if playing || self.hidden => return,
-            Asked::Board | Asked::Profile => return,
+            Asked::Board | Asked::Profile | Asked::Help | Asked::PreviewPp | Asked::PreviewRate => return,
             Asked::Bigger | Asked::Smaller => {
                 let scale = dossier_hud::scale_step(self.look().scale, if asked == Asked::Bigger { 1 } else { -1 });
                 self.own_scale = Some((scale, now));
                 self.told_scale = Some(scale);
-                self.panel = Some((Panel::Tuning, now));
+                if !self.board_open() {
+                    self.panel = Some((Panel::Tuning, now));
+                }
             }
         }
         self.dirty = true;
@@ -207,9 +228,9 @@ impl Hud {
             self.dirty = true;
         }
         let told_look = self.packet.as_ref().and_then(|packet| packet.look);
-        let before = self.shut.len();
-        self.shut.retain(|(flag, at)| now.saturating_duration_since(*at) < SHUT_FOR && told_look.is_none_or(|look| has(&look, flag)));
-        if self.shut.len() != before {
+        let before = self.pending.len();
+        self.pending.retain(|(flag, on, at)| now.saturating_duration_since(*at) < SHUT_FOR && told_look.is_none_or(|look| has(&look, flag) != *on));
+        if self.pending.len() != before {
             self.dirty = true;
         }
         let told = told_look.map(|look| look.scale);
@@ -233,6 +254,8 @@ impl Hud {
         shown.hidden = self.hidden;
         shown.panel = self.panel.map(|(panel, _)| panel);
         shown.board = eased(self.board_k);
+        shown.help = self.help_open && !self.hidden;
+        shown.editing = self.board_open();
         shown.profile_shown = eased(self.profile_k);
         let told = self.packet.as_ref().zip(self.view.as_ref()).and_then(|(packet, view)| packet.context(view, dossier_hud::context::now_ms()));
         shown.greet = self.greeting.is_some();
@@ -323,6 +346,7 @@ mod tests {
             max_combo: 10,
             accuracy: Some(99.0),
             misses: 0,
+            hits: Some(dossier_overlay::HitCounts { n300: 9, n100: 1, n50: 0 }),
             legacy_mods: Some(0),
             mods: Vec::new(),
             unstable_rate: Some(90.0),
@@ -439,7 +463,7 @@ mod tests {
         assert_eq!(keys(&hud), ["tile"]);
         hud.told(&frame(2, Screen::Playing, true));
         let (_, now) = run(&mut hud, UP, Instant::now(), 0.5);
-        assert_eq!(keys(&hud), ["rate", "tile", "pp"]);
+        assert_eq!(keys(&hud), ["hits", "rate", "tile", "pp"]);
         assert!(hud.moving(), "the recording tile breathes during a play");
         hud.told(&frame(3, Screen::Selection, false));
         run(&mut hud, UP, now, 0.5);
@@ -492,12 +516,51 @@ mod tests {
         assert_eq!(keys(&hud), ["tile"], "an older score opened from song select is not this play");
     }
 
-    const CHORD: Chord = Chord { ctrl_shift: true, hide: false, board: false, profile: false, bigger: false, smaller: false };
+    const CHORD: Chord = Chord { ctrl_shift: true, hide: false, board: false, profile: false, help: false, preview_pp: false, preview_rate: false, bigger: false, smaller: false };
 
     fn press(hud: &mut Hud, chord: Chord, now: Instant) {
         hud.chord(CHORD, true, now);
         hud.chord(chord, true, now);
         hud.chord(CHORD, true, now);
+    }
+
+    #[test]
+    fn song_select_previews_use_the_gameplay_switches_and_close_with_the_editor() {
+        let mut hud = connected(Lang::En, false);
+        let now = Instant::now();
+        hud.told_at(&frame(1, Screen::Selection, false), now);
+        let edit = Chord { board: true, ..CHORD };
+        let toggle_pp = Chord { preview_pp: true, ..CHORD };
+        let toggle_rate = Chord { preview_rate: true, ..CHORD };
+
+        assert_eq!(keys(&hud), ["tile"]);
+        press(&mut hud, toggle_pp, now);
+        assert!(hud.take_switches().is_empty());
+        press(&mut hud, edit, now);
+        assert_eq!(keys(&hud), ["rate", "tile", "pp"]);
+        hud.close("pp", now);
+        press(&mut hud, toggle_rate, now);
+        assert_eq!(keys(&hud), ["tile"]);
+        assert_eq!(hud.take_switches(), [("pp", false), ("rate", false)]);
+        press(&mut hud, toggle_pp, now);
+        press(&mut hud, toggle_rate, now);
+        assert_eq!(keys(&hud), ["rate", "tile", "pp"]);
+        assert_eq!(hud.take_switches(), [("pp", true), ("rate", true)]);
+        press(&mut hud, edit, now);
+        assert_eq!(keys(&hud), ["tile"]);
+    }
+
+    #[test]
+    fn help_is_a_separate_window_and_does_not_open_the_editor() {
+        let mut hud = connected(Lang::Ru, false);
+        let now = Instant::now();
+        hud.told_at(&frame(1, Screen::Selection, false), now);
+        let help = Chord { help: true, ..CHORD };
+        press(&mut hud, help, now);
+        assert_eq!(keys(&hud), ["help", "tile"]);
+        assert!(!hud.board_open());
+        press(&mut hud, help, now);
+        assert_eq!(keys(&hud), ["tile"]);
     }
 
     #[test]
@@ -535,7 +598,7 @@ mod tests {
         press(&mut hud, Chord { bigger: true, ..CHORD }, now);
         press(&mut hud, Chord { bigger: true, ..CHORD }, now);
         assert_eq!(hud.take_scale(), None);
-        assert_eq!(keys(&hud), ["rate", "tile", "pp"]);
+        assert_eq!(keys(&hud), ["hits", "rate", "tile", "pp"]);
         press(&mut hud, Chord { hide: true, ..CHORD }, now);
         assert_eq!(keys(&hud), ["hidden"]);
         let later = now + HIDDEN_NOTE_FOR + Duration::from_millis(100);
@@ -648,20 +711,20 @@ mod tests {
         assert_eq!(keys(&hud), ["notice-1", "tile"]);
         hud.close("notice-1", now);
         hud.close("notice-1", now);
-        assert_eq!(hud.take_off(), vec!["notices"], "Dossier is told once");
-        assert!(hud.take_off().is_empty());
+        assert_eq!(hud.take_switches(), vec![("notices", false)], "Dossier is told once");
+        assert!(hud.take_switches().is_empty());
         assert_eq!(keys(&hud), ["tile"], "the notices go without waiting for Dossier");
         let mut told = packet();
         told.look = Some(Look { notices: false, ..Look::default() });
         hud.heard(told);
         hud.step(UP, now + Duration::from_secs(1));
-        assert!(hud.shut.is_empty(), "Dossier has agreed, its word is enough now");
+        assert!(hud.pending.is_empty(), "Dossier has agreed, its word is enough now");
         assert_eq!(keys(&hud), ["tile"]);
         let mut again = packet();
         again.look = Some(Look::default());
         hud.heard(again);
         hud.close("notice-1", now);
-        hud.take_off();
+        hud.take_switches();
         let later = now + SHUT_FOR + Duration::from_secs(1);
         hud.told_at(&frame(2, Screen::Menu, false), later);
         hud.step(UP, later);
@@ -678,7 +741,7 @@ mod tests {
         assert!(hud.board_open());
         hud.close("board", now);
         assert!(!hud.board_open());
-        assert!(hud.take_off().is_empty(), "nothing is switched off in Dossier for the panel");
+        assert!(hud.take_switches().is_empty(), "nothing is switched off in Dossier for the panel");
     }
 
     #[test]

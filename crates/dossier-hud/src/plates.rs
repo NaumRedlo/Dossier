@@ -1,6 +1,7 @@
 use crate::draw::{fitted, rgb, Face, Rgba};
 use crate::node::{col, row, text, Cross, Node, Shell};
-use crate::{Card, Lang, Notice, Place, Play, Profile, Tone};
+use crate::{Card, Lang, Look, Notice, Place, Play, Profile, Tone};
+use dossier_overlay::HitCounts;
 
 const INK: Rgba = rgb(0xece7e2, 1.0);
 const MUTED: Rgba = rgb(0xc9aaa6, 1.0);
@@ -153,16 +154,24 @@ pub fn tile(lang: Lang, greeted: f32, tick: Option<f32>) -> Node {
     }
 }
 
-pub fn reach(play: &Play, pp: f64, lang: Lang, shown: f32) -> Node {
-    let now = decimal(pp.max(0.0).round(), 0, lang);
-    let counter = row(
+fn pp_counter(value: String) -> Node {
+    row(
         5.0,
         vec![
-            text(now.clone(), Face::MonoBold, 20.0, INK),
+            text(value, Face::MonoBold, 20.0, INK),
             text("PP", Face::Semi, 12.0, MUTED),
         ],
     )
-    .crossed(Cross::End);
+    .crossed(Cross::End)
+}
+
+pub fn preview_pp() -> Node {
+    plate(panel(12.0, 7.0, 9.0), pp_counter("—".into()))
+}
+
+pub fn reach(play: &Play, pp: f64, lang: Lang, shown: f32) -> Node {
+    let now = decimal(pp.max(0.0).round(), 0, lang);
+    let counter = pp_counter(now.clone());
     let top = play
         .record
         .into_iter()
@@ -200,7 +209,7 @@ pub fn reach(play: &Play, pp: f64, lang: Lang, shown: f32) -> Node {
     }
 }
 
-pub fn rate(value: f32, lang: Lang, scale: f32) -> Node {
+pub fn rate_value(value: Option<f32>, lang: Lang, scale: f32) -> Node {
     let k = scale.clamp(0.75, 2.0);
     plate(
         panel(8.0 * k, 2.0 * k, 2.0 * k),
@@ -209,7 +218,7 @@ pub fn rate(value: f32, lang: Lang, scale: f32) -> Node {
             vec![
                 text("UR", Face::Sans, 11.0 * k, MUTED),
                 text(
-                    decimal(f64::from(value), 1, lang),
+                    value.map_or_else(|| "—".into(), |value| decimal(f64::from(value), 1, lang)),
                     Face::MonoBold,
                     14.0 * k,
                     INK,
@@ -249,11 +258,40 @@ pub fn notice(notice: &Notice) -> Node {
 
 const MEDALS: [u32; 3] = [0xe6b84f, 0xc3c8d0, 0xd08a5c];
 
-fn place(place: &Place, lang: Lang) -> Node {
+fn place(place: &Place, lang: Lang, look: Look) -> Node {
     let medal = MEDALS
         .get(place.place.saturating_sub(1) as usize)
         .map_or(MUTED, |hex| rgb(*hex, 1.0));
     let face = if place.you { Face::Semi } else { Face::Sans };
+    let mut details = Vec::new();
+    if let Some(pp) = place.pp.filter(|pp| look.card_pp && pp.is_finite() && *pp >= 0.0) {
+        details.push(label(format!("{} PP", decimal(pp, 1, lang))));
+    }
+    if let Some(date) = place.date.as_deref().filter(|date| look.card_date && !date.is_empty()) {
+        details.push(label(date));
+    }
+    let mut player = vec![text(fitted(&place.name, face, 13.0, 150.0), face, 13.0, INK)];
+    if !details.is_empty() {
+        player.push(row(8.0, details));
+    }
+    let mut line = vec![
+        Node::Badge {
+            side: 20.0,
+            radius: 6.0,
+            colour: medal,
+            sign: place.place.to_string(),
+        },
+        col(2.0, player),
+    ];
+    if look.card_accuracy {
+        line.push(Node::Grow);
+        line.push(text(
+            format!("{}%", decimal(place.accuracy, 2, lang)),
+            Face::Semi,
+            13.0,
+            INK,
+        ));
+    }
     Node::Plate {
         shell: Shell {
             side: 6.0,
@@ -269,42 +307,42 @@ fn place(place: &Place, lang: Lang) -> Node {
         },
         wide: Some(262.0),
         high: None,
-        child: Box::new(row(
-            10.0,
-            vec![
-                Node::Badge {
-                    side: 20.0,
-                    radius: 6.0,
-                    colour: medal,
-                    sign: place.place.to_string(),
-                },
-                text(fitted(&place.name, face, 13.0, 150.0), face, 13.0, INK),
-                Node::Grow,
-                text(
-                    format!("{}%", decimal(place.accuracy, 2, lang)),
-                    Face::Semi,
-                    13.0,
-                    INK,
-                ),
-            ],
-        )),
+        child: Box::new(row(10.0, line)),
     }
 }
 
 /// The height of the chat's top with all its three places, which is the room reserved for it so that
 /// the plates above it stand still whether it has arrived or not.
 pub fn card_height() -> f32 {
-    let full = Card { places: vec![Place::default(); 3], ..Card::default() };
-    card(&full, Lang::Ru).map_or(0.0, |node| node.measure().1)
+    let entry = Place { name: "Player".into(), pp: Some(100.0), ..Place::default() };
+    let full = Card { places: vec![entry; 3], ..Card::default() };
+    card(&full, Lang::Ru, Look::default()).map_or(0.0, |node| node.measure().1)
 }
 
-pub fn card(card: &Card, lang: Lang) -> Option<Node> {
+pub fn card(card: &Card, lang: Lang, look: Look) -> Option<Node> {
     if card.places.is_empty() {
         return None;
     }
     let mut lines = vec![title(said(lang, "chat"))];
-    lines.extend(card.places.iter().take(3).map(|shown| place(shown, lang)));
+    lines.extend(card.places.iter().take(3).map(|shown| place(shown, lang, look)));
     Some(plate(panel(10.0, 10.0, 8.0), col(4.0, lines)))
+}
+
+pub fn hits(hits: HitCounts, misses: u32, lang: Lang) -> Node {
+    let counts = [
+        ("300", hits.n300, rgb(0x80c7ff, 1.0)),
+        ("100", hits.n100, GOOD),
+        ("50", hits.n50, rgb(0xe6b84f, 1.0)),
+        ("miss", misses, ACCENT),
+    ];
+    boxed(row(14.0, counts.into_iter().map(|(name, count, colour)| {
+        let cell = col(2.0, vec![
+            text(name, Face::Semi, 12.0, colour),
+            text(grouped(u64::from(count), lang), Face::Semi, 17.0, INK),
+        ]);
+        let width = cell.measure().0.max(40.0);
+        cell.wide(width)
+    }).collect()))
 }
 
 fn key_cap(key: &str) -> Node {
@@ -346,6 +384,35 @@ fn hint(keys: &str, words: &str) -> Node {
         12.0,
         vec![text(keys, Face::Semi, 12.0, INK), Node::Grow, label(words)],
     )
+}
+
+pub fn help(lang: Lang) -> Node {
+    let (heading, rows, editor, drag, reset, close) = match lang {
+        Lang::Ru => (
+            "Подсказки оверлея",
+            ["Окно подсказок", "Панель и настройка плашек", "Профиль osu!", "Скрыть или показать оверлей", "Изменить размер плашек", "Включить или выключить PP", "Включить или выключить UR"],
+            "Настройка плашек в выборе карты",
+            "Перетащить левой кнопкой мыши",
+            "Вернуть на место правой кнопкой",
+            "Скрыть плашку кнопкой ×",
+        ),
+        Lang::En => (
+            "Overlay shortcuts",
+            ["Help window", "Panel and layout editor", "osu! profile", "Hide or show the overlay", "Resize the plates", "Toggle PP", "Toggle UR"],
+            "Layout editing in song select",
+            "Left-drag to move a plate",
+            "Right-click to reset its position",
+            "Click × to hide a plate",
+        ),
+    };
+    let mut lines = vec![title(heading)];
+    lines.extend(["Ctrl+Shift+F1", BOARD, "Ctrl+Shift+P", HIDE, "Ctrl+Shift+ = / −"]
+        .into_iter().zip(rows).map(|(keys, words)| hint(keys, words)));
+    lines.extend([Node::Rule, title(editor)]);
+    lines.extend(["Ctrl+Shift+J", "Ctrl+Shift+U"].into_iter().zip(rows.into_iter().skip(5))
+        .map(|(keys, words)| hint(keys, words)));
+    lines.extend([label(drag), label(reset), label(close)]);
+    boxed(col(5.0, lines).wide(340.0))
 }
 
 pub fn tuning(scale: u16, lang: Lang) -> Node {

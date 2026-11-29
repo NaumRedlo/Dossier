@@ -719,8 +719,9 @@ struct Said {
     plate: String,
 }
 
-/// The plates that can be closed from the overlay, each with its bit in what the overlay says.
-pub const PLATE_BITS: [(&str, u32); 8] = [("pp", 1), ("rate", 2), ("notices", 4), ("card", 8), ("maxpp", 16), ("profile", 32), ("duel", 64), ("maxcombo", 128)];
+/// The plates that can be switched from the overlay, each with its bit in what the overlay says.
+pub const PLATE_BITS: [(&str, u32); 9] = [("pp", 1), ("rate", 2), ("notices", 4), ("card", 8), ("maxpp", 16), ("profile", 32), ("duel", 64), ("maxcombo", 128), ("hits", 256)];
+pub const PLATE_ON_SHIFT: u32 = 16;
 
 pub const OVERLAY_SPEAKS: u32 = 2;
 
@@ -738,9 +739,13 @@ fn heard_overlay(line: &str, asked: &std::sync::atomic::AtomicU32, looked: &std:
             asked.fetch_add(1, Ordering::SeqCst);
         }
         "ready" if said.version >= OVERLAY_SPEAKS => ready.store(true, Ordering::SeqCst),
-        "off" => {
+        "off" | "on" => {
             if let Some((_, bit)) = PLATE_BITS.iter().find(|(name, _)| *name == said.plate) {
-                shut.fetch_or(*bit, Ordering::SeqCst);
+                let on_bit = *bit << PLATE_ON_SHIFT;
+                let target = if said.event == "on" { on_bit } else { *bit };
+                let _ = shut.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |mask| {
+                    Some((mask & !(*bit | on_bit)) | target)
+                });
             }
         }
         "look" if said.scale > 0 => looked.store(u32::from(said.scale), Ordering::SeqCst),
@@ -1182,7 +1187,7 @@ mod tests {
         assert!(control.packet().is_none(), "nothing is told before the game is attached");
         let state = State { md5: "a".repeat(32), ..State::default() };
         control.context(&Event::Attached { pid: 42, build: String::new(), player: String::new() }, Some(&state), &[], false);
-        let place = dossier_hud::Place { place: 1, name: "kotofey".into(), accuracy: 98.5, you: false };
+        let place = dossier_hud::Place { place: 1, name: "kotofey".into(), accuracy: 98.5, you: false, ..dossier_hud::Place::default() };
         control.dress(|extras| {
             extras.notices = vec![dossier_hud::Notice { title: "Видео готово".into(), ..dossier_hud::Notice::default() }];
             extras.places = Some(("b".repeat(32), vec![place.clone()]));

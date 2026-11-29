@@ -96,9 +96,10 @@ mod shown {
                 self.hud.close(key, now);
                 self.fresh = true;
             }
-            for plate in self.hud.take_off() {
-                let told = super::tell(&format!("{{\"event\":\"off\",\"plate\":\"{plate}\"}}"));
-                eprintln!("witness overlay: the {plate} plate was closed; {}", if told { "Dossier is told" } else { "Dossier could not be told" });
+            for (plate, on) in self.hud.take_switches() {
+                let event = if on { "on" } else { "off" };
+                let told = super::tell(&format!("{{\"event\":\"{event}\",\"plate\":\"{plate}\"}}"));
+                eprintln!("witness overlay: the {plate} plate was switched {event}; {}", if told { "Dossier is told" } else { "Dossier could not be told" });
             }
             let said = match (place, self.window) {
                 (Some((x, y, wide, high)), Some(window)) => {

@@ -994,6 +994,7 @@ worker-not-paired = Sign in with Telegram to receive tasks from the bot.
 worker-no-ffmpeg = Rendering videos requires ffmpeg. Install it in Updates.
 worker-left = { $left } left
 worker-busy = This device is rendering a task from the bot. Wait for it to finish.
+worker-cache = Map cache limit
 community-tile = Community
 chat-pinned = pinned
 pin-first = Pin a chat for the community. It can be changed once every 30 days.

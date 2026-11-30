@@ -163,6 +163,9 @@ fn strains_of(state: &dossier_sim::GameState) -> (Vec<f32>, (f64, f64)) {
 }
 
 fn rivals_for(ask: &Ask, beatmap: &dossier_beatmap::Beatmap) -> Vec<dossier_render::Entry> {
+    if !ask.play.leaderboard {
+        return Vec::new();
+    }
     if !ask.rivals.is_empty() {
         return ask.rivals.clone();
     }
@@ -204,6 +207,7 @@ pub struct Play {
     pub show_300: bool,
     pub storyboard: bool,
     pub map_video: bool,
+    pub leaderboard: bool,
     pub pp_counter: bool,
     pub strain_graph: bool,
     pub cursor_size: u32,
@@ -228,6 +232,7 @@ impl Default for Play {
             show_300: true,
             storyboard: false,
             map_video: false,
+            leaderboard: true,
             pp_counter: false,
             strain_graph: false,
             cursor_size: 100,
@@ -254,6 +259,7 @@ impl Play {
             show_300: settings.show_300,
             storyboard: settings.storyboard,
             map_video: settings.map_video,
+            leaderboard: settings.video_leaderboard,
             pp_counter: settings.video_pp,
             strain_graph: settings.video_strains,
             cursor_size: settings.cursor_size,
@@ -548,6 +554,7 @@ fn draw(ask: &Ask, tell: &Sender<Step>) -> Result<PathBuf, String> {
         slow_at_ms: None,
         slow_focus: None,
     };
+    let (strains, span_ms) = if ask.play.strain_graph { strains_of(&state) } else { (Vec::new(), (0.0, 0.0)) };
     let job = render::Job {
         state: &state,
         beatmap: &beatmap,
@@ -560,8 +567,8 @@ fn draw(ask: &Ask, tell: &Sender<Step>) -> Result<PathBuf, String> {
             player: replay.player.clone(),
             avatar: own_face(replay.player.trim()),
             pace: if ask.play.pp_counter { pace_of(&found.text, &state, replay.mods.raw()) } else { Vec::new() },
-            strains: if ask.play.strain_graph { strains_of(&state).0 } else { Vec::new() },
-            span_ms: strains_of(&state).1,
+            strains,
+            span_ms,
             ..dossier_render::Leaderboard::default()
         },
         bare: !ask.play.hud,
@@ -719,7 +726,7 @@ mod tests {
         play.dress(&mut skin);
         assert!(skin.snake_in && skin.snake_out && skin.hit_lighting);
         assert!(!skin.cursor_trail && !skin.keypad && !skin.error_bar && !skin.unstable_rate && !skin.show_300);
-        assert!(play.storyboard && play.map_video);
+        assert!(play.storyboard && play.map_video && play.pp_counter && play.strain_graph && !play.leaderboard);
         assert_eq!((skin.cursor_scale, skin.meter_scale), (1.5, 2.0));
     }
 

@@ -22,8 +22,117 @@ pub const MIRRORS: [Mirror; 4] = [
 ];
 
 const MIRROR_REST: Duration = Duration::from_secs(600);
+const MIRROR_HALF_LIFE_SECS: f64 = 24.0 * 3600.0;
 
 static RESTING: std::sync::Mutex<Vec<(&'static str, Instant)>> = std::sync::Mutex::new(Vec::new());
+static QUALITY: std::sync::Mutex<Option<MirrorBook>> = std::sync::Mutex::new(None);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MirrorRecord {
+    #[serde(default)]
+    pub ok: u32,
+    #[serde(default)]
+    pub refusals: u32,
+    #[serde(default)]
+    pub stale: u32,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MirrorBook {
+    #[serde(default)]
+    mirrors: std::collections::HashMap<String, MirrorRecord>,
+}
+
+impl MirrorBook {
+    pub fn file() -> PathBuf {
+        crate::sources::own_root().join("cache").join("mirrors.json")
+    }
+
+    pub fn load(file: &Path) -> MirrorBook {
+        std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, file: &Path) {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(text) = serde_json::to_string(self) {
+            let _ = std::fs::write(file, text);
+        }
+    }
+
+    fn decayed(record: &MirrorRecord, now: i64) -> (f64, f64, f64) {
+        let age = (now - record.updated_at).max(0) as f64;
+        let weight = 0.5_f64.powf(age / MIRROR_HALF_LIFE_SECS);
+        (f64::from(record.ok) * weight, f64::from(record.refusals) * weight, f64::from(record.stale) * weight)
+    }
+
+    pub fn score(&self, name: &str, now: i64) -> f64 {
+        let Some(record) = self.mirrors.get(name) else {
+            return 1.0;
+        };
+        let (ok, refusals, stale) = Self::decayed(record, now);
+        (ok + 2.0) / (ok + 2.0 + refusals * 1.5 + stale * 2.5)
+    }
+
+    pub fn note_ok(&mut self, name: &str, now: i64) {
+        let record = self.mirrors.entry(name.to_owned()).or_default();
+        Self::refresh(record, now);
+        record.ok = record.ok.saturating_add(1);
+    }
+
+    pub fn note_refusal(&mut self, name: &str, now: i64) {
+        let record = self.mirrors.entry(name.to_owned()).or_default();
+        Self::refresh(record, now);
+        record.refusals = record.refusals.saturating_add(1);
+    }
+
+    pub fn note_stale(&mut self, name: &str, now: i64) {
+        let record = self.mirrors.entry(name.to_owned()).or_default();
+        Self::refresh(record, now);
+        record.stale = record.stale.saturating_add(1);
+    }
+
+    fn refresh(record: &mut MirrorRecord, now: i64) {
+        if record.updated_at > 0 && now > record.updated_at {
+            let (ok, refusals, stale) = Self::decayed(record, now);
+            record.ok = ok.round() as u32;
+            record.refusals = refusals.round() as u32;
+            record.stale = stale.round() as u32;
+        }
+        record.updated_at = now;
+    }
+
+    pub fn ranked(&self, prefer: Option<&str>, now: i64) -> Vec<&'static Mirror> {
+        let mut items: Vec<(usize, f64, &'static Mirror)> = MIRRORS
+            .iter()
+            .enumerate()
+            .map(|(idx, mirror)| {
+                let bonus = if prefer == Some(mirror.name) { 0.03 } else { 0.0 };
+                (idx, self.score(mirror.name, now) + bonus, mirror)
+            })
+            .collect();
+        items.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        items.into_iter().map(|(_, _, mirror)| mirror).collect()
+    }
+}
+
+fn mirror_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+fn with_quality<R>(save: bool, f: impl FnOnce(&mut MirrorBook, i64) -> R) -> R {
+    let mut guard = QUALITY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let book = guard.get_or_insert_with(|| MirrorBook::load(&MirrorBook::file()));
+    let now = mirror_now();
+    let out = f(book, now);
+    if save {
+        book.save(&MirrorBook::file());
+    }
+    out
+}
 
 fn awake(name: &str) -> bool {
     let mut held = RESTING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -77,14 +186,15 @@ pub fn known(hash: &str) -> Option<Known> {
         }
     }
     let mut answer: Option<Option<Known>> = None;
-    for mirror in MIRRORS.iter().filter(|mirror| !mirror.look_up.is_empty() && awake(mirror.name)) {
+    let ranked = with_quality(false, |book, now| book.ranked(None, now));
+    for mirror in ranked.into_iter().filter(|mirror| !mirror.look_up.is_empty() && awake(mirror.name)) {
         match ask(mirror, hash) {
             Answer::Found(found) => {
                 answer = Some(Some(Known { set: found.set, artist: found.artist, title: found.title, version: found.version }));
                 break;
             }
             Answer::Unknown => answer = Some(answer.flatten()),
-            Answer::Silent(_) => {}
+            Answer::Silent(_) => with_quality(true, |book, now| book.note_refusal(mirror.name, now)),
         }
     }
     let answer = answer?;
@@ -526,7 +636,8 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
     let mut found = None;
     let mut silence = None;
     let mut unknown = false;
-    for mirror in MIRRORS.iter().filter(|mirror| !mirror.look_up.is_empty() && awake(mirror.name)) {
+    let lookup_order = with_quality(false, |book, now| book.ranked(None, now));
+    for mirror in lookup_order.into_iter().filter(|mirror| !mirror.look_up.is_empty() && awake(mirror.name)) {
         if leash.stopped() {
             return Step::Stopped;
         }
@@ -536,7 +647,10 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
                 break;
             }
             Answer::Unknown => unknown = true,
-            Answer::Silent(why) => silence = Some(why),
+            Answer::Silent(why) => {
+                with_quality(true, |book, now| book.note_refusal(mirror.name, now));
+                silence = Some(why);
+            }
         }
     }
     let found = found
@@ -569,41 +683,55 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
         return Step::Done(map);
     }
     let archive = songs.join(format!(".{}.osz.download", found.set));
-    let mut order: Vec<&'static Mirror> = MIRRORS.iter().filter(|m| m.name == found.from && awake(m.name)).collect();
-    order.extend(MIRRORS.iter().filter(|m| m.name != found.from && awake(m.name)));
-    let mut fetched = Err("no mirror gave the map".to_owned());
+    let order: Vec<&'static Mirror> = with_quality(false, |book, now| book.ranked(Some(found.from), now))
+        .into_iter()
+        .filter(|mirror| awake(mirror.name))
+        .collect();
+    let mut last_error = "no mirror gave the map".to_owned();
     for mirror in order {
         if leash.stopped() {
             let _ = std::fs::remove_file(&archive);
             return Step::Stopped;
         }
-        fetched = download(mirror, found.set, &archive, &mut leash);
-        if fetched.is_ok() {
-            break;
+        match download(mirror, found.set, &archive, &mut leash) {
+            Ok(()) => {}
+            Err(why) => {
+                let _ = std::fs::remove_file(&archive);
+                if leash.stopped() {
+                    return Step::Stopped;
+                }
+                with_quality(true, |book, now| book.note_refusal(mirror.name, now));
+                last_error = why;
+                continue;
+            }
         }
-    }
-    if let Err(why) = fetched {
+
+        leash.tell(Step::Unpacking);
+        let into = free_folder(songs, &found.folder());
+        let unpacked = unpack(&archive, &into);
         let _ = std::fs::remove_file(&archive);
-        return if leash.stopped() { Step::Stopped } else { Step::Failed(why) };
-    }
-
-    leash.tell(Step::Unpacking);
-    let into = free_folder(songs, &found.folder());
-    let unpacked = unpack(&archive, &into);
-    let _ = std::fs::remove_file(&archive);
-    if let Err(why) = unpacked {
-        let _ = std::fs::remove_dir_all(&into);
-        return Step::Failed(why);
-    }
-
-    leash.tell(Step::Checking);
-    match difficulty_in(&into, &hash).or_else(|| exact_difficulty(found.map, &hash, &into)) {
-        Some(map) => Step::Done(map),
-        None => {
+        if let Err(why) = unpacked {
             let _ = std::fs::remove_dir_all(&into);
-            Step::Failed("the set has no difficulty with the replay's hash".to_owned())
+            with_quality(true, |book, now| book.note_refusal(mirror.name, now));
+            last_error = why;
+            continue;
+        }
+
+        leash.tell(Step::Checking);
+        match difficulty_in(&into, &hash).or_else(|| exact_difficulty(found.map, &hash, &into)) {
+            Some(map) => {
+                with_quality(true, |book, now| book.note_ok(mirror.name, now));
+                return Step::Done(map);
+            }
+            None => {
+                let _ = std::fs::remove_dir_all(&into);
+                with_quality(true, |book, now| book.note_stale(mirror.name, now));
+                last_error = "the set has no difficulty with the replay's hash".to_owned();
+            }
         }
     }
+    let _ = std::fs::remove_file(&archive);
+    if leash.stopped() { Step::Stopped } else { Step::Failed(last_error) }
 }
 
 #[cfg(test)]
@@ -735,6 +863,37 @@ mod tests {
         std::fs::write(second.join("another.osu"), osu).unwrap();
         assert_eq!(already(&songs, &found, &hash).map(|map| map.version), Some("Another".to_owned()));
         let _ = std::fs::remove_dir_all(&songs);
+    }
+
+    #[test]
+    fn mirror_quality_ranks_healthier_mirrors_first_and_decays_old_faults() {
+        let mut book = MirrorBook::default();
+        let now = 1_700_000_000;
+        let initial: Vec<&str> = book.ranked(Some("osu.direct"), now).into_iter().map(|m| m.name).collect();
+        assert_eq!(initial[0], "osu.direct");
+
+        book.note_stale("osu.direct", now);
+        book.note_refusal("nekoha.moe", now);
+        let after_faults: Vec<&str> = book.ranked(Some("osu.direct"), now).into_iter().map(|m| m.name).collect();
+        assert_eq!(after_faults[0], "beatconnect.io", "clean mirrors outrank ones with refusals or stale archives");
+        assert_eq!(after_faults[1], "sayobot.cn");
+        assert!(
+            book.score("nekoha.moe", now) > book.score("osu.direct", now),
+            "stale archives penalise a mirror more strongly than a single refusal"
+        );
+
+        let before_recovery = book.score("osu.direct", now);
+        book.note_ok("osu.direct", now + 60);
+        book.note_ok("osu.direct", now + 120);
+        assert!(book.score("osu.direct", now + 120) > before_recovery);
+
+        let week_later = now + 7 * 24 * 3600;
+        assert!(book.score("osu.direct", week_later) > 0.98, "old faults decay so a recovered mirror is not exiled forever");
+
+        let file = std::env::temp_dir().join(format!("dossier-mirrors-{}.json", std::process::id()));
+        book.save(&file);
+        assert_eq!(MirrorBook::load(&file), book);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

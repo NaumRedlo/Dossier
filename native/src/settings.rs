@@ -127,6 +127,8 @@ pub struct Settings {
     pub worker_done: u32,
     #[serde(default)]
     pub worker_back: u32,
+    #[serde(default = "default_worker_cache_mb")]
+    pub worker_cache_mb: u32,
     #[serde(default)]
     pub quiet_updates: bool,
     #[serde(default = "whole_cpu")]
@@ -234,6 +236,10 @@ fn whole_cpu() -> u32 {
     100
 }
 
+fn default_worker_cache_mb() -> u32 {
+    512
+}
+
 impl Settings {
     pub fn effect(&self, effect: Effect) -> bool {
         match effect {
@@ -279,6 +285,7 @@ pub const HEIGHTS: [u32; 5] = [480, 720, 1080, 1440, 2160];
 pub const RATES: [u32; 4] = [24, 30, 60, 120];
 pub const CRFS: [u32; 5] = [26, 23, 20, 17, 14];
 pub const CPU_SHARES: [u32; 4] = [25, 50, 75, 100];
+pub const WORKER_CACHE_LIMITS: [u32; 5] = [256, 512, 1024, 2048, 4096];
 pub const CURSOR_SIZES: [u32; 6] = [50, 75, 100, 125, 150, 200];
 pub const METER_SIZES: [u32; 5] = [50, 75, 100, 150, 200];
 
@@ -1065,6 +1072,7 @@ impl Default for Settings {
             history_sent: 0,
             worker_done: 0,
             worker_back: 0,
+            worker_cache_mb: default_worker_cache_mb(),
             quiet_updates: false,
             cpu_share: 100,
             ui_scale: 0,

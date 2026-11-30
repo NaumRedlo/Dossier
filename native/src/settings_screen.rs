@@ -6,7 +6,7 @@ use crate::glyphs::{glyph, Icon};
 use iced::{Element, Length, Padding};
 
 use crate::lang::{Lang, Words};
-use crate::settings::{Effect, Settings, CPU_SHARES, CRFS, CURSOR_SIZES, HEIGHTS, METER_SIZES, RATES};
+use crate::settings::{Effect, Settings, CPU_SHARES, CRFS, CURSOR_SIZES, HEIGHTS, METER_SIZES, RATES, WORKER_CACHE_LIMITS};
 use crate::sources::{self, Kind, Source};
 use crate::theme::{self, ACCENT, FAINT, INK, MUTED};
 use crate::ui;
@@ -223,6 +223,7 @@ pub enum Message {
     GetFfmpeg,
     Chat(i64),
     Worker(bool),
+    WorkerCache(f32),
     Skin(Option<PathBuf>),
     MoveSkin(PathBuf, Option<PathBuf>),
     AskDeleteSkin(PathBuf),
@@ -1322,6 +1323,18 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         }
         body = body.push(container(farm).padding(Padding::ZERO.top(14.0)));
     }
+    body = body.push(
+        container(slide(
+            ground,
+            "worker-cache",
+            w.t("worker-cache"),
+            format!("{} {}", s.worker_cache_mb, w.t("mb")),
+            at(s.worker_cache_mb, &WORKER_CACHE_LIMITS),
+            stops(&WORKER_CACHE_LIMITS),
+            Message::WorkerCache,
+        ))
+        .padding(Padding::ZERO.top(12.0)),
+    );
     body = body.push(container(pill_told(ground, "donate", w.t("donate-replays"), w.t("donate-about"), s.donate_replays, Message::Donate(!s.donate_replays))).padding(Padding::ZERO.top(14.0)));
     if s.donate_replays {
         body = body.push(container(small(w.with("donate-count", &[("n", ground.donated.to_string())]), FAINT)).padding(Padding::ZERO.top(6.0)));

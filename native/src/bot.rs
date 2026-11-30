@@ -263,6 +263,13 @@ impl std::fmt::Display for Refused {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct QueuedMap {
+    pub beatmap_md5: String,
+    #[serde(default)]
+    pub beatmapset_id: Option<u64>,
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Hello {
     #[serde(default)]
@@ -273,6 +280,8 @@ pub struct Hello {
     pub reason: String,
     #[serde(default)]
     pub waiting: u32,
+    #[serde(default)]
+    pub upcoming: Vec<QueuedMap>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1127,6 +1136,8 @@ pub struct Job {
     pub most: u64,
     #[serde(default)]
     pub leaderboard: Vec<JobRival>,
+    #[serde(default)]
+    pub upcoming: Vec<QueuedMap>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -1158,6 +1169,12 @@ pub struct JobLook {
     pub hitsounds: f32,
     #[serde(default)]
     pub play: Option<crate::render::Play>,
+    #[serde(default)]
+    pub pp_counter: Option<bool>,
+    #[serde(default)]
+    pub strain_graph: Option<bool>,
+    #[serde(default)]
+    pub leaderboard: Option<bool>,
 }
 
 fn one() -> f32 { 1.0 }
@@ -1176,6 +1193,8 @@ pub struct Farm {
     pub waiting: u32,
     #[serde(default)]
     pub workers: Vec<FarmWorker>,
+    #[serde(default)]
+    pub upcoming: Vec<QueuedMap>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -1357,6 +1376,13 @@ mod tests {
         assert_eq!((job.leaderboard[0].avatar.as_str(), job.leaderboard[1].avatar.as_str()), ("https://a.ppy.sh/7562902", ""));
         let older: Job = serde_json::from_str(r#"{"id": "j", "beatmap_md5": "a", "settings": {"width": 1920, "height": 1080, "fps": 60}}"#).expect("an older job");
         assert!(older.leaderboard.is_empty());
+        assert_eq!((older.settings.pp_counter, older.settings.strain_graph, older.settings.leaderboard), (None, None, None));
+        let switched: Job = serde_json::from_str(r#"{"id": "j", "beatmap_md5": "a", "settings": {"width": 1920, "height": 1080, "fps": 60, "pp_counter": true, "strain_graph": true, "leaderboard": false, "play": {"pp_counter": false}}, "upcoming": [{"beatmap_md5": "b", "beatmapset_id": 42}]}"#).expect("switched job");
+        assert_eq!((switched.settings.pp_counter, switched.settings.strain_graph, switched.settings.leaderboard), (Some(true), Some(true), Some(false)));
+        assert_eq!(switched.settings.play.unwrap().leaderboard, true, "older play blocks without leaderboard default to showing it");
+        assert_eq!(switched.upcoming, vec![QueuedMap { beatmap_md5: "b".into(), beatmapset_id: Some(42) }]);
+        let hello: Hello = serde_json::from_str(r#"{"waiting": 2, "upcoming": [{"beatmap_md5": "c"}]}"#).expect("hello with upcoming");
+        assert_eq!(hello.upcoming, vec![QueuedMap { beatmap_md5: "c".into(), beatmapset_id: None }]);
     }
 
     #[test]

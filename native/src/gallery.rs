@@ -569,6 +569,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
             crate::bot::FarmWorker { name: "ssnowy-pc".into(), state: "ready".into(), delivered: 12, handed_back: 0, mine: false },
             crate::bot::FarmWorker { name: "kotofey studio".into(), state: "resting".into(), delivered: 7, handed_back: 2, mine: false },
         ],
+        upcoming: Vec::new(),
     });
     worker.ground_fade = iced::Animation::new(true);
     let mut rendering = staged(Some(0));

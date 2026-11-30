@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ pub struct Setup {
     pub songs: Vec<PathBuf>,
     pub own_songs: PathBuf,
     pub gpu: bool,
+    pub cache_limit_mb: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,14 +44,41 @@ pub enum Step {
 static ON: AtomicBool = AtomicBool::new(false);
 static DRAWING: AtomicBool = AtomicBool::new(false);
 static HOLDING: AtomicBool = AtomicBool::new(false);
+static PREFETCHING: AtomicBool = AtomicBool::new(false);
+static CACHE_LIMIT_MB: AtomicU32 = AtomicU32::new(512);
+static MAP_CACHE: Mutex<Option<MapCache>> = Mutex::new(None);
+static SONGS_LOOKUP: Mutex<SongsLookup> = Mutex::new(SongsLookup::empty());
 
 const RESTING: Duration = Duration::from_secs(8);
 const QUIET: Duration = Duration::from_secs(20);
 const BEAT: Duration = Duration::from_secs(5);
 const CLAIM_WAIT: Duration = Duration::from_secs(15);
+const SONGS_REFRESH: Duration = Duration::from_secs(300);
+const PREFETCH_BATCH: usize = 3;
 
 pub fn stop() {
     ON.store(false, Ordering::SeqCst);
+}
+
+pub fn set_cache_limit_mb(mb: u32) {
+    CACHE_LIMIT_MB.store(mb.clamp(64, 16_384), Ordering::SeqCst);
+}
+
+pub fn cache_limit_bytes() -> u64 {
+    u64::from(CACHE_LIMIT_MB.load(Ordering::SeqCst).max(64)) * 1024 * 1024
+}
+
+pub fn map_cache_dir() -> PathBuf {
+    crate::sources::own_root().join("cache").join("farm-maps")
+}
+
+pub fn trim_cache(limit_mb: u32) {
+    set_cache_limit_mb(limit_mb);
+    let limit = cache_limit_bytes();
+    with_map_cache(|cache| {
+        cache.trim(limit, None);
+        cache.save();
+    });
 }
 
 pub fn drawing() -> bool {
@@ -76,10 +105,14 @@ fn nap(for_how_long: Duration) -> bool {
 }
 
 fn work(setup: &Setup, push: &mut dyn FnMut(Step) -> bool) {
+    set_cache_limit_mb(setup.cache_limit_mb);
     ON.store(true, Ordering::SeqCst);
     while ON.load(Ordering::SeqCst) {
         if render::busy() {
             let _ = bot::claim(&setup.server, &setup.token, &setup.name, false, Duration::ZERO);
+            if let Ok(hello) = bot::hello(&setup.server, &setup.token, &setup.name) {
+                prefetch_upcoming(setup.songs.clone(), hello.upcoming);
+            }
             if !push(Step::Resting) || !nap(RESTING) {
                 break;
             }
@@ -112,7 +145,11 @@ fn work(setup: &Setup, push: &mut dyn FnMut(Step) -> bool) {
                 }
             }
             Ok(None) => {
-                let waiting = bot::hello(&setup.server, &setup.token, &setup.name).map_or(0, |hello| hello.waiting);
+                let hello = bot::hello(&setup.server, &setup.token, &setup.name).ok();
+                let waiting = hello.as_ref().map_or(0, |h| h.waiting);
+                if let Some(hello) = hello {
+                    prefetch_upcoming(setup.songs.clone(), hello.upcoming);
+                }
                 let rest = if asked.elapsed() >= CLAIM_WAIT / 2 { Duration::ZERO } else { RESTING };
                 if !push(Step::Waiting { waiting }) || !nap(rest) {
                     break;
@@ -199,6 +236,9 @@ fn steps(
     bot::job_file(&setup.server, &setup.token, &setup.name, &job.id, "replay", &replay).map_err(|e| format!("the replay: {e}"))?;
     gone(push, Step::Getting { title: title.to_owned(), what: Getting::Map })?;
     let map = map_for(setup, &job.beatmap_md5, job.beatmapset_id)?;
+    if !job.upcoming.is_empty() {
+        prefetch_upcoming(setup.songs.clone(), job.upcoming.clone());
+    }
     let skin = match &job.skin {
         Some(skin) => {
             gone(push, Step::Getting { title: title.to_owned(), what: Getting::Skin })?;
@@ -207,6 +247,7 @@ fn steps(
         None => None,
     };
     let raw = folder.join("drawn.mp4");
+    let play = job_play(&job.settings);
     let ask = render::Ask {
         replay: replay.clone(),
         map,
@@ -219,8 +260,8 @@ fn steps(
         skin,
         music_level: job.settings.music,
         hitsound_level: job.settings.hitsounds,
-        play: job.settings.play.unwrap_or(render::Play { map_sounds: false, ..render::Play::default() }),
-        rivals: rivals_of(&job.leaderboard),
+        play,
+        rivals: if play.leaderboard { rivals_of(&job.leaderboard) } else { Vec::new() },
         rivals_from: None,
         gpu: setup.gpu,
     };
@@ -274,6 +315,20 @@ fn steps(
     bot::deliver(&setup.server, &setup.token, &setup.name, &job.id, &sent, &meta, |_| {}).map_err(|e| format!("sending: {e}"))
 }
 
+pub(crate) fn job_play(look: &bot::JobLook) -> render::Play {
+    let mut play = look.play.unwrap_or(render::Play { map_sounds: false, ..render::Play::default() });
+    if let Some(on) = look.pp_counter {
+        play.pp_counter = on;
+    }
+    if let Some(on) = look.strain_graph {
+        play.strain_graph = on;
+    }
+    if let Some(on) = look.leaderboard {
+        play.leaderboard = on;
+    }
+    play
+}
+
 const AVATARS_AT_ONCE: usize = 25;
 
 pub(crate) fn rivals_of(board: &[bot::JobRival]) -> Vec<dossier_render::Entry> {
@@ -307,13 +362,278 @@ pub(crate) fn avatar_of(url: &str) -> Option<PathBuf> {
     Some(face)
 }
 
-fn map_for(setup: &Setup, hash: &str, set: Option<u64>) -> Result<PathBuf, String> {
-    let index = crate::library::Index::load(&setup.songs);
-    if let Some(map) = index.by_hash.get(&hash.to_ascii_lowercase()) {
-        return Ok(map.file.clone());
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct MapCacheManifest {
+    #[serde(default)]
+    sets: Vec<CachedSet>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct CachedSet {
+    folder: String,
+    bytes: u64,
+    #[serde(default)]
+    hits: u32,
+    #[serde(default)]
+    last_used: i64,
+    #[serde(default)]
+    hashes: HashMap<String, String>,
+}
+
+impl CachedSet {
+    fn retention(&self) -> i64 {
+        let boost = (self.hits.saturating_sub(1).min(24) as i64) * 3600;
+        self.last_used.saturating_add(boost)
     }
-    match crate::maps::bring_from(hash, set, &setup.own_songs, &AtomicBool::new(false), &mut |_| ON.load(Ordering::SeqCst)) {
-        crate::maps::Step::Done(map) => Ok(map.file),
+}
+
+struct MapCache {
+    root: PathBuf,
+    manifest: MapCacheManifest,
+}
+
+impl MapCache {
+    fn open(root: PathBuf) -> MapCache {
+        let manifest = std::fs::read_to_string(root.join("manifest.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        MapCache { root, manifest }
+    }
+
+    fn save(&self) {
+        if std::fs::create_dir_all(&self.root).is_err() {
+            return;
+        }
+        if let Ok(text) = serde_json::to_string(&self.manifest) {
+            let part = self.root.join("manifest.json.part");
+            if std::fs::write(&part, text).is_ok() {
+                let _ = std::fs::rename(&part, self.root.join("manifest.json"));
+            }
+        }
+    }
+
+    fn has(&self, hash: &str) -> bool {
+        let clean = hash.trim().to_ascii_lowercase();
+        self.manifest.sets.iter().any(|set| {
+            set.hashes
+                .get(&clean)
+                .is_some_and(|rel| self.root.join(&set.folder).join(rel).is_file())
+        })
+    }
+
+    fn lookup(&mut self, hash: &str, now: i64) -> Option<PathBuf> {
+        let clean = hash.trim().to_ascii_lowercase();
+        let mut stale = false;
+        let mut found = None;
+        for set in &mut self.manifest.sets {
+            if let Some(rel) = set.hashes.get(&clean).cloned() {
+                let path = self.root.join(&set.folder).join(&rel);
+                if path.is_file() {
+                    set.hits = set.hits.saturating_add(1);
+                    set.last_used = now;
+                    found = Some(path);
+                    break;
+                }
+                set.hashes.remove(&clean);
+                stale = true;
+            }
+        }
+        if stale {
+            self.manifest.sets.retain(|set| !set.hashes.is_empty());
+        }
+        if found.is_some() || stale {
+            self.save();
+        }
+        found
+    }
+
+    fn record_folder(&mut self, folder: &Path, now: i64, limit_bytes: u64, count_hit: bool) {
+        let Ok(relative) = folder.strip_prefix(&self.root) else {
+            return;
+        };
+        let Some(first) = relative.components().next() else {
+            return;
+        };
+        let folder_name = first.as_os_str().to_string_lossy().into_owned();
+        let set_dir = self.root.join(&folder_name);
+        let (bytes, hashes) = scan_set_folder(&set_dir);
+        if hashes.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.manifest.sets.iter_mut().find(|set| set.folder == folder_name) {
+            existing.bytes = bytes;
+            existing.hashes = hashes;
+            if count_hit {
+                existing.hits = existing.hits.saturating_add(1);
+            }
+            existing.last_used = now;
+        } else {
+            self.manifest.sets.push(CachedSet {
+                folder: folder_name.clone(),
+                bytes,
+                hits: u32::from(count_hit),
+                last_used: now,
+                hashes,
+            });
+        }
+        self.trim(limit_bytes, Some(&folder_name));
+        self.save();
+    }
+
+    fn trim(&mut self, limit_bytes: u64, keep: Option<&str>) {
+        self.manifest.sets.retain(|set| self.root.join(&set.folder).is_dir());
+        let mut total: u64 = self.manifest.sets.iter().map(|set| set.bytes).sum();
+        while total > limit_bytes {
+            let victim = self
+                .manifest
+                .sets
+                .iter()
+                .enumerate()
+                .filter(|(_, set)| Some(set.folder.as_str()) != keep)
+                .min_by_key(|(_, set)| (set.retention(), set.last_used, set.hits))
+                .map(|(idx, _)| idx);
+            let Some(idx) = victim else {
+                break;
+            };
+            let removed = self.manifest.sets.remove(idx);
+            let _ = std::fs::remove_dir_all(self.root.join(&removed.folder));
+            total = total.saturating_sub(removed.bytes);
+        }
+    }
+}
+
+fn scan_set_folder(root: &Path) -> (u64, HashMap<String, String>) {
+    let mut bytes = 0u64;
+    let mut hashes = HashMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            bytes = bytes.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("osu")) {
+                if let Some((hash, _)) = crate::library::describe(&path) {
+                    if let Ok(rel) = path.strip_prefix(root) {
+                        hashes.insert(hash, rel.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+    (bytes, hashes)
+}
+
+fn with_map_cache<R>(f: impl FnOnce(&mut MapCache) -> R) -> R {
+    let mut guard = MAP_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache = guard.get_or_insert_with(|| MapCache::open(map_cache_dir()));
+    f(cache)
+}
+
+struct SongsLookup {
+    roots: Vec<PathBuf>,
+    index: Option<crate::library::Index>,
+    loaded_at: Option<Instant>,
+}
+
+impl SongsLookup {
+    const fn empty() -> SongsLookup {
+        SongsLookup { roots: Vec::new(), index: None, loaded_at: None }
+    }
+
+    fn find(&mut self, songs: &[PathBuf], hash: &str) -> Option<PathBuf> {
+        let clean = hash.trim().to_ascii_lowercase();
+        let roots_changed = self.roots != songs;
+        if self.index.is_none() || roots_changed {
+            self.roots = songs.to_vec();
+            self.index = Some(crate::library::Index::load(songs));
+            self.loaded_at = Some(Instant::now());
+        }
+        if let Some(path) = self.index.as_ref().and_then(|idx| idx.by_hash.get(&clean)).map(|m| m.file.clone()).filter(|p| p.is_file()) {
+            return Some(path);
+        }
+        if self.loaded_at.is_none_or(|at| at.elapsed() >= SONGS_REFRESH) {
+            self.index = Some(crate::library::Index::load(songs));
+            self.loaded_at = Some(Instant::now());
+            return self.index.as_ref().and_then(|idx| idx.by_hash.get(&clean)).map(|m| m.file.clone()).filter(|p| p.is_file());
+        }
+        None
+    }
+}
+
+fn find_local_song(songs: &[PathBuf], hash: &str) -> Option<PathBuf> {
+    SONGS_LOOKUP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).find(songs, hash)
+}
+
+fn prefetch_upcoming(songs: Vec<PathBuf>, upcoming: Vec<bot::QueuedMap>) {
+    if upcoming.is_empty() || !ON.load(Ordering::SeqCst) {
+        return;
+    }
+    if PREFETCHING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    std::thread::spawn(move || {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                PREFETCHING.store(false, Ordering::SeqCst);
+            }
+        }
+        let _guard = Guard;
+        let cache_root = map_cache_dir();
+        for item in upcoming.into_iter().take(PREFETCH_BATCH) {
+            if !ON.load(Ordering::SeqCst) {
+                break;
+            }
+            let already_cached = with_map_cache(|cache| cache.has(&item.beatmap_md5));
+            if already_cached || find_local_song(&songs, &item.beatmap_md5).is_some() {
+                continue;
+            }
+            if let crate::maps::Step::Done(map) = crate::maps::bring_from(
+                &item.beatmap_md5,
+                item.beatmapset_id,
+                &cache_root,
+                &AtomicBool::new(false),
+                &mut |_| ON.load(Ordering::SeqCst),
+            ) {
+                if let Some(folder) = map.file.parent() {
+                    let limit = cache_limit_bytes();
+                    with_map_cache(|cache| cache.record_folder(folder, unix_now(), limit, false));
+                }
+            }
+        }
+    });
+}
+
+fn map_for(setup: &Setup, hash: &str, set: Option<u64>) -> Result<PathBuf, String> {
+    if let Some(cached) = with_map_cache(|cache| cache.lookup(hash, unix_now())) {
+        return Ok(cached);
+    }
+    if let Some(local) = find_local_song(&setup.songs, hash) {
+        return Ok(local);
+    }
+    let cache_root = map_cache_dir();
+    match crate::maps::bring_from(hash, set, &cache_root, &AtomicBool::new(false), &mut |_| ON.load(Ordering::SeqCst)) {
+        crate::maps::Step::Done(map) => {
+            if let Some(folder) = map.file.parent() {
+                let limit = cache_limit_bytes();
+                with_map_cache(|cache| cache.record_folder(folder, unix_now(), limit, true));
+            }
+            Ok(map.file)
+        }
         crate::maps::Step::Nowhere => Err("no mirror has the map".to_owned()),
         crate::maps::Step::Failed(why) => Err(format!("the map: {why}")),
         _ => Err("the map was not fetched".to_owned()),
@@ -613,6 +933,90 @@ mod tests {
     #[test]
     fn loudness_is_normalised_to_the_asked_level() {
         assert_eq!(loudness_filter(-14.0), "loudnorm=I=-14.0:TP=-1.5:LRA=11");
+    }
+
+    #[test]
+    fn job_play_merges_sts_hud_switches_with_defaults() {
+        let base = bot::JobLook {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            loudness: -14.0,
+            music: 1.0,
+            hitsounds: 1.0,
+            play: None,
+            pp_counter: None,
+            strain_graph: None,
+            leaderboard: None,
+        };
+        let default_play = job_play(&base);
+        assert!(!default_play.map_sounds);
+        assert!(!default_play.pp_counter);
+        assert!(!default_play.strain_graph);
+        assert!(default_play.leaderboard);
+
+        let top_level = bot::JobLook {
+            pp_counter: Some(true),
+            strain_graph: Some(true),
+            leaderboard: Some(false),
+            play: Some(render::Play { pp_counter: false, strain_graph: false, leaderboard: true, ..render::Play::default() }),
+            ..base
+        };
+        let merged = job_play(&top_level);
+        assert!(merged.pp_counter);
+        assert!(merged.strain_graph);
+        assert!(!merged.leaderboard);
+    }
+
+    #[test]
+    fn map_cache_indexes_entire_set_and_evicts_cold_sets_within_limit() {
+        let root = std::env::temp_dir().join(format!("dossier-worker-map-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let make_set = |name: &str, osu_a: &str, osu_b: Option<&str>, pad: usize| -> (PathBuf, String, Option<String>) {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("a.osu"), osu_a).unwrap();
+            let hash_a = crate::library::md5_hex(osu_a.as_bytes());
+            let hash_b = osu_b.map(|text| {
+                std::fs::write(dir.join("b.osu"), text).unwrap();
+                crate::library::md5_hex(text.as_bytes())
+            });
+            std::fs::write(dir.join("audio.bin"), vec![0u8; pad]).unwrap();
+            (dir, hash_a, hash_b)
+        };
+
+        let mut cache = MapCache::open(root.clone());
+        let (dir_hot, hot_a, hot_b) = make_set("1 hot", "osu file format v14\n[Metadata]\nTitle:Hot\nVersion:A\n", Some("osu file format v14\n[Metadata]\nTitle:Hot\nVersion:B\n"), 2_000);
+        let (dir_cold, cold_a, _) = make_set("2 cold", "osu file format v14\n[Metadata]\nTitle:Cold\nVersion:A\n", None, 2_000);
+        let (dir_new, new_a, _) = make_set("3 new", "osu file format v14\n[Metadata]\nTitle:New\nVersion:A\n", None, 2_000);
+
+        cache.record_folder(&dir_hot, 1_000, 10_000, true);
+        // Simulate hot map being rendered repeatedly in a chat.
+        assert_eq!(cache.lookup(&hot_b.as_ref().unwrap(), 1_010), Some(dir_hot.join("b.osu")));
+        assert_eq!(cache.lookup(&hot_a, 1_020), Some(dir_hot.join("a.osu")));
+
+        // Cold map rendered once slightly more recently than hot.
+        cache.record_folder(&dir_cold, 1_500, 10_000, true);
+
+        // Tight limit fits only 2 sets: adding dir_new must evict dir_cold and keep dir_hot (high hits) + dir_new (active).
+        cache.record_folder(&dir_new, 1_600, 4_600, true);
+        assert!(dir_hot.is_dir(), "frequently played chat set stays in cache");
+        assert!(dir_new.is_dir(), "just-fetched active set stays in cache");
+        assert!(!dir_cold.exists(), "one-off cold set is evicted to honour the disk limit");
+
+        // Re-opening from disk preserves the manifest and fast lookup.
+        let mut reopened = MapCache::open(root.clone());
+        assert_eq!(reopened.lookup(&new_a, 1_700), Some(dir_new.join("a.osu")));
+        assert_eq!(reopened.lookup(&cold_a, 1_700), None);
+
+        // Even if the limit is smaller than a single set, the active set is never evicted mid-render.
+        reopened.record_folder(&dir_new, 1_800, 100, true);
+        assert!(dir_new.is_dir());
+        assert!(!dir_hot.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

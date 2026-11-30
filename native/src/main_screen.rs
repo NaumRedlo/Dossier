@@ -6224,7 +6224,7 @@ impl Main {
     }
 
     fn slider_targets(&self) -> Vec<(String, f32)> {
-        use crate::settings::{CPU_SHARES, CRFS, CURSOR_SIZES, HEIGHTS, METER_SIZES, RATES};
+        use crate::settings::{CPU_SHARES, CRFS, CURSOR_SIZES, HEIGHTS, METER_SIZES, RATES, WORKER_CACHE_LIMITS};
         let at = |value: u32, of: &[u32]| {
             let last = (of.len().max(2) - 1) as f32;
             of.iter().position(|v| *v == value).map_or(0.5, |i| i as f32 / last)
@@ -6234,6 +6234,7 @@ impl Main {
             ("rate".to_owned(), at(self.settings.render_fps, &RATES)),
             ("crf".to_owned(), at(self.settings.render_crf, &CRFS)),
             ("cpu".to_owned(), at(self.settings.cpu_share, &CPU_SHARES)),
+            ("worker-cache".to_owned(), at(self.settings.worker_cache_mb, &WORKER_CACHE_LIMITS)),
             ("scale".to_owned(), crate::settings::scale_fraction(self.scale_draft.unwrap_or(if self.settings.ui_scale == 0 { ui::auto_scale() } else { self.settings.ui_scale }))),
             ("music".to_owned(), self.settings.music_level),
             ("hits".to_owned(), self.settings.hitsound_level),
@@ -6270,7 +6271,16 @@ impl Main {
         if !songs.contains(&own_songs) {
             songs.push(own_songs.clone());
         }
-        Some(crate::worker::Setup { server: self.settings.server.clone(), token: self.settings.token.clone(), name: self.settings.device.clone(), ffmpeg, songs, own_songs, gpu: self.settings.render_gpu })
+        Some(crate::worker::Setup {
+            server: self.settings.server.clone(),
+            token: self.settings.token.clone(),
+            name: self.settings.device.clone(),
+            ffmpeg,
+            songs,
+            own_songs,
+            gpu: self.settings.render_gpu,
+            cache_limit_mb: self.settings.worker_cache_mb,
+        })
     }
 
     fn start_worker(&mut self) -> Task<Message> {
@@ -7371,6 +7381,18 @@ impl Main {
             P::Worker(on) => {
                 self.remember_mark("worker", on);
                 self.update(Message::WorkerSwitch(on))
+            }
+            P::WorkerCache(at) => {
+                self.slid_at.insert("worker-cache".to_owned(), Instant::now());
+                let limit = prefs::nearest(at, &crate::settings::WORKER_CACHE_LIMITS);
+                self.settings.worker_cache_mb = limit;
+                crate::worker::set_cache_limit_mb(limit);
+                keep(&self.settings);
+                let renders = self.settings.renders_dir();
+                ui::in_thread(move || {
+                    crate::worker::trim_cache(limit);
+                    Message::Stored(prefs::measure(&renders))
+                })
             }
             P::Skin(folder) => {
                 if self.skin_deleting { return Task::none(); }

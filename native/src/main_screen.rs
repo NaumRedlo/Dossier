@@ -1193,10 +1193,25 @@ impl Main {
         }
     }
 
+    fn overlay_profile(&self) -> Option<dossier_hud::Profile> {
+        let osu = self.osu_card.clone().or_else(crate::osu_profile::load);
+        if let Some(profile) = crate::witness::overlay_profile(osu.as_ref(), None) {
+            return Some(profile);
+        }
+        let community = self.community_card.clone().or_else(crate::community::wire::load_card);
+        crate::witness::overlay_profile(None, community.as_ref())
+    }
+
     fn overlay_dressed(&self) {
         if let Some(control) = &self.witness_control {
             let look = self.settings.overlay_look();
-            control.dress(|extras| extras.look = Some(look));
+            let profile = self.overlay_profile();
+            let duel = self.duels.searching.map(|since| since.max(0) as u64 * 1000);
+            control.dress(|extras| {
+                extras.look = Some(look);
+                extras.profile = profile;
+                extras.duel_since_ms = duel;
+            });
         }
     }
 
@@ -1211,7 +1226,13 @@ impl Main {
         let control = std::sync::Arc::new(crate::witness::Control::default());
         control.show(self.witness_overlay());
         let look = self.settings.overlay_look();
-        control.dress(|extras| extras.look = Some(look));
+        let profile = self.overlay_profile();
+        let duel = self.duels.searching.map(|since| since.max(0) as u64 * 1000);
+        control.dress(|extras| {
+            extras.look = Some(look);
+            extras.profile = profile;
+            extras.duel_since_ms = duel;
+        });
         control.stream_cursor(self.duel_cursor.clone());
         self.witness_control = Some(control.clone());
         let untold = self.witness.untold;
@@ -1330,6 +1351,28 @@ impl Main {
 
     fn overlay_task(&mut self, event: &crate::witness::Event) -> Task<Message> {
         use crate::witness::Event;
+        if let Event::OverlayShut(mask) = event {
+            for (name, bit) in crate::witness::PLATE_BITS {
+                let on_bit = bit << crate::witness::PLATE_ON_SHIFT;
+                if mask & (bit | on_bit) != 0 {
+                    let on = mask & on_bit != 0;
+                    match name {
+                        "pp" => self.settings.overlay_pp = on,
+                        "rate" => self.settings.overlay_rate = on,
+                        "hits" => self.settings.overlay_hits = on,
+                        "notices" => self.settings.overlay_notices = on,
+                        "card" => self.settings.overlay_card = on,
+                        "maxpp" => self.settings.overlay_maxpp = on,
+                        "maxcombo" => self.settings.overlay_maxcombo = on,
+                        "profile" => self.settings.overlay_profile = on,
+                        _ => self.settings.overlay_duel = on,
+                    }
+                }
+            }
+            let _ = self.settings.save();
+            self.overlay_dressed();
+            return Task::none();
+        }
         if let Event::OverlayScale(scale) = event {
             self.settings.overlay_scale = *scale;
             let _ = self.settings.save();
@@ -1355,7 +1398,16 @@ impl Main {
                 let (hash, beatmap, chat) = (state.md5.clone(), state.id as u64, self.settings.chat_id);
                 ui::in_thread(move || {
                     let places = crate::bot::map_board(&server, &token, &name, chat, beatmap, false).map(|board| {
-                        board.rows.iter().take(3).map(|row| dossier_hud::Place { place: row.place, name: row.name.clone(), accuracy: f64::from(row.play.accuracy), you: row.you }).collect()
+                        board.rows.iter().take(3).map(|row| dossier_hud::Place {
+                            place: row.place,
+                            name: row.name.clone(),
+                            accuracy: f64::from(row.play.accuracy),
+                            pp: (row.play.pp > 0.0).then(|| f64::from(row.play.pp)),
+                            date: row.play.at
+                                .filter(|at| *at > 0)
+                                .map(|at| crate::clock::format_local(at, "%d.%m.%Y")),
+                            you: row.you,
+                        }).collect()
                     }).unwrap_or_default();
                     Message::OverlayPlaces(hash, places)
                 })
@@ -3917,7 +3969,11 @@ impl Main {
                             effects.extend(self.duels.update(crate::duels_screen::Message::PreviewEnded, unix_now()));
                         }
                         self.now_unix = unix_now();
+                        let was_searching = self.duels.searching;
                         effects.extend(self.duels.update(inner, self.now_unix));
+                        if self.duels.searching != was_searching {
+                            self.overlay_dressed();
+                        }
                         return self.duels_work(effects);
                     }
                     C::Desk(inner) => {
@@ -4602,6 +4658,7 @@ impl Main {
                 card.remember_country_rank(self.community_card.as_ref(), unix_now());
                 crate::community::wire::save_card(&card);
                 self.community_card = Some(card);
+                self.overlay_dressed();
                 self.remerge();
                 let pictures = self.community_pictures_task();
                 Task::batch([pictures, self.pools_work(Vec::new())])
@@ -7227,13 +7284,29 @@ impl Main {
                 self.remember_mark(match key {
                     "notices" => "overlay-show-notices",
                     "card" => "overlay-show-card",
+                    "card-accuracy" => "overlay-show-card-accuracy",
+                    "card-pp" => "overlay-show-card-pp",
+                    "card-date" => "overlay-show-card-date",
+                    "hits" => "overlay-show-hits",
                     "pp" => "overlay-show-pp",
+                    "maxpp" => "overlay-show-maxpp",
+                    "maxcombo" => "overlay-show-maxcombo",
+                    "profile" => "overlay-show-profile",
+                    "duel" => "overlay-show-duel",
                     _ => "overlay-show-rate",
                 }, on);
                 let shown = match key {
                     "notices" => &mut self.settings.overlay_notices,
                     "card" => &mut self.settings.overlay_card,
+                    "card-accuracy" => &mut self.settings.overlay_card_accuracy,
+                    "card-pp" => &mut self.settings.overlay_card_pp,
+                    "card-date" => &mut self.settings.overlay_card_date,
+                    "hits" => &mut self.settings.overlay_hits,
                     "pp" => &mut self.settings.overlay_pp,
+                    "maxpp" => &mut self.settings.overlay_maxpp,
+                    "maxcombo" => &mut self.settings.overlay_maxcombo,
+                    "profile" => &mut self.settings.overlay_profile,
+                    "duel" => &mut self.settings.overlay_duel,
                     _ => &mut self.settings.overlay_rate,
                 };
                 *shown = on;

@@ -33,6 +33,14 @@ pub fn format_utc(unix: i64, fmt: &str) -> String {
         .map_or_else(String::new, |at| at.strftime(fmt).to_string())
 }
 
+pub fn format_local(unix: i64, fmt: &str) -> String {
+    let Ok(at) = Timestamp::from_second(unix) else {
+        return String::new();
+    };
+    let zone = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+    at.to_zoned(zone).strftime(fmt).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +72,6 @@ mod tests {
         assert_eq!(parse_rfc3339_seconds(&encoded), Some(unix));
         assert_eq!(format_utc(unix, "%d.%m.%Y"), "23.10.2026");
         assert_eq!(format_utc(unix, "%d.%m"), "23.10");
+        assert_eq!(format_local(unix, "%d.%m.%Y").len(), 10);
     }
 }

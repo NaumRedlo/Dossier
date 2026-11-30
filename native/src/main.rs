@@ -1,11 +1,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use dossier_native::{gallery, settings, App, WINDOW};
+#[cfg(feature = "gpu-tests")]
+use dossier_native::gallery;
+use dossier_native::{settings, App, WINDOW};
 use iced::{window, Size};
 
 fn main() -> iced::Result {
     dossier_native::crash::install();
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(feature = "gpu-tests")]
     if let Some(at) = args.iter().position(|a| a == "--gallery") {
         let dir = args.get(at + 1).cloned().unwrap_or_else(|| "gallery".to_owned());
         match gallery::write(std::path::Path::new(&dir)).and_then(|n| gallery::write_main(std::path::Path::new(&dir)).map(|m| n + m)) {
@@ -32,6 +35,7 @@ fn main() -> iced::Result {
     if let Some(rehearsal) = dossier_native::Rehearsal::from_args(&args) {
         let _ = dossier_native::REHEARSAL.set(rehearsal);
     }
+    #[cfg(feature = "gpu-tests")]
     if let Some(at) = args.iter().position(|a| a == "--shot") {
         let root = std::path::PathBuf::from(args.get(at + 1).cloned().unwrap_or_else(|| ".".to_owned()));
         let out = std::path::PathBuf::from(args.get(at + 2).cloned().unwrap_or_else(|| "main.png".to_owned()));

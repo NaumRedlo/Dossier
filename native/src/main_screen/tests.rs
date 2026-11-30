@@ -796,6 +796,7 @@ fn selected_community_switches_do_not_restart_panel_animations() {
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 fn seen(main: &super::Main) -> ::image::RgbaImage {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let shot = crate::gallery::snapshot_main(main, iced::Size::new(1180.0, 760.0)).expect("a frame");
@@ -806,6 +807,7 @@ fn seen(main: &super::Main) -> ::image::RgbaImage {
     pixels
 }
 
+#[cfg(feature = "gpu-tests")]
 fn moved(a: &::image::RgbaImage, b: &::image::RgbaImage) -> (f64, u32) {
     assert_eq!(a.dimensions(), b.dimensions());
     let mut sum = 0u64;
@@ -854,11 +856,13 @@ fn happen(main: &mut super::Main, message: super::Message) -> std::time::Instant
     at
 }
 
+#[cfg(feature = "gpu-tests")]
 fn at_once(main: &mut super::Main, at: std::time::Instant) -> ::image::RgbaImage {
     let _ = main.update(super::Message::Tick(at));
     seen(main)
 }
 
+#[cfg(feature = "gpu-tests")]
 fn after(main: &mut super::Main, wait: std::time::Duration) -> ::image::RgbaImage {
     std::thread::sleep(wait);
     let _ = main.update(super::Message::Tick(std::time::Instant::now()));
@@ -1005,6 +1009,7 @@ fn the_sidebar_hides_pools_and_comparing_for_now_and_opening_pools_still_loads_t
     let _ = std::fs::remove_dir_all(&main.pools.dir);
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_play_arriving_in_the_feed_opens_its_row_instead_of_pushing_the_rest_down_at_once() {
     let mut main = feed_at_rest();
@@ -1018,6 +1023,7 @@ fn a_play_arriving_in_the_feed_opens_its_row_instead_of_pushing_the_rest_down_at
     assert!(jump < whole * 0.25, "the first frame after the arrival moved {jump} of the {whole} it ends up moving");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn rows_that_leave_the_feed_close_gradually_instead_of_vanishing_at_once() {
     use crate::community_screen::Message as C;
@@ -1035,6 +1041,7 @@ fn rows_that_leave_the_feed_close_gradually_instead_of_vanishing_at_once() {
     assert!(!main.feed_leaving.busy(), "the kept rows are let go once they have left");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_play_that_drops_out_of_the_answer_closes_with_its_own_player_and_map_even_when_the_people_are_reordered() {
     let mut main = feed_at_rest();
@@ -1068,6 +1075,7 @@ fn a_feed_that_only_gains_rows_keeps_none_to_leave() {
     assert!(!main.feed_leaving.busy());
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_news_picture_has_its_room_before_it_arrives_and_fades_into_it() {
     let mut main = feed_at_rest();
@@ -1094,6 +1102,7 @@ fn a_news_picture_has_its_room_before_it_arrives_and_fades_into_it() {
     assert!(unmoved, "only the picture's own box and the highlight changed; nothing below the picture moved");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn a_news_picture_that_never_comes_leaves_its_slot_where_it_was() {
     let mut main = feed_at_rest();
@@ -1711,6 +1720,7 @@ fn the_new_events_pill_brings_them_in_and_a_reader_at_the_top_holds_nothing_back
 }
 
 
+#[cfg(feature = "gpu-tests")]
 fn bright_in_the_page(image: &::image::RgbaImage) -> Vec<(u32, u32, [u8; 4])> {
     let (width, height) = image.dimensions();
     let (left, top) = ((width as f32 * 0.09) as u32, (height as f32 * 0.11) as u32);
@@ -1729,6 +1739,7 @@ fn bright_in_the_page(image: &::image::RgbaImage) -> Vec<(u32, u32, [u8; 4])> {
     found
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn nothing_of_the_pool_editor_is_shown_before_its_entrance_has_begun() {
     let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-pools-editor").unwrap();
@@ -1749,6 +1760,7 @@ fn nothing_of_the_pool_editor_is_shown_before_its_entrance_has_begun() {
     assert!(!bright_in_the_page(&settled).is_empty(), "and the settled page is not empty");
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn the_week_s_own_tile_comes_in_with_the_others_instead_of_standing_there_already() {
     let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-community-adaptive").unwrap();

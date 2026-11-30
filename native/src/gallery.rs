@@ -2,13 +2,16 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::stack;
 use iced::{Element, Length, Size};
+#[cfg(feature = "gpu-tests")]
 use iced_test::Simulator;
 
 use crate::checks::Outcome;
 use crate::first_run::{Check, Fetch, FirstRun, Pairing, Step, CHECKS};
 use crate::lang::Lang;
 use crate::sources::{Kind, Source};
-use crate::{ui, Message, Screen, App};
+#[cfg(feature = "gpu-tests")]
+use crate::{App, Screen};
+use crate::{ui, Message};
 
 fn stable() -> Source {
     Source {
@@ -187,6 +190,7 @@ pub(crate) fn settings_once() -> iced::Settings {
     settings
 }
 
+#[cfg(feature = "gpu-tests")]
 pub fn snapshot(flow: &FirstRun, size: Size) -> Result<iced_test::simulator::Snapshot, iced_test::Error> {
     let backdrop = ui::backdrop_handle();
     let mut ui = Simulator::with_size(settings_once(), size, frame(flow, &backdrop));
@@ -213,6 +217,7 @@ pub fn written_as(stem: &Path) -> PathBuf {
         .unwrap_or_else(|| dir.join(format!("{name}-unknown.png")))
 }
 
+#[cfg(feature = "gpu-tests")]
 pub fn write_snapshot(shot: &iced_test::simulator::Snapshot, stem: &Path) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     struct Staging(PathBuf);
@@ -247,6 +252,7 @@ pub fn every_frame() -> Vec<(String, FirstRun, Size)> {
     out
 }
 
+#[cfg(feature = "gpu-tests")]
 pub fn write(dir: &Path) -> Result<usize, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut written = 0;
@@ -268,6 +274,7 @@ pub fn main_frame<'a>(main: &'a crate::main_screen::Main, backdrop: &iced::widge
         .into()
 }
 
+#[cfg(feature = "gpu-tests")]
 pub fn snapshot_main(main: &crate::main_screen::Main, size: Size) -> Result<iced_test::simulator::Snapshot, iced_test::Error> {
     struct Restore(u32);
     impl Drop for Restore { fn drop(&mut self) { ui::set_auto_scale(self.0); } }
@@ -285,6 +292,7 @@ pub fn snapshot_main(main: &crate::main_screen::Main, size: Size) -> Result<iced
     ui.snapshot(&crate::theme::theme())
 }
 
+#[cfg(feature = "gpu-tests")]
 pub fn shot_folder(root: &Path, lang: Lang, out: &Path) -> Result<(), String> {
     use crate::main_screen::{decoded, length_of, Main};
     let source = crate::sources::folder_at(root).ok_or_else(|| format!("no replays in {}", root.display()))?;
@@ -2406,6 +2414,7 @@ pub fn every_main_frame() -> Vec<(String, crate::main_screen::Main, Size)> {
     out
 }
 
+#[cfg(feature = "gpu-tests")]
 pub fn write_main(dir: &Path) -> Result<usize, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut written = 0;

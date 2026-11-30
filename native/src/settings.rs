@@ -116,9 +116,25 @@ pub struct Settings {
     #[serde(default = "yes")]
     pub overlay_card: bool,
     #[serde(default = "yes")]
+    pub overlay_card_accuracy: bool,
+    #[serde(default = "yes")]
+    pub overlay_card_pp: bool,
+    #[serde(default = "yes")]
+    pub overlay_card_date: bool,
+    #[serde(default = "yes")]
     pub overlay_pp: bool,
     #[serde(default = "yes")]
     pub overlay_rate: bool,
+    #[serde(default = "yes")]
+    pub overlay_hits: bool,
+    #[serde(default = "yes")]
+    pub overlay_maxpp: bool,
+    #[serde(default = "yes")]
+    pub overlay_maxcombo: bool,
+    #[serde(default = "yes")]
+    pub overlay_profile: bool,
+    #[serde(default = "yes")]
+    pub overlay_duel: bool,
     #[serde(default)]
     pub history_share: bool,
     #[serde(default)]
@@ -990,8 +1006,16 @@ impl Settings {
             scale: self.overlay_scale,
             notices: self.overlay_notices,
             card: self.overlay_card,
+            card_accuracy: self.overlay_card_accuracy,
+            card_pp: self.overlay_card_pp,
+            card_date: self.overlay_card_date,
             pp: self.overlay_pp,
             rate: self.overlay_rate,
+            hits: self.overlay_hits,
+            maxpp: self.overlay_maxpp,
+            maxcombo: self.overlay_maxcombo,
+            profile: self.overlay_profile,
+            duel: self.overlay_duel,
         }
     }
 
@@ -1066,8 +1090,16 @@ impl Default for Settings {
             overlay_scale: default_overlay_scale(),
             overlay_notices: true,
             overlay_card: true,
+            overlay_card_accuracy: true,
+            overlay_card_pp: true,
+            overlay_card_date: true,
             overlay_pp: true,
             overlay_rate: true,
+            overlay_hits: true,
+            overlay_maxpp: true,
+            overlay_maxcombo: true,
+            overlay_profile: true,
+            overlay_duel: true,
             history_share: false,
             history_sent: 0,
             worker_done: 0,

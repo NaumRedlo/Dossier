@@ -1831,14 +1831,14 @@ fn title_card<'a>(ground: &Ground<'a>, title: &Title) -> Element<'a, Message> {
     if let Some(you) = ground.catalog.people.iter().find(|p| p.you) {
         foot = foot.push(crate::dossier::wear_button(ground, you, title));
     }
-    let card = container(
-        column![
-            text(name).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(colour)),
-            text(about).font(theme::SANS).size(12.0).color(ui::faded(MUTED)),
-            foot,
-        ]
-        .spacing(7),
-    )
+    let mut content = column![
+        text(name).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(colour)),
+        text(about).font(theme::SANS).size(12.0).color(ui::faded(MUTED)),
+    ].spacing(7);
+    if let Some(current) = ground.catalog.locked_title_progress(title) {
+        content = content.push(crate::sheets::title_progress(w, current, title.target));
+    }
+    let card = container(content.push(foot))
     .padding([16, 18])
     .width(Length::Fill)
     .style(ui::box_faded(theme::workspace::panel));

@@ -41,6 +41,12 @@ pub struct Beatmap {
     pub title: String,
     pub artist: String,
     pub difficulty: String,
+    #[serde(default)]
+    pub max_pp: Option<f64>,
+    #[serde(default)]
+    pub max_pp_mods: u32,
+    #[serde(default)]
+    pub max_combo: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,6 +58,8 @@ pub struct Gameplay {
     pub max_combo: u32,
     pub accuracy: Option<f64>,
     pub misses: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hits: Option<HitCounts>,
     pub legacy_mods: Option<u32>,
     #[serde(default)]
     pub mods: Vec<Mod>,
@@ -65,6 +73,13 @@ pub struct Gameplay {
     pub pp_clean: Option<f64>,
     #[serde(default)]
     pub pp_record: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HitCounts {
+    pub n300: u32,
+    pub n100: u32,
+    pub n50: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -360,6 +375,7 @@ mod tests {
                         max_combo: 4,
                         accuracy: Some(98.5),
                         misses: 1,
+                        hits: Some(HitCounts { n300: 34, n100: 2, n50: 0 }),
                         legacy_mods: None,
                         mods: vec![Mod {
                             acronym: "DT".into(),

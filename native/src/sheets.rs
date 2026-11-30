@@ -539,14 +539,16 @@ fn waiting_card<'a>(ground: &Ground<'a>, you: &'a Person) -> Element<'a, Message
 }
 
 pub(crate) fn title_progress<'a>(w: &Words, current: u32, target: u32) -> Element<'a, Message> {
-    let remaining = match target - current {
+    let capped = current.min(target);
+    let remaining = match target.saturating_sub(capped) {
         0 => w.t("title-progress-pending"),
         left => w.with("title-left", &[("n", w.lang().group(u64::from(left)))]),
     };
+    let share = if target > 0 { capped as f32 / target as f32 } else { 1.0 };
     column![
-        row![mono(w.of(u64::from(current), u64::from(target)), 13.0, INK, false),
+        row![mono(w.of(u64::from(capped), u64::from(target)), 13.0, INK, false),
             ui::grow(), caption(remaining)].spacing(8).align_y(iced::Center),
-        bar(&[(current as f32 / target as f32, ACCENT)], 6.0),
+        bar(&[(share, ACCENT)], 6.0),
     ].spacing(6).width(Length::Fill).into()
 }
 

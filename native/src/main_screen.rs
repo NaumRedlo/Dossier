@@ -1195,8 +1195,11 @@ impl Main {
 
     fn overlay_profile(&self) -> Option<dossier_hud::Profile> {
         let osu = self.osu_card.clone().or_else(crate::osu_profile::load);
+        if let Some(profile) = crate::witness::overlay_profile(osu.as_ref(), None) {
+            return Some(profile);
+        }
         let community = self.community_card.clone().or_else(crate::community::wire::load_card);
-        crate::witness::overlay_profile(osu.as_ref(), community.as_ref())
+        crate::witness::overlay_profile(None, community.as_ref())
     }
 
     fn overlay_dressed(&self) {
@@ -1402,7 +1405,7 @@ impl Main {
                             pp: (row.play.pp > 0.0).then(|| f64::from(row.play.pp)),
                             date: row.play.at
                                 .filter(|at| *at > 0)
-                                .map(|at| crate::clock::format_utc(at, "%d.%m.%Y")),
+                                .map(|at| crate::clock::format_local(at, "%d.%m.%Y")),
                             you: row.you,
                         }).collect()
                     }).unwrap_or_default();

@@ -326,6 +326,7 @@ impl Drop for Pane {
 pub struct Panes {
     screen: isize,
     held: HashMap<&'static str, Pane>,
+    order: Vec<&'static str>,
     offsets: HashMap<String, (i32, i32)>,
     grabbing: bool,
     drag: Option<(&'static str, (i32, i32))>,
@@ -375,11 +376,12 @@ impl Panes {
         // SAFETY: a null HWND requests the screen DC. The overlay uses and releases it on this thread.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let screen = unsafe { GetDC(0) };
-        Panes { screen, held: HashMap::new(), offsets: load_layout(), grabbing: false, drag: None, pressed: (false, false) }
+        Panes { screen, held: HashMap::new(), order: Vec::new(), offsets: load_layout(), grabbing: false, drag: None, pressed: (false, false) }
     }
 
     pub fn show(&mut self, origin: (i32, i32), sprites: &[Sprite]) -> usize {
         self.held.retain(|key, _| sprites.iter().any(|sprite| sprite.key == *key));
+        self.order.clear();
         let mut drawn = 0;
         for sprite in sprites {
             if !self.held.contains_key(sprite.key) {
@@ -394,6 +396,7 @@ impl Panes {
             pane.cross = sprite.cross;
             let (dx, dy) = self.offsets.get(sprite.key).copied().unwrap_or_default();
             if pane.show(self.screen, (pane.base.0 + dx, pane.base.1 + dy), sprite) {
+                self.order.push(sprite.key);
                 drawn += 1;
             }
         }
@@ -436,7 +439,7 @@ impl Panes {
         let Some(at) = cursor() else { return Touched::default() };
         let (left, right) = (key_down(LEFT_BUTTON), key_down(RIGHT_BUTTON));
         let (was_left, was_right) = std::mem::replace(&mut self.pressed, (left, right));
-        let under = self.held.iter().find(|(_, pane)| pane.holds(at)).map(|(key, pane)| (*key, pane.at));
+        let under = self.order.iter().rev().find_map(|key| self.held.get(key).filter(|pane| pane.holds(at)).map(|pane| (*key, pane.at)));
         let mut changed = false;
         let mut closed = None;
         if right && !was_right {
@@ -448,7 +451,7 @@ impl Panes {
             }
         }
         if left && !was_left {
-            closed = self.held.iter().find(|(_, pane)| pane.crossed(at)).map(|(key, _)| *key);
+            closed = self.order.iter().rev().find_map(|key| self.held.get(key).filter(|pane| pane.crossed(at)).map(|_| *key));
             self.drag = under.filter(|_| closed.is_none()).map(|(key, pane_at)| (key, (at.0 - pane_at.0, at.1 - pane_at.1)));
         }
         if left {

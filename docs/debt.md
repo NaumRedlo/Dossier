@@ -170,9 +170,14 @@ from a run under `MallocStackLogging`, which inflates the empty regions.
 
 Left:
 
-- The feed and *People* draw every row they have, so a community of several
-  hundred people will again hold more than the limit while that screen is
-  open. Drawing only the visible rows fixes both memory and frame time.
+- ~~The feed and *People* draw every row they have~~ — Done (30 November 2026):
+  *People* now tracks its scroll offset (`community-people`) and renders only
+  the visible row window plus one-screen overscan (`people_window`), keeping
+  exact total height with top/bottom spacers so off-screen covers are neither
+  drawn nor fetched. *Feed* (`chronicle::by_day`) collapses consecutive
+  off-screen spacers, skips far-below unmeasured rows past 2.5 viewports, drops
+  the duplicate row build in the top fade, and caps `kept_pictures.community`
+  cover pinning to one page (`FEED_PAGE`).
 - 68 MB of the pool come from the per-frame copy into buffers. Writing
   vertices through mapped buffers instead would need the vendored renderer
   rewritten around `MAPPABLE_PRIMARY_BUFFERS`; not worth it for one system.

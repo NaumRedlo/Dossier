@@ -253,6 +253,7 @@ pub enum Message {
     FeedScrolled(f32),
     FeedMore(f32),
     ShowNew,
+    PeopleScrolled(f32),
     PeopleSearch(String),
     PeopleFilter(PeopleFilter),
     TitleScope(TitleScope),
@@ -398,6 +399,7 @@ pub struct Ground<'a> {
     pub feed_rows: usize,
     pub feed_offset: f32,
     pub feed_view: f32,
+    pub people_offset: f32,
     pub shift_t: f32,
     pub stream_t: f32,
     pub person_t: f32,
@@ -1017,9 +1019,23 @@ fn reader<'a>(ground: &Ground<'a>, reading: &'a Reading) -> Element<'a, Message>
 const PERSON_FACE: f32 = 58.0;
 const PERSON_PLACE: f32 = 28.0;
 const PERSON_HIGH: f32 = 108.0;
+const PEOPLE_HEAD_SPACE: f32 = 72.0;
 const SUPPORTER: Color = Color::from_rgb(1.0, 0.4, 0.671);
 const CREATOR_TIER: usize = 2;
 const CREATOR_STAGE: u8 = 4;
+
+pub(crate) fn people_window(total_rows: usize, offset: f32, view_high: f32) -> (usize, usize) {
+    if total_rows == 0 {
+        return (0, 0);
+    }
+    let stride = PERSON_HIGH + PEOPLE_GAP;
+    let view = view_high.max(400.0);
+    let top = (offset - PEOPLE_HEAD_SPACE - view).max(0.0);
+    let bottom = (offset - PEOPLE_HEAD_SPACE + view * 2.0).max(0.0);
+    let first = ((top / stride).floor() as usize).min(total_rows);
+    let last = ((bottom / stride).ceil() as usize).clamp(first, total_rows);
+    (first, last)
+}
 
 
 enum Someone<'a> {
@@ -1155,7 +1171,12 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         let across = columns_for(ground, 520.0).clamp(1, 2);
         let moved = { let x = (ground.people_move_t / PEOPLE_MOVE).clamp(0.0, 1.0); 1.0 - (1.0 - x).powi(3) };
         let wide = ((ground.width - 160.0).max(320.0) - PEOPLE_GAP * (across - 1) as f32) / across as f32;
-        let cards = shown.iter().enumerate().map(|(index, one)| {
+        let total_rows = shown.len().div_ceil(across);
+        let (first_row, last_row) = people_window(total_rows, ground.people_offset, ground.feed_view);
+        let start = (first_row * across).min(shown.len());
+        let end = (last_row * across).min(shown.len());
+        let cards: Vec<Element<'a, Message>> = shown[start..end].iter().enumerate().map(|(local, one)| {
+            let index = start + local;
             let (place, friend) = match one {
                 Someone::Member(at, person) => (if person.outside { None } else { place_of(*at) }, is_friend(person)),
                 Someone::Friend(_) => (None, true),
@@ -1169,13 +1190,36 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
                 }
                 None => {
                     let t = if moved < 0.999 { ground.people_move_t } else { t };
-                    ui::appearing(ui::appear(t, index / across), || someone_card(ground, one, place, friend))
+                    let stagger_row = (index / across).saturating_sub(first_row);
+                    ui::appearing(ui::appear(t, stagger_row), || someone_card(ground, one, place, friend))
                 }
             }
         }).collect();
-        grid(cards, across, PEOPLE_GAP)
+        if first_row == 0 && last_row == total_rows {
+            grid(cards, across, PEOPLE_GAP)
+        } else {
+            let stride = PERSON_HIGH + PEOPLE_GAP;
+            let mut band = column![].spacing(0);
+            if first_row > 0 {
+                band = band.push(Space::new().width(Length::Fill).height(first_row as f32 * stride));
+            }
+            if !cards.is_empty() {
+                band = band.push(grid(cards, across, PEOPLE_GAP));
+            }
+            if last_row < total_rows {
+                band = band.push(Space::new().width(Length::Fill).height((total_rows - last_row) as f32 * stride));
+            }
+            band.into()
+        }
     };
-    spread(column![head, body].spacing(20).into())
+    let page = scrollable(container(column![head, body].spacing(20)).width(Length::Fill).padding(Padding { top: 12.0, right: 40.0, bottom: 28.0, left: 40.0 }))
+        .id(iced::widget::Id::new("community-people"))
+        .on_scroll(|viewport| Message::PeopleScrolled(viewport.absolute_offset().y))
+        .style(ui::thin_scroll)
+        .direction(ui::hidden_bar())
+        .width(Length::Fill)
+        .height(Length::Fill);
+    crate::glide::brim(page).into()
 }
 
 fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>, friend: bool) -> Element<'a, Message> {
@@ -1894,6 +1938,30 @@ pub(crate) fn profile_panel<'a>(ground: &Ground<'a>, at: usize) -> Element<'a, M
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_window_builds_only_visible_rows_and_preserves_total_height() {
+        assert_eq!(people_window(0, 0.0, 800.0), (0, 0));
+        assert_eq!(people_window(8, 0.0, 800.0), (0, 8), "small communities draw every row");
+
+        let total = 250usize;
+        let stride = PERSON_HIGH + PEOPLE_GAP;
+        let expected_height = total as f32 * PERSON_HIGH + (total - 1) as f32 * PEOPLE_GAP;
+        for offset in [0.0f32, 6000.0, 15000.0, 29000.0] {
+            let (first, last) = people_window(total, offset, 800.0);
+            assert!(first <= last && last <= total);
+            assert!(last - first <= 25, "only viewport + overscan rows are built at offset {offset}: {first}..{last}");
+            let vis = last - first;
+            let top = first as f32 * stride;
+            let mid = if vis > 0 { vis as f32 * PERSON_HIGH + (vis - 1) as f32 * PEOPLE_GAP } else { 0.0 };
+            let bottom = (total - last) as f32 * stride;
+            if vis > 0 {
+                assert!((top + mid + bottom - expected_height).abs() < 0.01, "total height must stay exact at offset {offset}");
+            }
+        }
+        assert!(people_window(total, 6000.0, 800.0).0 > 30, "rows far above the viewport are skipped");
+        assert!(people_window(total, 0.0, 800.0).1 < 20, "rows far below the viewport are skipped");
+    }
 
     #[test]
     fn a_frosted_pane_is_the_dimmed_cover_behind_it_with_round_corners() {

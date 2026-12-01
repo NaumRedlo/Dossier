@@ -116,7 +116,7 @@ impl Main {
         if let Some(card) = self.shown_card.clone().or_else(|| catalog.card_of()) {
             known.extend(card.pictures());
         }
-        let mut front: Vec<(String, u32)> = catalog.front_pictures(self.feed_rows);
+        let mut front: Vec<(String, u32)> = catalog.front_pictures(self.feed_rows.min(crate::chronicle::FEED_PAGE));
         let mut sharing: Vec<&str> = self.entries().iter().filter(|entry| crate::mixed::is_shared(&entry.path)).map(|entry| entry.player.as_str()).collect();
         sharing.sort_unstable();
         sharing.dedup();

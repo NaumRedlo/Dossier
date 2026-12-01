@@ -52,6 +52,8 @@ pub fn banner_of(path: &std::path::Path) -> Option<iced::widget::image::Handle> 
     Some(iced::widget::image::Handle::from_rgba(BANNER.0, BANNER.1, filled.into_raw()))
 }
 pub const UNFOLD: f32 = 0.18;
+pub const CHOOSE_FLASH: f32 = 0.28;
+pub const HEAD_FLASH: f32 = 0.34;
 const FOLD: f32 = 0.26;
 pub const PANEL_OUT: f32 = 16.0;
 pub const SKELETON_ROWS: usize = 9;
@@ -378,6 +380,11 @@ impl Main {
             None => 0,
         };
         self.focus = Some(marks[next]);
+        let now = std::time::Instant::now();
+        match marks[next] {
+            Focus::Head(first) => self.head_flash = Some((first, now)),
+            Focus::Replay(at) => self.choose_flash = Some((at, now)),
+        }
         let shown = self.display(&laid);
         let Some(at) = shown.rows.iter().enumerate().position(|(i, row)| !shown.ghost[i] && focus_of(row) == Some(marks[next])) else {
             return;
@@ -712,17 +719,57 @@ impl Main {
         container(list).width(Length::Fill).height(Length::Fill).into()
     }
 
+    fn flash_curve(age: f32, duration: f32, peak: f32) -> f32 {
+        if age >= duration {
+            return 0.0;
+        }
+        if age < peak {
+            let t = (age / peak).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        } else {
+            let decay = ((age - peak) / (duration - peak)).clamp(0.0, 1.0);
+            (1.0 - decay).powi(3)
+        }
+    }
+
+    fn choose_flash_amount(&self, at: usize) -> f32 {
+        if self.gallery {
+            return 0.0;
+        }
+        let Some((target, started)) = self.choose_flash else {
+            return 0.0;
+        };
+        if target != at {
+            return 0.0;
+        }
+        Self::flash_curve(self.now.saturating_duration_since(started).as_secs_f32(), CHOOSE_FLASH, 0.05)
+    }
+
+    fn head_flash_amount(&self, first: usize) -> f32 {
+        if self.gallery {
+            return 0.0;
+        }
+        let Some((target, started)) = self.head_flash else {
+            return 0.0;
+        };
+        if target != first {
+            return 0.0;
+        }
+        Self::flash_curve(self.now.saturating_duration_since(started).as_secs_f32(), HEAD_FLASH, 0.055)
+    }
+
     fn head_card<'a>(&'a self, title: &str, under: &str, first: usize, count: usize, marks: &[crate::carousel::Mark], open: bool, cover: Option<&str>, live: bool, height: f32, focused: bool) -> Element<'a, Message> {
         let w = &self.words;
         let shaded = cover.and_then(|hash| self.cover_frame(hash));
+        let shown = cover.map_or(1.0, |hash| self.cover_shown(hash));
         let picture: Element<'_, Message> = match (shaded, cover.and_then(|hash| self.thumbs.get(hash))) {
-            (Some(frame), _) => crate::film::show_cover(&frame, ui::fade(), 11.0, CARD, HEAD_FLOOR),
+            (Some(frame), _) => crate::film::show_cover(&frame, ui::fade() * shown, 11.0, CARD, HEAD_FLOOR),
             (None, Some(handle)) => image(handle.clone())
                 .content_fit(ContentFit::Cover)
                 .width(Length::Fill)
                 .height(height)
                 .border_radius(iced::border::Radius { top_left: 0.0, top_right: 12.0, bottom_right: 12.0, bottom_left: 0.0 })
-                .opacity(ui::fade())
+                .opacity(ui::fade() * shown)
                 .into(),
             (None, None) => Space::new().width(Length::Fill).height(height).into(),
         };
@@ -779,12 +826,24 @@ impl Main {
         };
         inside = inside.push(container(words).width(Length::Fill).clip(true)).push(tail);
         let face = container(inside).padding(Padding { top: 0.0, right: 20.0, bottom: 0.0, left: SIDE }).center_y(height).width(Length::Fill);
-        let card = stack![backdrop, scrim, face].width(Length::Fill).height(height);
+        let flash = self.head_flash_amount(first);
+        let card: Element<'_, Message> = if flash > 0.001 {
+            let k = ui::fade();
+            let wash = Color { a: 0.22 * flash * k, ..ui::mix(ACCENT, Color::WHITE, 0.36) };
+            let sheen = container(Space::new().width(Length::Fill).height(height)).style(move |_| container::Style {
+                background: Some(Background::Color(wash)),
+                border: Border { radius: iced::border::Radius { top_left: 0.0, top_right: 12.0, bottom_right: 12.0, bottom_left: 0.0 }, ..Border::default() },
+                ..container::Style::default()
+            });
+            stack![backdrop, scrim, face, sheen].width(Length::Fill).height(height).into()
+        } else {
+            stack![backdrop, scrim, face].width(Length::Fill).height(height).into()
+        };
         button(ui::clipped(card))
             .padding(0)
             .width(Length::Fill)
             .height(height)
-            .style(ui::button_faded(card_style(open, false, focused, false)))
+            .style(ui::button_faded(card_style(open, false, focused, false, flash)))
             .on_press_maybe(live.then_some(Message::Head(first)))
             .into()
     }
@@ -847,18 +906,34 @@ impl Main {
         let inside = if self.group == Group::Flat { inside } else { inside.push(numbers) };
         let content = container(inside).padding(Padding { top: 0.0, right: 20.0, bottom: 0.0, left: 24.0 }).center_y(height - 2.0).width(Length::Fill);
         let face: Element<'_, Message> = match (self.group != Group::Maps).then(|| self.cover_frame(&entry.map_hash)).flatten() {
-            Some(frame) => stack![
-                container(crate::film::show_cover(&frame, ui::fade(), 9.0, if chosen { PICKED } else { CARD }, REPLAY_FLOOR)).padding(Padding { top: 1.0, right: 1.0, bottom: 1.0, left: 0.0 }).width(Length::Fill).height(height),
-                content,
-            ]
-            .into(),
+            Some(frame) => {
+                let shown = self.cover_shown(&entry.map_hash);
+                stack![
+                    container(crate::film::show_cover(&frame, ui::fade() * shown, 9.0, if chosen { PICKED } else { CARD }, REPLAY_FLOOR)).padding(Padding { top: 1.0, right: 1.0, bottom: 1.0, left: 0.0 }).width(Length::Fill).height(height),
+                    content,
+                ]
+                .into()
+            }
             None => content.into(),
+        };
+        let flash = self.choose_flash_amount(at);
+        let face: Element<'_, Message> = if flash > 0.001 {
+            let k = ui::fade();
+            let wash = Color { a: 0.13 * flash * k, ..ui::mix(ACCENT, Color::WHITE, 0.3) };
+            let sheen = container(Space::new().width(Length::Fill).height(height)).style(move |_| container::Style {
+                background: Some(Background::Color(wash)),
+                border: Border { radius: iced::border::Radius { top_left: 0.0, top_right: 10.0, bottom_right: 10.0, bottom_left: 0.0 }, ..Border::default() },
+                ..container::Style::default()
+            });
+            stack![face, sheen].width(Length::Fill).height(height).into()
+        } else {
+            face
         };
         button(face)
             .padding(0)
             .width(Length::Fill)
             .height(height)
-            .style(ui::button_faded(card_style(chosen, true, focused, self.picked.contains(&at))))
+            .style(ui::button_faded(card_style(chosen, true, focused, self.picked.contains(&at), flash)))
             .on_press_maybe(live.then_some(Message::Choose(at)))
             .into()
     }
@@ -921,7 +996,7 @@ impl Main {
             }
             None if before.is_some() && self.live.as_ref().is_some_and(|live| live.for_path == entry.path) => behind(0.0),
             None => match self.scenes.get(&entry.map_hash) {
-                Some(handle) => image(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).border_radius(theme::CARD_RADIUS).opacity(ui::fade() * 0.35).into(),
+                Some(handle) => image(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).border_radius(theme::CARD_RADIUS).opacity(ui::fade() * 0.35 * self.scene_shown(&entry.map_hash)).into(),
                 None => Space::new().width(Length::Fill).height(Length::Fill).into(),
             },
         };
@@ -1089,15 +1164,31 @@ impl Main {
     }
 }
 
-fn card_style(on: bool, replay: bool, focused: bool, marked: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn card_style(on: bool, replay: bool, focused: bool, marked: bool, flash: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let lit = focused || matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let (fill, edge) = match (on, replay) {
-            _ if marked => (MARKED, ACCENT),
-            (true, true) => (PICKED, Color { a: 0.7, ..ACCENT }),
-            _ => (if lit { CARD_LIT } else { CARD }, Color::TRANSPARENT),
+        let base_fill = match (on, replay) {
+            _ if marked => MARKED,
+            (true, true) => PICKED,
+            _ if focused => ui::mix(CARD_LIT, PICKED, 0.5),
+            _ if lit => CARD_LIT,
+            _ => CARD,
         };
-        let (edge, width) = if focused || marked { (ACCENT, 2.0) } else { (edge, 1.0) };
+        let (fill, edge, width) = if marked {
+            (MARKED, ACCENT, 2.0)
+        } else if flash > 0.001 {
+            let boost = if replay { 0.16 } else { 0.26 };
+            let edge_alpha = if replay { 0.48 } else { 0.68 };
+            let edge_tint = if replay { ui::mix(ACCENT, Color::WHITE, 0.2) } else { ui::mix(ACCENT, Color::WHITE, 0.28) };
+            let edge_width = if replay { 1.25 } else { 1.5 };
+            (
+                ui::mix(base_fill, ui::mix(ACCENT, Color::WHITE, 0.28), boost * flash),
+                Color { a: edge_alpha * flash, ..edge_tint },
+                edge_width,
+            )
+        } else {
+            (base_fill, Color::TRANSPARENT, 0.0)
+        };
         button::Style {
             background: Some(Background::Color(fill)),
             text_color: INK,

@@ -79,7 +79,7 @@ pub(super) fn card<'a>(w: &Words, active: &Training, selected: bool, k: f32) -> 
         row![strong(w.t("desk-training-new"), 16.0 * k, INK), Space::new().width(Length::Fill), strong(amount, 14.0 * k, INK)].spacing(8),
         words(if active.disconnected { w.t("desk-training-waiting-link") } else { phase(w, active) }, 13.0 * k, MUTED),
     ].spacing(6)).padding([12.0 * k, 14.0 * k]).width(Length::Fill).height(84.0 * k);
-    let progress = iced::widget::canvas(ui::Bar { fraction: fraction(active), alpha: 1.0 }).width(Length::Fill).height(Length::Fill);
+    let progress = iced::widget::canvas(ui::Bar { fraction: fraction(active), alpha: ui::fade() }).width(Length::Fill).height(Length::Fill);
     container(button(stack![progress, face].width(Length::Fill).height(84.0 * k))
         .padding(0).style(quiet(selected, theme::CONTROL_RADIUS)).on_press(Message::TrainingFocus)).id("desk-training-card").width(Length::Fill)
         .into()
@@ -113,7 +113,7 @@ pub(super) fn detail<'a>(w: &Words, active: &Training, k: f32) -> Element<'a, Me
     }
     content = content.push(words(w.t(if active.disconnected { "desk-training-reconnecting" } else { "desk-training-server" }), 14.0 * k, if active.disconnected { UNSURE } else { MUTED }))
         .push(words(w.t("desk-training-shadow"), 13.0 * k, FAINT));
-    container(scrollable(content).direction(ui::hidden_bar())).id("desk-training-detail").padding(24).width(Length::Fill).height(Length::Fill).style(workspace::surface).into()
+    container(scrollable(content).direction(ui::hidden_bar())).id("desk-training-detail").padding(24).width(Length::Fill).height(Length::Fill).style(ui::box_faded(workspace::surface)).into()
 }
 
 #[cfg(test)]

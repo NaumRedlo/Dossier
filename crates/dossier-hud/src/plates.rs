@@ -5,10 +5,10 @@ use dossier_overlay::HitCounts;
 
 const INK: Rgba = rgb(0xece7e2, 1.0);
 const MUTED: Rgba = rgb(0xc9aaa6, 1.0);
-const ACCENT: Rgba = rgb(0xe24848, 1.0);
+const ACCENT: Rgba = rgb(0xe93240, 1.0);
 const GOOD: Rgba = rgb(0xa2b485, 1.0);
 const QUIET: Rgba = rgb(0xb9aeb0, 1.0);
-const PANEL: Rgba = rgb(0x100a0c, 0.88);
+const PANEL: Rgba = rgb(0x0d0508, 0.90);
 const RADIUS: f32 = 8.0;
 pub const HIDE: &str = "Ctrl+Shift+H";
 pub const BOARD: &str = "Ctrl+Shift+D";
@@ -340,7 +340,7 @@ pub fn hits(hits: HitCounts, misses: u32, lang: Lang) -> Node {
             text(name, Face::Semi, 12.0, colour),
             text(grouped(u64::from(count), lang), Face::Semi, 17.0, INK),
         ]);
-        let width = cell.measure().0.max(40.0);
+        let width = cell.measure().0.max(34.0);
         cell.wide(width)
     }).collect()))
 }
@@ -352,8 +352,8 @@ fn key_cap(key: &str) -> Node {
             top: 3.0,
             bottom: 3.0,
             radius: 5.0,
-            fill: rgb(0xffffff, 0.08),
-            edge: Some(rgb(0xffffff, 0.24)),
+            fill: rgb(0x280c11, 0.92),
+            edge: Some(rgb(0xe93240, 0.36)),
         },
         text(key, Face::Semi, 12.0, INK),
     )

@@ -54,7 +54,7 @@ impl Main {
             .style(ui::button_faded(move |_: &iced::Theme, status: button::Status| {
                 let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
-                    background: Some(iced::Background::Color(if open { Color { a: 0.3, ..ACCENT } } else if flash > 0.001 { Color { a: 0.06 + 0.44 * flash, ..ACCENT } } else { Color::from_rgba(1.0, 1.0, 1.0, if lit { 0.12 } else { 0.05 }) })),
+                    background: Some(iced::Background::Color(if open { Color { a: 0.3, ..ACCENT } } else if flash > 0.001 { Color { a: 0.06 + 0.44 * flash, ..ACCENT } } else if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
                     text_color: INK,
                     border: iced::Border { color: crate::theme::outline(if open || busy || flash > 0.001 { Color { a: if open { 0.7 } else if busy { 0.3 + 0.6 * beat } else { 0.12 + 0.7 * flash }, ..if open || busy { ACCENT } else { ui::mix(Color::WHITE, ACCENT, flash.min(1.0)) } } } else { Color::from_rgba(1.0, 1.0, 1.0, 0.07) }), width: 1.0, radius: (CIRCLE_SIDE / 2.0).into() },
                     shadow: iced::Shadow::default(),

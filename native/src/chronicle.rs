@@ -1277,9 +1277,9 @@ fn me_card<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
 fn framed(_: &Theme, status: button::Status) -> button::Style {
     let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(if lit { Color::from_rgb8(0x2c, 0x1d, 0x21) } else { Color::from_rgb8(0x1d, 0x12, 0x16) })),
+        background: Some(Background::Color(if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
         text_color: INK,
-        border: Border { color: crate::theme::outline(if lit { Color::from_rgb8(0x55, 0x40, 0x45) } else { Color::from_rgb8(0x36, 0x27, 0x2b) }), width: 1.0, radius: 8.0.into() },
+        border: Border { color: crate::theme::outline(Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.34 } else { 0.16 })), width: 1.0, radius: 8.0.into() },
         shadow: Shadow::default(),
         snap: true,
     }

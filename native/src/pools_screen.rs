@@ -517,6 +517,7 @@ pub struct Clocks {
     pub today: i64,
     pub high: f32,
     pub remote: HashMap<String, f32>,
+    pub covers: HashMap<String, f32>,
     pub shut: Vec<(&'static str, f32)>,
     pub opened: Vec<(&'static str, f32)>,
 }
@@ -527,7 +528,7 @@ fn leaving(shut: &[(&'static str, f32)], name: &str) -> Option<f32> {
 
 impl Clocks {
     pub fn settled() -> Clocks {
-        Clocks { page: SETTLED, screen: SETTLED, panel: SETTLED, gone: SETTLED, today: 0, high: 0.0, remote: HashMap::new(), shut: Vec::new(), opened: Vec::new() }
+        Clocks { page: SETTLED, screen: SETTLED, panel: SETTLED, gone: SETTLED, today: 0, high: 0.0, remote: HashMap::new(), covers: HashMap::new(), shut: Vec::new(), opened: Vec::new() }
     }
 
     fn of(&self, id: &str) -> f32 {
@@ -605,7 +606,7 @@ impl Marks {
     pub fn clocks(&self, now: Instant) -> Clocks {
         let age = |at: Instant| now.saturating_duration_since(at).as_secs_f32().min(SETTLED);
         match (&self.screen, &self.panel) {
-            (Some((_, screen)), Some((_, panel))) => Clocks { page: self.page.as_ref().map_or(SETTLED, |(_, at)| age(*at)), screen: age(*screen), panel: age(*panel), gone: self.gone.map_or(SETTLED, age), today: 0, high: 0.0, remote: self.remote.iter().map(|(id, at)| (id.clone(), age(*at))).collect(), shut: self.shut.iter().map(|(name, at)| (*name, age(*at))).collect(), opened: self.opened.iter().map(|(name, at)| (*name, age(*at))).collect() },
+            (Some((_, screen)), Some((_, panel))) => Clocks { page: self.page.as_ref().map_or(SETTLED, |(_, at)| age(*at)), screen: age(*screen), panel: age(*panel), gone: self.gone.map_or(SETTLED, age), today: 0, high: 0.0, remote: self.remote.iter().map(|(id, at)| (id.clone(), age(*at))).collect(), covers: HashMap::new(), shut: self.shut.iter().map(|(name, at)| (*name, age(*at))).collect(), opened: self.opened.iter().map(|(name, at)| (*name, age(*at))).collect() },
             _ => Clocks::settled(),
         }
     }
@@ -1608,10 +1609,35 @@ fn stars_of(words: &Words, value: f64) -> String {
     screen::decimal(words, value as f32, 2)
 }
 
+thread_local! {
+    static COVER_SHOWN: std::cell::RefCell<HashMap<String, f32>> = std::cell::RefCell::new(HashMap::new());
+}
+
+pub(super) fn cover_shown(hash: Option<&str>) -> f32 {
+    let Some(hash) = hash else { return 1.0 };
+    COVER_SHOWN.with(|map| map.borrow().get(hash).copied().unwrap_or(1.0))
+}
+
 fn cover<'a>(thumbs: &HashMap<String, image::Handle>, hash: Option<&str>, wide: f32, high: f32, round: f32) -> Element<'a, Message> {
     let k = ui::fade();
+    let shown = cover_shown(hash);
     match hash.and_then(|hash| thumbs.get(hash)) {
-        Some(handle) => image(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(wide).height(high).border_radius(round).opacity(k).into(),
+        Some(handle) => {
+            let picture = image(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(wide).height(high).border_radius(round).opacity(k * shown);
+            if shown >= 0.999 {
+                picture.into()
+            } else {
+                let back = container(Space::new())
+                    .width(wide)
+                    .height(high)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.012 * k))),
+                        border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.04 * k)), width: 1.0, radius: round.into() },
+                        ..container::Style::default()
+                    });
+                iced::widget::stack![back, picture].width(wide).height(high).into()
+            }
+        }
         None => container(Space::new())
             .width(wide)
             .height(high)
@@ -1976,10 +2002,14 @@ const COACH_WIDE: f32 = 560.0;
 const EDITOR_GROWN: f32 = if cfg!(test) { 1.0 } else { 1.14 };
 
 pub fn view<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, image::Handle>, width: f32, section_t: f32, clocks: &Clocks) -> Element<'a, Message> {
-    if matches!(&state.screen, Screen::Editor(editor) if !editor.starting) {
-        return ui::scaled(view_at(state, words, thumbs, width / EDITOR_GROWN, section_t, clocks), EDITOR_GROWN).into();
-    }
-    view_at(state, words, thumbs, width, section_t, clocks)
+    let before = COVER_SHOWN.with(|map| map.replace(clocks.covers.clone()));
+    let built = if matches!(&state.screen, Screen::Editor(editor) if !editor.starting) {
+        ui::scaled(view_at(state, words, thumbs, width / EDITOR_GROWN, section_t, clocks), EDITOR_GROWN).into()
+    } else {
+        view_at(state, words, thumbs, width, section_t, clocks)
+    };
+    COVER_SHOWN.with(|map| map.replace(before));
+    built
 }
 
 fn view_at<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, image::Handle>, width: f32, section_t: f32, clocks: &Clocks) -> Element<'a, Message> {

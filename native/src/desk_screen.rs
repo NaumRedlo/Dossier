@@ -25,7 +25,7 @@ const BAD: Color = iced::color!(0xf38a8a);
 const TRUSTED_LEAST: u64 = 10;
 const TRUSTED_PRECISION: f64 = 0.90;
 const PICKED: Color = Color { a: 0.55, ..ACCENT };
-pub(crate) const LIT: Color = Color::from_rgba(0.135, 0.086, 0.098, 0.92);
+pub(crate) const LIT: Color = Color::from_rgba(0.21, 0.058, 0.072, 0.94);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -404,6 +404,7 @@ pub struct State {
     pub picked: Option<i64>,
     pub reason: String,
     pub covers: HashMap<i64, image::Handle>,
+    pub(crate) cover_came: crate::chronicle::Pictures,
     pub asked: HashSet<i64>,
     pub heroes: HashMap<i64, image::Handle>,
     pub(crate) hero_order: std::collections::VecDeque<i64>,
@@ -1237,6 +1238,9 @@ impl State {
             }
             Message::Cover(set, handle) => {
                 if let Some(handle) = handle {
+                    if !self.covers.contains_key(&set) && !self.heroes.contains_key(&set) {
+                        self.cover_came.came(&set.to_string(), std::time::Instant::now());
+                    }
                     self.covers.insert(set, handle);
                 }
                 Vec::new()
@@ -1248,6 +1252,9 @@ impl State {
                 }
                 if let Some(handle) = handle {
                     self.hero_failed.remove(&set);
+                    if !self.heroes.contains_key(&set) && !self.covers.contains_key(&set) {
+                        self.cover_came.came(&set.to_string(), std::time::Instant::now());
+                    }
                     if self.heroes.insert(set, handle).is_none() {
                         self.hero_order.push_back(set);
                     }
@@ -1671,17 +1678,17 @@ fn ago(w: &Words, stamp: Option<&str>, now: i64) -> String {
 }
 
 fn panel<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
-    container(inside).padding(workspace::INSET).width(Length::Fill).height(Length::Fill).style(workspace::surface).into()
+    container(inside).padding(workspace::INSET).width(Length::Fill).height(Length::Fill).style(ui::box_faded(workspace::surface)).into()
 }
 
 fn tight<'a>(said: String, size: f32, colour: Color) -> Element<'a, Message> {
-    text(said).size(size).font(theme::SANS_SEMI).color(colour).wrapping(iced::widget::text::Wrapping::None).into()
+    text(said).size(size).font(theme::SANS_SEMI).color(ui::faded(colour)).wrapping(iced::widget::text::Wrapping::None).into()
 }
 
 fn chip_k<'a>(said: String, on: bool, press: Message, k: f32) -> Element<'a, Message> {
     button(container(words(said, 13.0 * k, if on { INK } else { MUTED })).center_y(30.0 * k))
         .padding([0.0, 12.0 * k])
-        .style(workspace::choice(on))
+        .style(ui::button_faded(workspace::choice(on)))
         .on_press(press)
         .into()
 }
@@ -1745,15 +1752,15 @@ fn line_button_k<'a>(said: String, on: Option<Message>, k: f32) -> Element<'a, M
 }
 
 fn quiet(on: bool, radius: f32) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |theme, status| {
+    ui::button_faded(move |theme, status| {
         let mut style = workspace::choice(on)(theme, status);
         style.border.radius = radius.into();
         style
-    }
+    })
 }
 
 fn field_k<'a>(hint: String, value: &str, on: fn(String) -> Message, k: f32) -> Element<'a, Message> {
-    text_input(&hint, value).on_input(on).font(theme::SANS).size(15.0 * k).padding([11.0 * k, 14.0 * k]).width(Length::Fill).style(theme::field).into()
+    text_input(&hint, value).on_input(on).font(theme::SANS).size(15.0 * k).padding([11.0 * k, 14.0 * k]).width(Length::Fill).style(theme::field_faded(ui::fade())).into()
 }
 
 fn heading_k<'a>(k: f32, said: String) -> Element<'a, Message> {
@@ -1773,6 +1780,8 @@ fn labelled_k<'a>(k: f32, caption: String, inside: Element<'a, Message>) -> Elem
 }
 
 fn tile<'a>(fill: Color, frame: Option<(Color, f32)>, inside: Element<'a, Message>, press: Option<Message>) -> Element<'a, Message> {
+    let fill = ui::faded(fill);
+    let frame = frame.map(|(colour, width)| (ui::faded(colour), width));
     let made = container(inside).padding([9, 9]).width(Length::Fill).style(move |_| container::Style {
         background: Some(Background::Color(fill)),
         border: frame.map_or(Border { radius: 12.0.into(), ..Border::default() }, |(colour, width)| Border { color: colour, width, radius: 12.0.into() }),
@@ -1785,21 +1794,24 @@ fn tile<'a>(fill: Color, frame: Option<(Color, f32)>, inside: Element<'a, Messag
 }
 
 fn cover<'a>(state: &State, set: Option<i64>, wide: f32, high: f32, radius: f32) -> Element<'a, Message> {
-    framed(set.and_then(|set| state.covers.get(&set)), wide, high, radius)
+    let shown = set.map_or(1.0, |set| state.cover_came.shown_of(&set.to_string(), std::time::Instant::now()));
+    framed(set.and_then(|set| state.covers.get(&set)), wide, high, radius, shown)
 }
 
 fn hero_cover<'a>(state: &State, set: Option<i64>, wide: f32, high: f32, radius: f32) -> Element<'a, Message> {
-    framed(state.hero(set), wide, high, radius)
+    let shown = set.map_or(1.0, |set| state.cover_came.shown_of(&set.to_string(), std::time::Instant::now()));
+    framed(state.hero(set), wide, high, radius, shown)
 }
 
-fn framed<'a>(picture: Option<&image::Handle>, wide: f32, high: f32, radius: f32) -> Element<'a, Message> {
+fn framed<'a>(picture: Option<&image::Handle>, wide: f32, high: f32, radius: f32, shown: f32) -> Element<'a, Message> {
+    let fill = ui::faded(ROW);
     let base = container(Space::new()).width(wide).height(high).style(move |_| container::Style {
-        background: Some(Background::Color(ROW)),
+        background: Some(Background::Color(fill)),
         border: Border { radius: radius.into(), ..Border::default() },
         ..container::Style::default()
     });
     match picture {
-        Some(handle) => stack![base, container(ui::inset_picture(handle.clone(), radius)).width(wide).height(high)].into(),
+        Some(handle) => stack![base, container(ui::inset_picture_seen(handle.clone(), radius, shown)).width(wide).height(high)].into(),
         None => base.into(),
     }
 }
@@ -1830,13 +1842,14 @@ fn tabs<'a>(w: &Words, state: &State, roles: &[String], k: f32) -> Element<'a, M
             _ => 0,
         };
         if count > 0 {
-            inside = inside.push(container(strong(count.to_string(), 12.0 * k, Color::WHITE)).padding([1.0 * k, 7.0 * k]).style(|_| container::Style {
-                background: Some(Background::Color(ACCENT)),
+            let fill = ui::faded(ACCENT);
+            inside = inside.push(container(strong(count.to_string(), 12.0 * k, Color::WHITE)).padding([1.0 * k, 7.0 * k]).style(move |_| container::Style {
+                background: Some(Background::Color(fill)),
                 border: Border { radius: 9.0.into(), ..Border::default() },
                 ..container::Style::default()
             }));
         }
-        let made = button(container(inside).center_y(40.0 * k)).padding([0.0, 14.0 * k]).on_press(Message::Tab(tab)).style(move |theme, status| { let mut style = workspace::choice(on)(theme, status); style.border.width = 0.0; style });
+        let made = button(container(inside).center_y(40.0 * k)).padding([0.0, 14.0 * k]).on_press(Message::Tab(tab)).style(ui::button_faded(move |theme, status| { let mut style = workspace::choice(on)(theme, status); style.border.width = 0.0; style }));
         line = line.push(occupancy::mark(state, made.into(), on, 8.0, |person| person.section == tab.key().trim_start_matches("desk-tab-")));
     }
     container(container(line.wrap().vertical_spacing(6)).id(iced::widget::Id::new("desk-tabs"))).center_x(Length::Fill).into()
@@ -1885,10 +1898,10 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
     let edge = |value| if value >= crate::carousel::STARS_TOP { "∞".to_owned() } else { w.decimal(value, 1) };
     let ranges = column![
         row![words(w.t("filter-stars"), 13.0 * k, MUTED), Space::new().width(Length::Fill), tight(format!("{}–{}", edge(low), edge(high)), 13.0 * k, INK)],
-        iced::widget::canvas(crate::main_screen::select::StarBar { low, high, alpha: 1.0, on_at: Message::StarsAt, on_done: || Message::StarsDone }).width(Length::Fill).height(crate::main_screen::select::BAR_H),
+        iced::widget::canvas(crate::main_screen::select::StarBar { low, high, alpha: ui::fade(), on_at: Message::StarsAt, on_done: || Message::StarsDone }).width(Length::Fill).height(crate::main_screen::select::BAR_H),
     ].spacing(4);
     let ranges = container(ranges).id(iced::widget::Id::new("desk-star-range"));
-    let aside = container(column![chips.wrap().vertical_spacing(6), ranges, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(10)).padding(14).width(330.0 * k).height(Length::Fill).style(theme::slab);
+    let aside = container(column![chips.wrap().vertical_spacing(6), ranges, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(10)).padding(14).width(330.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     let detail: Element<'a, Message> = match state.task() {
         Some(task) => task_detail(w, state, task, k, wide),
         None => container(words(w.t(if state.loading { "desk-loading" } else { "desk-queue-empty" }), 14.0, FAINT)).padding(20).width(Length::Fill).into(),
@@ -1898,6 +1911,7 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
 
 fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) -> Element<'a, Message> {
     let map = &state.shown_map(&task.map);
+    let veil = crate::duel_view::veil_fill();
     let card = stack![
         hero_cover(state, map.beatmapset_id, 280.0 * k, 160.0 * k, 14.0),
         container(column![
@@ -1916,7 +1930,7 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
         .width(280.0 * k)
         .height(160.0 * k)
         .align_y(iced::alignment::Vertical::Bottom)
-        .style(|_| container::Style { background: Some(crate::duel_view::veil_fill()), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() }),
+        .style(move |_| container::Style { background: Some(veil), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() }),
     ];
     let card = occupancy::mark(state, card.into(), true, 14.0, |person| person.beatmap == Some(map.beatmap_id));
     let mut difficulties = row![].spacing(6);
@@ -2065,7 +2079,7 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
     let players = block(strong(w.t("desk-players-say"), 17.0 * k, INK), said, k);
     let info: Element<'a, Message> = if wide >= 1300.0 { row![container(model_side).width(Length::FillPortion(2)), container(players).width(Length::Fill)].spacing(14).into() } else { column![model_side, players].spacing(14).into() };
     container(scrollable(column![difficulties.wrap(), top, info].spacing(18.0 * k)).direction(ui::hidden_bar()))
-        .padding(workspace::INSET).width(Length::Fill).style(workspace::surface).into()
+        .padding(workspace::INSET).width(Length::Fill).style(ui::box_faded(workspace::surface)).into()
 }
 
 fn grade_row<'a>(w: &Words, state: &State, task: &Task, k: f32) -> Element<'a, Message> {
@@ -2074,7 +2088,7 @@ fn grade_row<'a>(w: &Words, state: &State, task: &Task, k: f32) -> Element<'a, M
     for tier in desk::TIERS {
         let made = button(container(words(w.t(&format!("desk-tier-{tier}")), 13.0 * k, if chosen == tier { INK } else { MUTED })).center_y(30.0 * k))
             .padding([0.0, 12.0 * k])
-            .style(workspace::choice(chosen == tier));
+            .style(ui::button_faded(workspace::choice(chosen == tier)));
         tiers = tiers.push(if state.posting { made } else { made.on_press(Message::Tier(tier.to_owned())) });
     }
     let marks = state.marks_for(task);
@@ -2084,7 +2098,7 @@ fn grade_row<'a>(w: &Words, state: &State, task: &Task, k: f32) -> Element<'a, M
         let on = marks.iter().any(|held| held == mark);
         let made = button(container(words(w.t(&format!("desk-mark-{}", mark.replace('_', "-"))), 13.0 * k, if on { INK } else { MUTED })).center_y(30.0 * k))
             .padding([0.0, 12.0 * k])
-            .style(workspace::choice(on));
+            .style(ui::button_faded(workspace::choice(on)));
         chips = chips.push(if state.posting || (full && !on) { made } else { made.on_press(Message::Mark(mark.to_owned())) });
     }
     let mut body = column![
@@ -2165,24 +2179,26 @@ fn first_lower(said: &str) -> String {
 }
 
 fn fact<'a>(name: String, value: String, k: f32) -> Element<'a, Message> {
+    let fill = ui::faded(ROW);
     container(column![tight(value, 15.0 * k, INK), tight(name, 11.0 * k, FAINT)].spacing(1).align_x(iced::alignment::Horizontal::Center))
         .padding([6.0 * k, 0.0])
         .center_x(88.0 * k)
-        .style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 9.0.into(), ..Border::default() }, ..container::Style::default() })
+        .style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 9.0.into(), ..Border::default() }, ..container::Style::default() })
         .into()
 }
 
 fn block<'a>(title: Element<'a, Message>, inside: Element<'a, Message>, k: f32) -> Element<'a, Message> {
+    let fill = ui::faded(ROW);
     container(column![title, inside].spacing(12.0 * k))
         .padding(18.0 * k)
         .width(Length::Fill)
-        .style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() })
+        .style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() })
         .into()
 }
 
 fn tag<'a>(slot: &str, k: f32) -> Element<'a, Message> {
     let base = crate::duel_view::slot_colour(slot);
-    let fill = ui::mix(base, theme::GROUND, 0.74);
+    let fill = ui::faded(ui::mix(base, theme::GROUND, 0.74));
     container(strong(slot.to_owned(), 12.0 * k, ui::mix(base, Color::WHITE, 0.45)))
         .center_x(42.0 * k)
         .padding([3.0 * k, 0.0])
@@ -2193,18 +2209,20 @@ fn tag<'a>(slot: &str, k: f32) -> Element<'a, Message> {
 fn bar<'a>(share: f32, colour: Color) -> Element<'a, Message> {
     let share = share.clamp(0.0, 1.0);
     let filled = (share * 1000.0).round() as u16;
+    let fill = ui::faded(colour);
+    let back = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.08));
     let track = row![
-        container(Space::new()).width(Length::FillPortion(filled.max(1))).height(8).style(move |_| container::Style { background: Some(Background::Color(colour)), border: Border { radius: 4.0.into(), ..Border::default() }, ..container::Style::default() }),
+        container(Space::new()).width(Length::FillPortion(filled.max(1))).height(8).style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 4.0.into(), ..Border::default() }, ..container::Style::default() }),
         Space::new().width(Length::FillPortion((1000 - filled).max(1))),
     ];
-    container(track).width(Length::Fill).style(|_| container::Style { background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))), border: Border { radius: 4.0.into(), ..Border::default() }, ..container::Style::default() }).into()
+    container(track).width(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(back)), border: Border { radius: 4.0.into(), ..Border::default() }, ..container::Style::default() }).into()
 }
 
 fn note<'a>(value: String, label: String, colour: Color, k: f32) -> Element<'a, Message> {
     container(column![bold(value, 19.0 * k, colour), words(label, 13.0 * k, FAINT)].spacing(2))
         .padding([10.0 * k, 14.0 * k])
         .width(Length::Fill)
-        .style(workspace::surface)
+        .style(ui::box_faded(workspace::surface))
         .into()
 }
 
@@ -2232,7 +2250,7 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             container(line_button_k(w.t("desk-add-tournament"), Some(Message::Adding(true)), k)).width(280.0 * k)]
             .spacing(24).align_x(Alignment::Center);
         let panel = container(content).padding(32).width(600.0 * k).center_y(260.0 * k)
-            .id(iced::widget::Id::new("desk-empty-batches")).style(workspace::surface);
+            .id(iced::widget::Id::new("desk-empty-batches")).style(ui::box_faded(workspace::surface));
         return container(panel).center_x(Length::Fill).center_y(Length::Fill)
             .id(iced::widget::Id::new("desk-label-area")).into();
     };
@@ -2266,15 +2284,18 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
                 row![crate::duels_screen::mapper_face(&mapper, map.beatmap_id, 24.0 * k), words(mapper.clone(), 15.0 * k, MUTED)].spacing(8).align_y(Alignment::Center),
             ]
             .spacing(4);
+            let veil = crate::duel_view::veil_fill();
             let shown = container(column![row![facts, Space::new().width(Length::Fill), listen].align_y(Alignment::Center), Space::new().height(Length::Fill), words_block])
                 .padding([20, 24])
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(|_| container::Style { background: Some(crate::duel_view::veil_fill()), border: Border { radius: 18.0.into(), ..Border::default() }, ..container::Style::default() });
+                .style(move |_| container::Style { background: Some(veil), border: Border { radius: 18.0.into(), ..Border::default() }, ..container::Style::default() });
             let set = map.beatmapset_id.or_else(|| about.and_then(|found| found.set));
+            let row_fill = ui::faded(ROW);
+            let cover_shown = set.map_or(1.0, |set| state.cover_came.shown_of(&set.to_string(), std::time::Instant::now()));
             let picture: Element<'a, Message> = match state.hero(set) {
-                Some(handle) => container(ui::inset_picture(handle.clone(), 18.0)).width(Length::Fill).height(Length::Fill).style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 18.0.into(), ..Border::default() }, ..Default::default() }).into(),
-                None => container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 18.0.into(), ..Border::default() }, ..container::Style::default() }).into(),
+                Some(handle) => container(ui::inset_picture_seen(handle.clone(), 18.0, cover_shown)).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 18.0.into(), ..Border::default() }, ..Default::default() }).into(),
+                None => container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 18.0.into(), ..Border::default() }, ..container::Style::default() }).into(),
             };
             let mut keys = row![].spacing(8);
             for slot in desk::SLOTS.into_iter().chain(RESERVE) {
@@ -2291,7 +2312,7 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             }
             body.into()
         }
-        None => container(column![heading_k(k, tournament_name(w, tournament)), words(w.t("desk-label-done"), 15.0 * k, MUTED)].spacing(10)).padding(workspace::INSET).width(Length::Fill).style(workspace::surface).into(),
+        None => container(column![heading_k(k, tournament_name(w, tournament)), words(w.t("desk-label-done"), 15.0 * k, MUTED)].spacing(10)).padding(workspace::INSET).width(Length::Fill).style(ui::box_faded(workspace::surface)).into(),
     };
     let title = mouse_area(row![container(heading_k(k, tournament_name(w, tournament))).width(Length::Fill), glyph(Icon::Chevron, 16.0 * k, MUTED)].spacing(8).align_y(Alignment::Center))
         .on_press(Message::Picking(!state.picking))
@@ -2319,7 +2340,7 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
         }
         aside = aside.push(scrollable(saved).direction(ui::hidden_bar()).height(Length::Fill));
     }
-    let aside = container(aside).padding(18).width(260.0 * k).style(theme::slab);
+    let aside = container(aside).padding(18).width(260.0 * k).style(ui::box_faded(theme::slab));
     container(row![container(scrollable(main).direction(ui::hidden_bar())).width(Length::Fill).height(Length::Fill), aside].spacing(14).height(Length::Fill)).max_width(1180.0).height(Length::Fill).into()
 }
 
@@ -2368,24 +2389,28 @@ fn tournament_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Messa
         ].spacing(10).height(46).align_y(Alignment::Center));
     }
     let aside = if state.archive.is_empty() { parsed } else { archive_picker(w, state, k) };
-    let aside = container(scrollable(aside).direction(ui::hidden_bar())).padding(18).width(300.0 * k).height(Length::Fill).style(theme::slab);
+    let aside = container(scrollable(aside).direction(ui::hidden_bar())).padding(18).width(300.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     container(row![form, aside].spacing(14).height(Length::Fill)).max_width(1180.0).max_height(680.0).height(Length::Fill).into()
 }
 
-fn sheet_style(theme: &iced::Theme, status: text_input::Status) -> text_input::Style {
-    let field = theme::field(theme, status);
-    let focused = matches!(status, text_input::Status::Focused { .. });
-    let lit = matches!(status, text_input::Status::Hovered);
-    text_input::Style {
-        background: Background::Color(if lit { theme::LINE } else { Color::TRANSPARENT }),
-        border: Border { color: if focused { ACCENT } else { Color::TRANSPARENT }, width: if focused { 1.5 } else { 0.0 }, radius: 0.0.into() },
-        ..field
+fn sheet_style(alpha: f32) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
+    move |theme, status| {
+        let field = theme::field_faded(alpha)(theme, status);
+        let focused = matches!(status, text_input::Status::Focused { .. });
+        let lit = matches!(status, text_input::Status::Hovered);
+        let dim = |c: Color| Color { a: c.a * alpha, ..c };
+        text_input::Style {
+            background: Background::Color(if lit { dim(theme::LINE) } else { Color::TRANSPARENT }),
+            border: Border { color: if focused { dim(ACCENT) } else { Color::TRANSPARENT }, width: if focused { 1.5 } else { 0.0 }, radius: 0.0.into() },
+            ..field
+        }
     }
 }
 
 fn sheet_rule<'a>(wide: Length, high: Length) -> Element<'a, Message> {
-    container(Space::new()).width(wide).height(high).style(|_| container::Style {
-        background: Some(Background::Color(theme::LINE_HIGH)), ..container::Style::default()
+    let fill = ui::faded(theme::LINE_HIGH);
+    container(Space::new()).width(wide).height(high).style(move |_| container::Style {
+        background: Some(Background::Color(fill)), ..container::Style::default()
     }).into()
 }
 
@@ -2408,7 +2433,7 @@ fn sheet<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
                 .size(14.0 * k)
                 .padding([0.0, 10.0 * k])
                 .line_height(iced::widget::text::LineHeight::Absolute((high - 2.0).into()))
-                .style(sheet_style);
+                .style(sheet_style(ui::fade()));
             container(input).width(wide).height(high).into()
         };
         let label = container(tight((at + 1).to_string(), 12.0 * k, FAINT)).width(number).height(high).center_x(number).center_y(high);
@@ -2416,8 +2441,10 @@ fn sheet<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
         grid = grid.push(row![label, down(), cell(0, slot_hint, slot), down(), cell(1, map_hint, Length::Fill)]);
         grid = grid.push(across());
     }
-    let framed = container(grid).width(Length::Fill).style(|_| container::Style {
-        background: Some(Background::Color(theme::SUNK)), border: Border { color: theme::LINE_HIGH, width: 1.0, radius: theme::CONTROL_RADIUS.into() }, ..container::Style::default()
+    let sunk = ui::faded(theme::SUNK);
+    let line = ui::faded(theme::LINE_HIGH);
+    let framed = container(grid).width(Length::Fill).style(move |_| container::Style {
+        background: Some(Background::Color(sunk)), border: Border { color: line, width: 1.0, radius: theme::CONTROL_RADIUS.into() }, ..container::Style::default()
     });
     container(scrollable(framed).direction(ui::hidden_bar())).height(Length::Fill).into()
 }
@@ -2446,19 +2473,20 @@ fn band_name(w: &Words, band: usize) -> String {
 }
 
 fn band_pill<'a>(said: String, on: bool, k: f32) -> Element<'a, Message> {
+    let fill = ui::faded(if on { ui::mix(ACCENT, theme::GROUND, 0.7) } else { iced::color!(0x201319) });
     container(strong(said, 12.0 * k, if on { INK } else { MUTED })).padding([4.0 * k, 6.0 * k]).style(move |_| container::Style {
-        background: Some(Background::Color(if on { ui::mix(ACCENT, theme::GROUND, 0.7) } else { iced::color!(0x201319) })),
+        background: Some(Background::Color(fill)),
         border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()
     }).into()
 }
 
 fn cell_style(fill: Color, ink: Color, chosen: bool, crossed: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |_, status| {
+    ui::button_faded(move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let shown = if lit { ui::mix(fill, Color::WHITE, 0.1) } else if crossed { ui::mix(fill, Color::WHITE, 0.04) } else { fill };
         let (edge, width) = if chosen { (INK, 2.0) } else if lit { (Color { a: 0.45, ..ink }, 1.0) } else { (Color::TRANSPARENT, 0.0) };
         button::Style { background: Some(Background::Color(shown)), text_color: ink, border: Border { color: edge, width, radius: 8.0.into() }, ..button::Style::default() }
-    }
+    })
 }
 
 fn count_of(coverage: &desk::Coverage, slot: &str, band: usize) -> u32 {
@@ -2473,8 +2501,9 @@ fn status_pill<'a>(w: &Words, status: &str, k: f32) -> Element<'a, Message> {
         "graveyard" | "wip" | "pending" => (MUTED, status),
         _ => (FAINT, "unknown"),
     };
-    container(strong(w.t(&format!("desk-status-{key}")), 12.0 * k, colour)).padding([3.0 * k, 8.0 * k]).style(|_| container::Style {
-        background: Some(Background::Color(iced::color!(0x201319))),
+    let fill = ui::faded(iced::color!(0x201319));
+    container(strong(w.t(&format!("desk-status-{key}")), 12.0 * k, colour)).padding([3.0 * k, 8.0 * k]).style(move |_| container::Style {
+        background: Some(Background::Color(fill)),
         border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default()
     }).into()
 }
@@ -2506,8 +2535,9 @@ fn held_card<'a>(w: &Words, state: &'a State, map: &Held, k: f32) -> Element<'a,
         .style(quiet(false, theme::CONTROL_RADIUS))
         .on_press_maybe((!state.posting).then_some(Message::Inspect(map.beatmap_id)));
     let actions = row![listen_mark(w, state, map.beatmap_id, 32.0 * k), edit, link_button(w, state, map.beatmap_id, 32.0 * k)].spacing(6).align_y(Alignment::Center);
+    let card_fill = ui::faded(if fresh { LIT } else { ROW });
     let card = container(column![top, actions].spacing(8)).padding(10).width(Length::Fill).style(move |_| container::Style {
-        background: Some(Background::Color(if fresh { LIT } else { ROW })),
+        background: Some(Background::Color(card_fill)),
         border: Border { radius: 12.0.into(), ..Border::default() },
         ..container::Style::default()
     }).into();
@@ -2528,7 +2558,7 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
     let range = format!("{}★", band_name(w, band));
     let search = button(container(if state.posting { busy(w, state, k) } else { row![glyph(Icon::Download, 16.0 * k, INK), strong(w.t("desk-search"), 14.0 * k, INK), meta_pill(range, k)].spacing(8).align_y(Alignment::Center).into() }).center_x(Length::Fill).center_y(40.0 * k))
         .padding(0)
-        .style(theme::primary)
+        .style(ui::button_faded(theme::primary))
         .on_press_maybe((!state.posting).then_some(Message::Discover));
     let more = column![
         line_button_k(w.t("desk-add-map-here"), (!state.posting).then_some(Message::AddingMap(true)), k),
@@ -2563,8 +2593,9 @@ fn gaps_view<'a>(w: &Words, state: &State, coverage: &desk::Coverage, k: f32) ->
         for (count, at, band) in gaps.iter().take(6).copied() {
             let slot = desk::SLOTS[at];
             let (fill, ink) = tone(count);
+            let amount_fill = ui::faded(fill);
             let amount = container(bold(count.to_string(), 14.0 * k, ink)).center_x(34.0 * k).center_y(26.0 * k).style(move |_| container::Style {
-                background: Some(Background::Color(fill)), border: Border { radius: 7.0.into(), ..Border::default() }, ..container::Style::default()
+                background: Some(Background::Color(amount_fill)), border: Border { radius: 7.0.into(), ..Border::default() }, ..container::Style::default()
             });
             let inside = row![tag(slot, k), band_pill(band_name(w, band), false, k), container(words(skill(w, slot), 13.0 * k, MUTED)).width(Length::Fill).clip(true), amount].spacing(8).align_y(Alignment::Center);
             list = list.push(button(container(inside).padding([6.0 * k, 8.0 * k]).width(Length::Fill)).padding(0).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::Band(slot.to_owned(), band)));
@@ -2578,9 +2609,11 @@ fn gaps_view<'a>(w: &Words, state: &State, coverage: &desk::Coverage, k: f32) ->
 
 fn map_preview<'a>(w: &Words, state: &State, found: &desk::About, k: f32) -> Element<'a, Message> {
     let high = 150.0 * k;
+    let row_fill = ui::faded(ROW);
+    let cover_shown = found.set.map_or(1.0, |set| state.cover_came.shown_of(&set.to_string(), std::time::Instant::now()));
     let picture: Element<'a, Message> = match state.hero(found.set) {
-        Some(handle) => container(ui::inset_picture(handle.clone(), 12.0)).width(Length::Fill).height(high).style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 12.0.into(), ..Border::default() }, ..Default::default() }).into(),
-        None => container(Space::new()).width(Length::Fill).height(high).style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default() }).into(),
+        Some(handle) => container(ui::inset_picture_seen(handle.clone(), 12.0, cover_shown)).width(Length::Fill).height(high).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 12.0.into(), ..Border::default() }, ..Default::default() }).into(),
+        None => container(Space::new()).width(Length::Fill).height(high).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default() }).into(),
     };
     let mut facts = row![status_pill(w, &found.status, k), stars_of(found.stars, 12.0 * k)].spacing(8).align_y(Alignment::Center);
     if let Some(seconds) = found.seconds {
@@ -2597,8 +2630,9 @@ fn map_preview<'a>(w: &Words, state: &State, found: &desk::About, k: f32) -> Ele
         one_line(found.title.clone(), 17.0 * k, INK, theme::SANS_SEMI),
         byline,
     ].spacing(2);
-    let veil = container(shown).padding(12.0 * k).width(Length::Fill).height(high).style(|_| container::Style {
-        background: Some(crate::duel_view::veil_fill()), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()
+    let veil_bg = crate::duel_view::veil_fill();
+    let veil = container(shown).padding(12.0 * k).width(Length::Fill).height(high).style(move |_| container::Style {
+        background: Some(veil_bg), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()
     });
     stack![picture, veil].into()
 }
@@ -2619,7 +2653,7 @@ fn add_map_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message>
         .size(15.0 * k)
         .padding([11.0 * k, 14.0 * k])
         .width(Length::Fill)
-        .style(theme::field);
+        .style(theme::field_faded(ui::fade()));
     let asked = state.map_asked || state.map_link.contains('/');
     let preview: Element<'a, Message> = match (beatmap, about) {
         (None, _) if state.map_link.trim().is_empty() => Space::new().into(),
@@ -2700,11 +2734,11 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         }
         let on_row = chosen.is_some_and(|(held, _)| held == slot);
         let label = row![tag(slot, k), words(skill(w, slot), 13.0 * k, if on_row { INK } else { MUTED })].spacing(8).align_y(Alignment::Center);
-        let label = button(label).padding(0).width(label_wide).style(|_, status| button::Style {
+        let label = button(label).padding(0).width(label_wide).style(ui::button_faded(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed).then(|| Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
             border: Border { radius: 6.0.into(), ..Border::default() },
             ..button::Style::default()
-        }).on_press(Message::Fold(slot.to_owned()));
+        })).on_press(Message::Fold(slot.to_owned()));
         let mut line = row![label].spacing(5).align_y(Alignment::Center);
         let mut sum = 0u32;
         for band in 0..desk::BANDS.len() {
@@ -2747,7 +2781,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     }
     let grid = scrollable(grid).direction(scrollable::Direction::Both { vertical: scrollable::Scrollbar::hidden(), horizontal: scrollable::Scrollbar::hidden() }).height(Length::Fill);
     let table = container(column![container(strip.wrap()).height(30.0 * k).align_y(Alignment::Center), grid].spacing(10.0 * k))
-        .padding(workspace::INSET).width(Length::Fill).height(Length::Fill).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(workspace::surface);
+        .padding(workspace::INSET).width(Length::Fill).height(Length::Fill).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
     let (aside, tall): (Element<'a, Message>, bool) = if state.adding_map {
         (add_map_view(w, state, k), true)
     } else {
@@ -2762,7 +2796,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         .height(if tall { Length::Fill } else { Length::Shrink })
         .max_height(if state.adding_map { 760.0 } else { 620.0 } * k)
         .id(iced::widget::Id::new("desk-catalog-aside"))
-        .style(workspace::surface)
+        .style(ui::box_faded(workspace::surface))
         .into();
     let aside = container(occupancy::mark(state, aside, state.band.is_some(), 12.0, |person| {
         person.section == "catalog" && state.band.as_ref().is_some_and(|(slot, band)| person.slot.as_ref() == Some(slot) && person.band == Some(*band))
@@ -2844,7 +2878,7 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
     } else if state.nothing_new {
         general = general.push(words(w.t("desk-nothing-new"), 13.0 * k, FAINT));
     }
-    let aside = container(column![scrollable(list).direction(ui::hidden_bar()).height(Length::Fill), general].spacing(12)).padding(18).width(300.0 * k).height(Length::Fill).style(theme::slab);
+    let aside = container(column![scrollable(list).direction(ui::hidden_bar()).height(Length::Fill), general].spacing(12)).padding(18).width(300.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     if let Some(active) = state.training.as_ref().filter(|_| state.training_selected) {
         return row![aside, training::detail(w, active, k)].spacing(14).height(Length::Fill).into();
     }
@@ -2872,10 +2906,11 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
     let maps = number("/maps").or_else(|| number("/train")).unwrap_or(u64::from(version.labels));
     let people = if version.version.starts_with("kamerton-") { u64::from(version.labels) } else { number("/verified").unwrap_or_default() };
     let figure = |value: String, colour: Color, label: String| -> Element<'a, Message> {
+        let fill = ui::faded(ROW);
         container(column![bold(value, 30.0 * k, colour), words(label, 13.0 * k, FAINT)].spacing(2))
             .padding([14.0 * k, 18.0 * k])
             .width(Length::Fill)
-            .style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() })
+            .style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() })
             .into()
     };
     let (score, score_colour) = percent(report.pointer("/test/macro_f1").and_then(serde_json::Value::as_f64));
@@ -2944,18 +2979,20 @@ fn people_list<'a>(w: &Words, state: &'a State, owner: bool, k: f32) -> Element<
         let mut line = row![player_face(&name, held.osu_id, 38.0 * k), container(strong(name.clone(), 17.0 * k, INK)).width(Length::Fill)].spacing(12.0 * k).align_y(Alignment::Center);
         for role in &held.roles {
             if !owner || role == desk::OWNER {
-                line = line.push(container(strong(role_name(w, role), 14.0 * k, INK)).padding([6.0 * k, 12.0 * k]).style(|_| container::Style { background: Some(Background::Color(LIT)), border: Border { radius: 8.0.into(), ..Border::default() }, ..container::Style::default() }));
+                let fill = ui::faded(LIT);
+                line = line.push(container(strong(role_name(w, role), 14.0 * k, INK)).padding([6.0 * k, 12.0 * k]).style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 8.0.into(), ..Border::default() }, ..container::Style::default() }));
                 continue;
             }
             let asking = state.revoking.as_ref() == Some(&(held.player, role.clone()));
             let said = if asking { w.t("desk-revoke-sure") } else { role_name(w, role) };
             let inside = row![strong(said, 14.0 * k, if asking { BAD } else { INK }), glyph(Icon::Close, 13.0 * k, if asking { BAD } else { MUTED })].spacing(8).align_y(Alignment::Center);
-            line = line.push(button(inside).padding([6.0 * k, 12.0 * k]).style(move |_, status| {
+            line = line.push(button(inside).padding([6.0 * k, 12.0 * k]).style(ui::button_faded(move |_, status| {
                 let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style { background: Some(Background::Color(if asking || lit { ui::mix(ACCENT, theme::GROUND, 0.82) } else { LIT })), text_color: INK, border: Border { radius: 8.0.into(), ..Border::default() }, ..button::Style::default() }
-            }).on_press_maybe((!state.posting).then(|| Message::Revoke(held.player, role.clone()))));
+            })).on_press_maybe((!state.posting).then(|| Message::Revoke(held.player, role.clone()))));
         }
-        list = list.push(container(line).padding([10.0 * k, 14.0 * k]).width(Length::Fill).style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default() }));
+        let row_fill = ui::faded(ROW);
+        list = list.push(container(line).padding([10.0 * k, 14.0 * k]).width(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default() }));
     }
     list.into()
 }
@@ -3055,10 +3092,10 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
             container(words(w.t(if state.loading { "desk-loading" } else { "desk-batches-none" }), 16.0 * k, MUTED)).center_x(Length::Fill),
             container(line_button_k(w.t("desk-add-tournament"), Some(Message::Adding(true)), k)).width(280.0 * k)]
             .spacing(24).align_x(Alignment::Center);
-        let panel = container(content).padding(32).width(600.0 * k).center_y(260.0 * k).style(workspace::surface);
+        let panel = container(content).padding(32).width(600.0 * k).center_y(260.0 * k).style(ui::box_faded(workspace::surface));
         return container(panel).center_x(Length::Fill).center_y(Length::Fill).into();
     }
-    let aside = container(scrollable(list).direction(ui::hidden_bar())).padding(18).width(340.0 * k).height(Length::Fill).style(theme::slab);
+    let aside = container(scrollable(list).direction(ui::hidden_bar())).padding(18).width(340.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     let Some(batch) = shown else { return row![aside, panel(Space::new().into())].spacing(14).height(Length::Fill).into() };
     let ready = !state.posting;
     let held = state.batch.is_some();
@@ -3104,8 +3141,9 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        maps = maps.push(container(line).padding([6.0 * k, 10.0 * k]).width(Length::Fill).style(|_| container::Style {
-            background: Some(Background::Color(ROW)), border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default()
+        let row_fill = ui::faded(ROW);
+        maps = maps.push(container(line).padding([6.0 * k, 10.0 * k]).width(Length::Fill).style(move |_| container::Style {
+            background: Some(Background::Color(row_fill)), border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default()
         }));
     }
     let author = batch.author.as_ref().and_then(|author| author.name.clone()).unwrap_or_else(|| w.t("desk-batches-unknown"));
@@ -3128,7 +3166,7 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
         busy(w, state, k),
     ]
     .spacing(16);
-    let detail = container(scrollable(body).direction(ui::hidden_bar())).padding(workspace::INSET).width(Length::Fill).height(Length::Fill).style(workspace::surface);
+    let detail = container(scrollable(body).direction(ui::hidden_bar())).padding(workspace::INSET).width(Length::Fill).height(Length::Fill).style(ui::box_faded(workspace::surface));
     row![aside, detail].spacing(14).height(Length::Fill).into()
 }
 
@@ -3162,8 +3200,9 @@ fn mark_of(action: &str) -> (Icon, Color) {
 }
 
 fn badge<'a>(icon: Icon, colour: Color, k: f32) -> Element<'a, Message> {
+    let fill = ui::faded(ui::mix(colour, theme::GROUND, 0.82));
     container(glyph(icon, 16.0 * k, colour)).center_x(34.0 * k).center_y(34.0 * k).style(move |_| container::Style {
-        background: Some(Background::Color(ui::mix(colour, theme::GROUND, 0.82))),
+        background: Some(Background::Color(fill)),
         border: Border { radius: (17.0 * k).into(), ..Border::default() },
         ..container::Style::default()
     }).into()
@@ -3206,12 +3245,12 @@ fn journal_row<'a>(w: &Words, state: &'a State, entry: &desk::Entry, open: bool,
     }
     let made = container(line).padding([10.0 * k, 12.0 * k]).width(Length::Fill);
     match beatmap.filter(|_| open && !state.posting) {
-        Some(id) => button(made).padding(0).style(|_, status| button::Style {
+        Some(id) => button(made).padding(0).style(ui::button_faded(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed).then_some(Background::Color(workspace::HOVER)),
             text_color: INK,
             border: Border { radius: theme::CONTROL_RADIUS.into(), ..Border::default() },
             ..button::Style::default()
-        }).on_press(Message::Inspect(id)).into(),
+        })).on_press(Message::Inspect(id)).into(),
         None => made.into(),
     }
 }
@@ -3227,7 +3266,7 @@ fn journal_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: 
             .or_else(|| state.desk.journal.iter().find(|entry| entry.actor == player).and_then(|entry| entry.name.clone()))
             .unwrap_or_else(|| player.to_string());
         let inside = row![words(name, 13.0 * k, INK), glyph(Icon::Close, 12.0 * k, MUTED)].spacing(6).align_y(Alignment::Center);
-        chips = chips.push(button(container(inside).center_y(30.0 * k)).padding([0.0, 12.0 * k]).style(workspace::choice(true)).on_press(Message::JournalPerson(None)));
+        chips = chips.push(button(container(inside).center_y(30.0 * k)).padding([0.0, 12.0 * k]).style(ui::button_faded(workspace::choice(true))).on_press(Message::JournalPerson(None)));
     }
     let shown = state.journal_shown();
     let mut log = column![].spacing(2);
@@ -3263,7 +3302,7 @@ fn journal_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: 
         people = people.push(button(container(inside).padding(8).width(Length::Fill)).padding(0).style(quiet(on, theme::CONTROL_RADIUS)).on_press(Message::JournalPerson(if on { None } else { Some(held.player) })));
     }
     people = people.push(Space::new().height(4)).push(line_button_k(w.t("desk-grant"), Some(Message::Tab(Tab::People)), k));
-    let aside = container(people).padding(18).width(320.0 * k).style(theme::slab);
+    let aside = container(people).padding(18).width(320.0 * k).style(ui::box_faded(theme::slab));
     row![main, column![aside].height(Length::Fill)].spacing(14).height(Length::Fill).into()
 }
 
@@ -3286,7 +3325,7 @@ fn due_text(w: &Words, due: &desk::Due, now: i64) -> String {
 
 fn presence_line<'a>(w: &Words, seat: Option<&crate::duels::Seat>, k: f32) -> Element<'a, Message> {
     let Some(on) = seat.and_then(|seat| seat.present) else { return Space::new().into() };
-    let colour = if on { GOOD } else { BAD };
+    let colour = ui::faded(if on { GOOD } else { BAD });
     let dot = container(Space::new()).width(8.0 * k).height(8.0 * k).style(move |_| container::Style {
         background: Some(Background::Color(colour)), border: Border { radius: 4.0.into(), ..Border::default() }, ..container::Style::default()
     });
@@ -3344,7 +3383,7 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
     if state.desk.stuck.is_empty() {
         list = list.push(words(w.t(if state.loading { "desk-loading" } else { "desk-running-none" }), 14.0 * k, FAINT));
     }
-    let aside = container(scrollable(list).direction(ui::hidden_bar())).padding(18).width(300.0 * k).height(Length::Fill).style(theme::slab);
+    let aside = container(scrollable(list).direction(ui::hidden_bar())).padding(18).width(300.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     let Some(duel) = state.stuck_shown() else { return row![aside, panel(Space::new().into())].spacing(14).height(Length::Fill).into() };
     let seat_a = duel.players.first();
     let seat_b = duel.players.get(1);
@@ -3358,6 +3397,7 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
             playing = playing.push(words(title.clone(), 13.0 * k, MUTED));
         }
     }
+    let head_fill = ui::faded(ROW);
     let head = container(row![
         container(row![player_face(&a, seat_a.and_then(|seat| seat.osu_id), 42.0 * k), column![strong(a.clone(), 18.0 * k, crate::duels_screen::SIDE_A), presence_line(w, seat_a, k)].spacing(3)].spacing(14).align_y(Alignment::Center)).width(Length::Fill),
         column![bold(format!("{} : {}", duel.wins.a, duel.wins.b), 34.0 * k, INK), playing].spacing(2).align_x(Alignment::Center),
@@ -3365,7 +3405,7 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
     ].align_y(Alignment::Center))
     .padding([12, 20])
     .width(Length::Fill)
-    .style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 16.0.into(), ..Border::default() }, ..container::Style::default() });
+    .style(move |_| container::Style { background: Some(Background::Color(head_fill)), border: Border { radius: 16.0.into(), ..Border::default() }, ..container::Style::default() });
     let mut about = if duel.stuck {
         column![words(w.with(&format!("desk-stuck-{}-note", duel.reason.replace('_', "-")), &[("round", ordinal.to_string()), ("waited", ago(w, duel.since.as_deref(), now))]), 15.0 * k, MUTED)].spacing(4)
     } else {
@@ -3388,10 +3428,11 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
     let watch = row![glyph(Icon::Eye, 16.0 * k, INK), words(w.t("desk-watch"), 14.0 * k, INK)].spacing(8).align_y(Alignment::Center);
     let watch = button(container(watch).center_y((theme::CONTROL_HEIGHT + 12.0) * k)).padding([0.0, 14.0 * k]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::WatchDuel(duel.id.clone()));
     let sign = if duel.stuck { glyph(Icon::Clock, 20.0 * k, UNSURE) } else { glyph(Icon::Swords, 20.0 * k, MUTED) };
+    let warn_fill = ui::faded(ROW);
     let warning = container(row![sign, about.width(Length::Fill), watch].spacing(12).align_y(Alignment::Center))
         .padding([12, 16])
         .width(Length::Fill)
-        .style(|_| container::Style { background: Some(Background::Color(ROW)), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default() });
+        .style(move |_| container::Style { background: Some(Background::Color(warn_fill)), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default() });
     let mut story = column![].spacing(6);
     for event in &duel.events {
         let at = unix_of(event.at.as_deref()).map(|at| w.clock(at)).unwrap_or_default();
@@ -3428,7 +3469,7 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
     ]
     .spacing(10);
     body = body.push(block(ui::told(strong(w.t("desk-cancel-title"), 16.0 * k, INK), w.t("desk-cancel-about"), 15.0 * k), stop.into(), k)).push(busy(w, state, k));
-    let detail = container(scrollable(body).direction(ui::hidden_bar())).padding(workspace::INSET).width(Length::Fill).height(Length::Fill).style(workspace::surface);
+    let detail = container(scrollable(body).direction(ui::hidden_bar())).padding(workspace::INSET).width(Length::Fill).height(Length::Fill).style(ui::box_faded(workspace::surface));
     row![aside, detail].spacing(14).height(Length::Fill).into()
 }
 
@@ -3455,27 +3496,28 @@ fn people_view<'a>(w: &Words, state: &'a State, roles: &[String], k: f32) -> Ele
     .padding(22.0 * k)
     .width(440.0 * k)
     .height(Length::Fill)
-    .style(theme::slab);
+    .style(ui::box_faded(theme::slab));
     let list: Element<'a, Message> = if state.desk.people.is_empty() { words(w.t(if state.loading { "desk-loading" } else { "desk-people-none" }), 15.0 * k, FAINT) } else { people_list(w, state, owner, k) };
     row![panel(column![strong(w.t("desk-people"), 20.0 * k, INK), scrollable(list).direction(ui::hidden_bar())].spacing(14.0 * k).into()), form].spacing(14).height(Length::Fill).into()
 }
 
 fn meta_pill<'a>(value: String, k: f32) -> Element<'a, Message> {
-    container(strong(value, 13.0 * k, INK)).padding([4.0 * k, 9.0 * k]).style(|_| container::Style {
-        background: Some(Background::Color(iced::color!(0x201319))),
+    let fill = ui::faded(iced::color!(0x201319));
+    container(strong(value, 13.0 * k, INK)).padding([4.0 * k, 9.0 * k]).style(move |_| container::Style {
+        background: Some(Background::Color(fill)),
         border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()
     }).into()
 }
 
 fn process_button<'a>(w: &Words, state: &State, label: String, press: Option<Message>, k: f32) -> Element<'a, Message> {
     if state.posting {
-        button(container(busy(w, state, k)).center_x(Length::Fill).center_y(workspace::CONTROL * k)).padding([0, 12]).style(theme::primary).into()
+        button(container(busy(w, state, k)).center_x(Length::Fill).center_y(workspace::CONTROL * k)).padding([0, 12]).style(ui::button_faded(theme::primary)).into()
     } else { main_button_k(label, press, k) }
 }
 
 fn busy<'a>(w: &Words, state: &State, k: f32) -> Element<'a, Message> {
     if !state.posting && !state.loading && state.inspecting.is_none() { return Space::new().into(); }
-    row![iced::widget::canvas(crate::intro::Spinner { seconds: state.busy_frame as f32 * 0.06, alpha: 1.0 }).width(18.0 * k).height(18.0 * k), words(w.t("desk-loading"), 13.0 * k, MUTED)].spacing(8).align_y(Alignment::Center).into()
+    row![iced::widget::canvas(crate::intro::Spinner { seconds: state.busy_frame as f32 * 0.06, alpha: ui::fade() }).width(18.0 * k).height(18.0 * k), words(w.t("desk-loading"), 13.0 * k, MUTED)].spacing(8).align_y(Alignment::Center).into()
 }
 
 fn workers<'a>(w: &Words, state: &State, k: f32) -> Element<'a, Message> {
@@ -3484,7 +3526,8 @@ fn workers<'a>(w: &Words, state: &State, k: f32) -> Element<'a, Message> {
     let mut line = row![].spacing(8).align_y(Alignment::Center);
     for person in state.presence.iter().filter(|person| !person.mine && person.section == section) {
         let colour = occupancy::colour(person.player);
-        let name = container(strong(person.name.clone(), 13.0 * k, colour)).padding([4, 9]).style(move |_| container::Style { border: Border { color: colour, width: 1.0, radius: 8.0.into() }, ..Default::default() });
+        let edge = ui::faded(colour);
+        let name = container(strong(person.name.clone(), 13.0 * k, colour)).padding([4, 9]).style(move |_| container::Style { border: Border { color: edge, width: 1.0, radius: 8.0.into() }, ..Default::default() });
         line = line.push(name);
     }
     if state.refresh_failed { line = line.push(words(w.t("desk-refresh-failed"), 12.0 * k, MUTED)); }

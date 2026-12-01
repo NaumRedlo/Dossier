@@ -5467,12 +5467,12 @@ pub const CLOSE_SIDE: f32 = 34.0;
 fn close_style(radius: iced::border::Radius) -> impl Fn(&Theme, button::Status) -> button::Style {
     let k = fade();
     move |_, status| {
-        let wash = match status {
-            button::Status::Hovered => 0.05,
-            button::Status::Pressed => 0.08,
-            _ => 0.02,
+        let fill = match status {
+            button::Status::Hovered => Color::from_rgba(0.32, 0.075, 0.092, 0.82 * k),
+            button::Status::Pressed => Color::from_rgba(0.42, 0.1, 0.12, 0.92 * k),
+            _ => Color::from_rgba(0.18, 0.044, 0.055, 0.72 * k),
         };
-        button::Style { background: Some(iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, wash * k))), text_color: INK, border: iced::Border { radius, ..iced::Border::default() }, ..button::Style::default() }
+        button::Style { background: Some(iced::Background::Color(fill)), text_color: INK, border: iced::Border { radius, ..iced::Border::default() }, ..button::Style::default() }
     }
 }
 

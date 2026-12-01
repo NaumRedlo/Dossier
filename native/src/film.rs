@@ -20,12 +20,28 @@ pub fn reel() -> u64 {
 }
 
 #[derive(Clone)]
+enum Pixels {
+    Owned(Arc<Vec<u8>>),
+    Shared(iced::widget::image::Handle),
+}
+
+impl Pixels {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Pixels::Owned(bytes) => bytes.as_slice(),
+            Pixels::Shared(iced::widget::image::Handle::Rgba { pixels, .. }) => pixels.as_ref(),
+            Pixels::Shared(_) => &[],
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Frame {
     reel: u64,
     number: u64,
     width: u32,
     height: u32,
-    pixels: Arc<Vec<u8>>,
+    pixels: Pixels,
 }
 
 impl std::fmt::Debug for Frame {
@@ -37,15 +53,18 @@ impl std::fmt::Debug for Frame {
 impl Frame {
     pub fn new(reel: u64, width: u32, height: u32, pixels: Vec<u8>) -> Self {
         debug_assert_eq!(pixels.len(), (width * height * 4) as usize);
-        Frame { reel, number: next(), width, height, pixels: Arc::new(pixels) }
+        Frame { reel, number: next(), width, height, pixels: Pixels::Owned(Arc::new(pixels)) }
     }
 
     pub fn bytes(&self) -> usize {
-        self.pixels.len()
+        self.pixels.as_slice().len()
     }
 
     pub fn still(&self) -> iced::widget::image::Handle {
-        iced::widget::image::Handle::from_rgba(self.width, self.height, self.pixels.as_ref().clone())
+        match &self.pixels {
+            Pixels::Owned(bytes) => iced::widget::image::Handle::from_rgba(self.width, self.height, bytes.as_ref().clone()),
+            Pixels::Shared(handle) => handle.clone(),
+        }
     }
 }
 
@@ -74,7 +93,7 @@ pub fn show_cover<'a, Message: 'a>(frame: &Frame, opacity: f32, radius: f32, sha
 impl Frame {
     pub fn of_handle(reel: u64, handle: &iced::widget::image::Handle) -> Option<Frame> {
         match handle {
-            iced::widget::image::Handle::Rgba { width, height, pixels, .. } => Some(Frame::new(reel, *width, *height, pixels.to_vec())),
+            iced::widget::image::Handle::Rgba { width, height, .. } => Some(Frame { reel, number: next(), width: *width, height: *height, pixels: Pixels::Shared(handle.clone()) }),
             _ => None,
         }
     }
@@ -368,7 +387,7 @@ impl Projector {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &frame.pixels,
+            frame.pixels.as_slice(),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size.0), rows_per_image: Some(size.1) },
             wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
         );

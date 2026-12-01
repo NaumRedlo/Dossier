@@ -511,9 +511,9 @@ fn primary(_: &Theme, status: button::Status) -> button::Style {
 fn outline(_: &Theme, status: button::Status) -> button::Style {
     let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(if lit { Color::from_rgba(1.0, 1.0, 1.0, 0.03) } else { Color::TRANSPARENT })),
+        background: Some(Background::Color(if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
         text_color: INK,
-        border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, if lit { 0.1 } else { 0.05 })), width: 1.0, radius: 10.0.into() },
+        border: Border { color: crate::theme::outline(Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.36 } else { 0.18 })), width: 1.0, radius: 10.0.into() },
         shadow: Shadow::default(),
         snap: true,
     }
@@ -880,7 +880,7 @@ fn chart<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mess
         ranges = ranges.push(button(text(w.n("days-short", u64::from(span))).font(theme::MONO_BOLD).size(11.0)).padding([4, 10]).style(ui::button_faded(segment(ground.span == span))).on_press(Message::Span(span)));
     }
     let k = ui::fade();
-    let ranges = ui::sliding(ranges, if ground.span == 30 { 0 } else { 1 }, ui::Pill { fill: Color::from_rgba(1.0, 1.0, 1.0, 0.04), edge: Color::TRANSPARENT, radius: 6.0, underline: None });
+    let ranges = ui::sliding(ranges, if ground.span == 30 { 0 } else { 1 }, ui::Pill { fill: Color::from_rgba(0.886, 0.282, 0.282, 0.22), edge: Color::from_rgba(0.886, 0.282, 0.282, 0.45), radius: 6.0, underline: None });
     let control = container(ranges).padding(2).style(move |_| container::Style { background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.25 * k))), border: Border { radius: 8.0.into(), ..Border::default() }, ..container::Style::default() });
     let mut head = row![].spacing(10).align_y(iced::Center);
     if let Some((said, better)) = delta(w, metric, &data) {

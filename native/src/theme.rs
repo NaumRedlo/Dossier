@@ -252,8 +252,8 @@ pub fn primary(_: &Theme, status: button::Status) -> button::Style {
 
 pub fn quiet(_: &Theme, status: button::Status) -> button::Style {
     match status {
-        button::Status::Hovered => plain(Some(RAISED), INK, Color::TRANSPARENT),
-        button::Status::Pressed => plain(Some(SUNK), INK, Color::TRANSPARENT),
+        button::Status::Hovered => plain(Some(workspace::HOVER), INK, Color::TRANSPARENT),
+        button::Status::Pressed => plain(Some(workspace::ITEM), INK, Color::TRANSPARENT),
         button::Status::Disabled => plain(None, FAINT, Color::TRANSPARENT),
         button::Status::Active => plain(None, MUTED, Color::TRANSPARENT),
     }
@@ -718,7 +718,7 @@ pub fn notice_action(primary: bool) -> impl Fn(&Theme, button::Status) -> button
     move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(Color { a: if lit { 0.07 } else { 0.0 }, ..INK })),
+            background: Some(Background::Color(Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.22 } else { 0.0 }))),
             text_color: if primary || lit { INK } else { MUTED },
             border: border(Color::TRANSPARENT, 6.0),
             ..button::Style::default()
@@ -729,7 +729,7 @@ pub fn notice_action(primary: bool) -> impl Fn(&Theme, button::Status) -> button
 pub fn segment_pill(_: &Theme) -> container::Style {
     container::Style {
         text_color: None,
-        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
+        background: Some(Background::Color(Color::from_rgba(0.886, 0.282, 0.282, 0.22))),
         border: border(Color::TRANSPARENT, 8.0),
         shadow: Shadow::default(),
         snap: true,

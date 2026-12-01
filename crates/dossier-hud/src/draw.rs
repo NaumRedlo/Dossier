@@ -72,11 +72,29 @@ fn font(face: Face) -> &'static fontdue::Font {
     }
 }
 
+fn advance(font: &fontdue::Font, prev: Option<char>, sign: char, px: f32) -> (f32, f32) {
+    let kern = prev
+        .and_then(|before| font.horizontal_kern(before, sign, px))
+        .unwrap_or(0.0);
+    let raw = font.metrics(sign, px).advance_width;
+    let width = if sign == ' ' || sign == '\u{a0}' {
+        raw.max(px * 0.28)
+    } else {
+        raw
+    };
+    (kern, width)
+}
+
 pub fn text_width(text: &str, face: Face, size: f32) -> f32 {
     let font = font(face);
-    text.chars()
-        .map(|sign| font.metrics(sign, size).advance_width)
-        .sum()
+    let mut prev = None;
+    let mut total = 0.0;
+    for sign in text.chars() {
+        let (kern, width) = advance(font, prev, sign, size);
+        total += kern + width;
+        prev = Some(sign);
+    }
+    total
 }
 
 pub fn line_height(size: f32) -> f32 {
@@ -336,7 +354,10 @@ impl Canvas {
             .map_or((px * 0.8, -px * 0.2), |line| (line.ascent, line.descent));
         let baseline = (y * self.scale + (high - (ascent - descent)) / 2.0 + ascent).round();
         let mut pen = x * self.scale;
+        let mut prev = None;
         for sign in text.chars() {
+            let (kern, width) = advance(font, prev, sign, px);
+            pen += kern;
             let (metrics, cover) = font.rasterize(sign, px);
             let left = (pen + metrics.xmin as f32).round() as i32;
             let top = baseline as i32 - metrics.ymin - metrics.height as i32;
@@ -353,7 +374,8 @@ impl Canvas {
                     }
                 }
             }
-            pen += metrics.advance_width;
+            pen += width;
+            prev = Some(sign);
         }
     }
 

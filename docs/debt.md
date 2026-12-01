@@ -10,23 +10,6 @@ checks break; **low**: an inconvenience or a future cost.
 
 ## Security
 
-### S1. A rendered video is not checked against its replay (high)
-
-Since 7 November a paired device takes only its owner's jobs and the jobs of
-chats its owner is in (membership is asked from Telegram on every job request
-and kept for 2 minutes). Nobody renders for someone else's chat except the shared
-worker token. For accounts without Telegram, one's own job is matched by osu!
-player. This is deployed on the server.
-
-Worker side done in 0.98.3: `native/src/worker.rs` now probes the final video
-with `ffmpeg` and verifies its duration against both the drawn render and the
-replay's rate-adjusted duration before uploading to the bot.
-
-Left: compare the video's length with the replay's on the bot server before
-posting it to a chat (in the `1984` repository).
-
-Pay off: 0.98.3.
-
 ### S6. Updates are checked only against a hash from the same release (low)
 
 The updater checks the archive against `SHA256SUMS` from the same release. That

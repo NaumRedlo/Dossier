@@ -13,6 +13,13 @@ pub enum BeatmapError {
 
     #[error("hit object on line {line} has an unknown type field {type_bits}")]
     UnknownObjectType { line: usize, type_bits: u32 },
+
+    #[error("beatmap exceeds {what} limit ({count} > {limit})")]
+    LimitExceeded {
+        what: &'static str,
+        count: usize,
+        limit: usize,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, BeatmapError>;

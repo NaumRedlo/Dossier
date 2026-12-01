@@ -530,3 +530,17 @@ fn a_fired_trigger_puts_a_sprite_on_the_screen() {
         "it stayed after its body had run out"
     );
 }
+
+#[test]
+fn extreme_storyboard_loops_and_animation_frames_are_bounded() {
+    let sb = read(&events(
+        "Animation,Foreground,Centre,\"anim.png\",320,240,4294967295,16,LoopForever\n\
+         _L,0,4294967295\n\
+         __F,0,0,10,0,1\n\
+         __F,0,10,20,1,0",
+    ));
+    let sprite = &sb.sprites[0];
+    assert!(sprite.animation.unwrap().frames <= dossier_beatmap::storyboard::MAX_ANIMATION_FRAMES);
+    assert!(sprite.commands.len() <= dossier_beatmap::storyboard::MAX_COMMANDS_PER_SPRITE);
+    assert!(!sprite.commands.is_empty());
+}

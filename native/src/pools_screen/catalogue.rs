@@ -417,8 +417,20 @@ pub(super) fn word_plate<'a>(said: String) -> Element<'a, Message> {
 
 pub(super) fn tile<'a>(thumbs: &HashMap<String, image::Handle>, hash: Option<&str>, wide: f32, high: f32, round: f32) -> Element<'a, Message> {
     let k = ui::fade();
+    let shown = super::cover_shown(hash);
     match hash.and_then(|hash| thumbs.get(hash)) {
-        Some(handle) => image(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(high).border_radius(round).opacity(k).into(),
+        Some(handle) => {
+            let picture = image(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(high).border_radius(round).opacity(k * shown);
+            if shown >= 0.999 {
+                picture.into()
+            } else {
+                let back = container(Space::new())
+                    .width(Length::Fill)
+                    .height(high)
+                    .style(move |_| container::Style { background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03 * k))), border: Border { radius: round.into(), ..Border::default() }, ..container::Style::default() });
+                iced::widget::stack![back, picture].width(Length::Fill).height(high).into()
+            }
+        }
         None => container(Space::new())
             .width(Length::Fill)
             .height(high)
@@ -678,7 +690,7 @@ pub(super) fn small_primary<'a>(label: String, press: Option<Message>) -> Elemen
         .style(ui::button_faded(|_: &iced::Theme, status: button::Status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let quiet = matches!(status, button::Status::Disabled);
-            button::Style { background: Some(Background::Color(if quiet { soft(0.08, 1.0) } else if lit { ACCENT } else { Color::from_rgb(0.788, 0.227, 0.227) })), text_color: if quiet { FAINT } else { Color::WHITE }, border: Border { radius: 8.0.into(), ..Border::default() }, shadow: iced::Shadow::default(), snap: true }
+            button::Style { background: Some(Background::Color(if quiet { theme::workspace::ITEM } else if lit { ACCENT } else { Color::from_rgb(0.788, 0.227, 0.227) })), text_color: if quiet { FAINT } else { Color::WHITE }, border: Border { radius: 8.0.into(), ..Border::default() }, shadow: iced::Shadow::default(), snap: true }
         }));
     match press {
         Some(press) => made.on_press(press).into(),

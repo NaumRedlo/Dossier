@@ -2005,7 +2005,14 @@ fn a_page_leaves_nothing_behind_once_it_has_faded_out() {
     };
     let mut left: Vec<String> = Vec::new();
     for (name, base) in crate::gallery::main_states(crate::lang::Lang::En) {
-        const PAGES: [&str; 14] = ["main-community-duel-watch", "main-prefs", "main-videos", "main-community-feed", "main-community-profile", "main-community-sidebar", "main-community-people", "main-community-boards", "main-community-titles", "main-community-pools", "main-community-duels", "main-community-duel-room", "main-community-duel-draft", "main-community-duel-result"];
+        const PAGES: [&str; 22] = [
+            "main-community-duel-watch", "main-prefs", "main-videos", "main-community-feed", "main-community-profile",
+            "main-community-sidebar", "main-community-people", "main-community-boards", "main-community-titles",
+            "main-community-pools", "main-community-duels", "main-community-duel-room", "main-community-duel-draft",
+            "main-community-duel-result", "main-community-balance", "main-community-balance-catalog",
+            "main-community-balance-label", "main-community-balance-batches", "main-community-balance-model",
+            "main-community-balance-duels", "main-community-balance-journal", "main-community-balance-people",
+        ];
         if !PAGES.contains(&name.as_str()) {
             continue;
         }
@@ -2384,4 +2391,50 @@ fn a_change_of_part_in_the_community_dissolves_and_then_forgets_the_part_it_left
     assert_eq!(main.section_leaving().map(|(was, _)| was), Some(Section::Feed), "choosing the same part again changes nothing");
     let _ = main.update(super::Message::Tick(std::time::Instant::now() + crate::motion::STATE + std::time::Duration::from_millis(40)));
     assert!(main.section_leaving().is_none());
+}
+
+#[test]
+fn country_names_localise_and_fall_back_to_code() {
+    use crate::community_screen::country_name;
+    use crate::lang::Lang;
+    assert_eq!(country_name("ru", Lang::Ru), "Россия");
+    assert_eq!(country_name("RU", Lang::En), "Russia");
+    assert_eq!(country_name("jp", Lang::Ru), "Япония");
+    assert_eq!(country_name("zz", Lang::En), "ZZ");
+}
+
+#[test]
+fn arriving_map_banners_and_scenes_fade_in_and_settle() {
+    let mut main = signed("main-rest");
+    main.gallery = false;
+    let one = || iced::widget::image::Handle::from_rgba(1, 1, vec![255; 4]);
+    let hash = "new-map-hash".to_owned();
+    let _ = main.update(super::Message::Banner(hash.clone(), Some(one())));
+    let _ = main.update(super::Message::Scene(hash.clone(), Some(one())));
+    main.now = std::time::Instant::now();
+    assert!(main.cover_shown(&hash) < 0.5, "new map banner fades in");
+    assert!(main.scene_shown(&hash) < 0.5, "new map background fades in");
+    assert!(main.moving());
+    let settled = main.now + std::time::Duration::from_secs(2);
+    let _ = main.update(super::Message::Tick(settled));
+    assert_eq!(main.cover_shown(&hash), 1.0);
+    assert_eq!(main.scene_shown(&hash), 1.0);
+}
+
+#[test]
+fn choosing_a_replay_flashes_once_and_clears_after_settling() {
+    let mut main = signed("main-rest");
+    main.gallery = false;
+    let next = (0..main.entries().len()).find(|&at| main.chosen != Some(at)).expect("another replay");
+    let _ = main.update(super::Message::Head(next));
+    assert!(main.head_flash.is_some_and(|(at, _)| at == next));
+    assert!(main.choose_flash.is_some_and(|(at, _)| at == next));
+    main.now = std::time::Instant::now();
+    assert!(main.moving());
+    let after = main.now + std::time::Duration::from_secs_f32(super::select::HEAD_FLASH + 0.05);
+    let _ = main.update(super::Message::Tick(after));
+    assert!(main.choose_flash.is_none());
+    assert!(main.head_flash.is_none());
+    let _ = main.update(super::Message::Step(1));
+    assert!(main.head_flash.is_some() || main.choose_flash.is_some(), "arrow navigation triggers one-shot flash");
 }

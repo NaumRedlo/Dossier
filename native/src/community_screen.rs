@@ -527,7 +527,7 @@ fn notice_banner<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
         .style(ui::button_faded(move |_, status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: Some(Background::Color(if strong { if lit { Color::from_rgb8(0xf0, 0x5e, 0x5e) } else { ACCENT } } else if lit { Color::from_rgba(1.0, 1.0, 1.0, 0.1) } else { Color::from_rgba(1.0, 1.0, 1.0, 0.05) })),
+                background: Some(Background::Color(if strong { if lit { Color::from_rgb8(0xf0, 0x5e, 0x5e) } else { ACCENT } } else if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
                 text_color: INK,
                 border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, if strong { 0.0 } else { 0.12 })), width: 1.0, radius: 8.0.into() },
                 shadow: Shadow::default(),
@@ -713,40 +713,150 @@ pub(crate) fn moved<'a>(by: i32) -> Element<'a, Message> {
         .into()
 }
 
+pub(crate) fn country_name(code: &str, lang: crate::lang::Lang) -> String {
+    let up = code.trim().to_ascii_uppercase();
+    let ru = matches!(lang, crate::lang::Lang::Ru);
+    let found = match up.as_str() {
+        "RU" => if ru { "Россия" } else { "Russia" },
+        "BY" => if ru { "Беларусь" } else { "Belarus" },
+        "UA" => if ru { "Украина" } else { "Ukraine" },
+        "KZ" => if ru { "Казахстан" } else { "Kazakhstan" },
+        "UZ" => if ru { "Узбекистан" } else { "Uzbekistan" },
+        "KG" => if ru { "Киргизия" } else { "Kyrgyzstan" },
+        "AM" => if ru { "Армения" } else { "Armenia" },
+        "AZ" => if ru { "Азербайджан" } else { "Azerbaijan" },
+        "GE" => if ru { "Грузия" } else { "Georgia" },
+        "MD" => if ru { "Молдова" } else { "Moldova" },
+        "TJ" => if ru { "Таджикистан" } else { "Tajikistan" },
+        "TM" => if ru { "Туркменистан" } else { "Turkmenistan" },
+        "EE" => if ru { "Эстония" } else { "Estonia" },
+        "LV" => if ru { "Латвия" } else { "Latvia" },
+        "LT" => if ru { "Литва" } else { "Lithuania" },
+        "PL" => if ru { "Польша" } else { "Poland" },
+        "DE" => if ru { "Германия" } else { "Germany" },
+        "FR" => if ru { "Франция" } else { "France" },
+        "GB" => if ru { "Великобритания" } else { "United Kingdom" },
+        "US" => if ru { "США" } else { "United States" },
+        "CA" => if ru { "Канада" } else { "Canada" },
+        "AU" => if ru { "Австралия" } else { "Australia" },
+        "NZ" => if ru { "Новая Зеландия" } else { "New Zealand" },
+        "JP" => if ru { "Япония" } else { "Japan" },
+        "KR" => if ru { "Южная Корея" } else { "South Korea" },
+        "CN" => if ru { "Китай" } else { "China" },
+        "TW" => if ru { "Тайвань" } else { "Taiwan" },
+        "HK" => if ru { "Гонконг" } else { "Hong Kong" },
+        "SG" => if ru { "Сингапур" } else { "Singapore" },
+        "MY" => if ru { "Малайзия" } else { "Malaysia" },
+        "ID" => if ru { "Индонезия" } else { "Indonesia" },
+        "PH" => if ru { "Филиппины" } else { "Philippines" },
+        "TH" => if ru { "Таиланд" } else { "Thailand" },
+        "VN" => if ru { "Вьетнам" } else { "Vietnam" },
+        "IN" => if ru { "Индия" } else { "India" },
+        "TR" => if ru { "Турция" } else { "Turkey" },
+        "IL" => if ru { "Израиль" } else { "Israel" },
+        "AE" => if ru { "ОАЭ" } else { "United Arab Emirates" },
+        "SA" => if ru { "Саудовская Аравия" } else { "Saudi Arabia" },
+        "FI" => if ru { "Финляндия" } else { "Finland" },
+        "SE" => if ru { "Швеция" } else { "Sweden" },
+        "NO" => if ru { "Норвегия" } else { "Norway" },
+        "DK" => if ru { "Дания" } else { "Denmark" },
+        "IS" => if ru { "Исландия" } else { "Iceland" },
+        "NL" => if ru { "Нидерланды" } else { "Netherlands" },
+        "BE" => if ru { "Бельгия" } else { "Belgium" },
+        "LU" => if ru { "Люксембург" } else { "Luxembourg" },
+        "CH" => if ru { "Швейцария" } else { "Switzerland" },
+        "AT" => if ru { "Австрия" } else { "Austria" },
+        "CZ" => if ru { "Чехия" } else { "Czechia" },
+        "SK" => if ru { "Словакия" } else { "Slovakia" },
+        "HU" => if ru { "Венгрия" } else { "Hungary" },
+        "RO" => if ru { "Румыния" } else { "Romania" },
+        "BG" => if ru { "Болгария" } else { "Bulgaria" },
+        "RS" => if ru { "Сербия" } else { "Serbia" },
+        "HR" => if ru { "Хорватия" } else { "Croatia" },
+        "SI" => if ru { "Словения" } else { "Slovenia" },
+        "BA" => if ru { "Босния и Герцеговина" } else { "Bosnia and Herzegovina" },
+        "ME" => if ru { "Черногория" } else { "Montenegro" },
+        "MK" => if ru { "Северная Македония" } else { "North Macedonia" },
+        "AL" => if ru { "Албания" } else { "Albania" },
+        "GR" => if ru { "Греция" } else { "Greece" },
+        "CY" => if ru { "Кипр" } else { "Cyprus" },
+        "IT" => if ru { "Италия" } else { "Italy" },
+        "ES" => if ru { "Испания" } else { "Spain" },
+        "PT" => if ru { "Португалия" } else { "Portugal" },
+        "IE" => if ru { "Ирландия" } else { "Ireland" },
+        "BR" => if ru { "Бразилия" } else { "Brazil" },
+        "AR" => if ru { "Аргентина" } else { "Argentina" },
+        "CL" => if ru { "Чили" } else { "Chile" },
+        "CO" => if ru { "Колумбия" } else { "Colombia" },
+        "PE" => if ru { "Перу" } else { "Peru" },
+        "MX" => if ru { "Мексика" } else { "Mexico" },
+        "UY" => if ru { "Уругвай" } else { "Uruguay" },
+        "VE" => if ru { "Венесуэла" } else { "Venezuela" },
+        "EC" => if ru { "Эквадор" } else { "Ecuador" },
+        "ZA" => if ru { "ЮАР" } else { "South Africa" },
+        "EG" => if ru { "Египет" } else { "Egypt" },
+        "MA" => if ru { "Марокко" } else { "Morocco" },
+        "MN" => if ru { "Монголия" } else { "Mongolia" },
+        "PK" => if ru { "Пакистан" } else { "Pakistan" },
+        "BD" => if ru { "Бангладеш" } else { "Bangladesh" },
+        "MO" => if ru { "Макао" } else { "Macao" },
+        _ => return up,
+    };
+    found.to_owned()
+}
+
 pub(crate) fn flag<'a>(ground: &Ground<'a>, code: &str, high: f32) -> Element<'a, Message> {
     let code = code.trim();
+    if code.chars().count() != 2 {
+        return Space::new().width(0.0).height(0.0).into();
+    }
     let wide = (high * 36.0 / 26.0).round();
-    if let Some(handle) = ground.flags.get(&code.to_ascii_lowercase()) {
-        let picture = iced::widget::svg(handle.clone()).width(wide).height(high).opacity(ui::fade());
-        let k = ui::fade();
-        return container(picture)
+    let k = ui::fade();
+    let radius = high * 0.2;
+    let shadow = Shadow {
+        color: Color::from_rgba(0.0, 0.0, 0.0, 0.78 * k),
+        offset: iced::Vector::new(0.0, 1.0),
+        blur_radius: 4.5,
+    };
+    let badge: Element<'a, Message> = if let Some(handle) = ground.flags.get(&code.to_ascii_lowercase()) {
+        let picture = iced::widget::svg(handle.clone()).width(wide).height(high).opacity(k);
+        let clipped = container(picture)
             .width(wide)
             .height(high)
             .clip(true)
             .style(move |_| container::Style {
-                border: Border { radius: (high * 0.2).into(), ..Border::default() },
+                border: Border { radius: radius.into(), ..Border::default() },
                 text_color: None,
-                background: None,
-                shadow: Default::default(),
+                background: Some(Background::Color(Color::from_rgba(0.035, 0.012, 0.018, 0.88 * k))),
+                shadow: Shadow::default(),
                 snap: k > 0.0,
+            });
+        container(clipped)
+            .width(wide)
+            .height(high)
+            .style(move |_| container::Style {
+                border: Border { radius: radius.into(), ..Border::default() },
+                background: Some(Background::Color(Color::from_rgba(0.035, 0.012, 0.018, 0.88 * k))),
+                shadow,
+                snap: k > 0.0,
+                ..container::Style::default()
             })
-            .into();
-    }
-    if code.chars().count() != 2 {
-        return Space::new().width(0.0).height(0.0).into();
-    }
-    let k = ui::fade();
-    container(text(code.to_ascii_uppercase()).font(theme::MONO_BOLD).size((high * 0.62).max(7.5)).color(ui::faded(MUTED)))
-        .width(wide)
-        .height(high)
-        .center_x(wide)
-        .center_y(high)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k))),
-            border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.08 * k)), width: 1.0, radius: (high * 0.2).into() },
-            ..container::Style::default()
-        })
-        .into()
+            .into()
+    } else {
+        container(text(code.to_ascii_uppercase()).font(theme::MONO_BOLD).size((high * 0.62).max(7.5)).color(ui::faded(INK)))
+            .width(wide)
+            .height(high)
+            .center_x(wide)
+            .center_y(high)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.055, 0.02, 0.03, 0.92 * k))),
+                border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.1 * k)), width: 1.0, radius: radius.into() },
+                shadow,
+                ..container::Style::default()
+            })
+            .into()
+    };
+    ui::tip(badge, country_name(code, ground.words.lang()))
 }
 
 pub(crate) fn columns_for(ground: &Ground<'_>, target: f32) -> usize {

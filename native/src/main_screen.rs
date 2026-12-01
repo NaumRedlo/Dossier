@@ -644,6 +644,8 @@ pub struct Main {
     billing_status_pending: bool,
     billing_plans_pending: bool,
     pub bell_flash: Animation<bool>,
+    pub choose_flash: Option<(usize, Instant)>,
+    pub head_flash: Option<(usize, Instant)>,
     pub pairing: Pairing,
     pub qr: Option<ui::Qr>,
     pub sending: Option<Sending>,
@@ -973,6 +975,8 @@ impl Main {
             billing_status_pending: false,
             billing_plans_pending: false,
             bell_flash: Animation::new(false).duration(BELL_FLASH).easing(crate::motion::CURVE),
+            choose_flash: None,
+            head_flash: None,
             pairing: Pairing::Idle,
             qr: None,
             sending: None,
@@ -1609,6 +1613,7 @@ impl Main {
             || (self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Pools && self.pools_marks.animating(self.now))
             || (self.overlay == Overlay::Community && (self.notice_fade.is_animating(self.now) || self.refresh_answered.is_some_and(|at| self.now.saturating_duration_since(at).as_secs_f32() < crate::community_screen::DONE_HOLD + 0.1)))
             || self.thumb_pictures.animating(self.now)
+            || (self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Balance && self.desk.cover_came.animating(self.now))
             || self.feed_fold_at.values().any(|at| self.now.saturating_duration_since(*at) < FOLD)
             || self.read_fade.is_animating(self.now)
             || self.person_fade.is_animating(self.now)
@@ -1618,6 +1623,8 @@ impl Main {
             || self.leaving.values().any(|a| a.is_animating(self.now))
             || self.billing.animating(self.now)
             || self.bell_flash.is_animating(self.now)
+            || self.choose_flash.is_some_and(|(_, at)| self.now.saturating_duration_since(at).as_secs_f32() < select::CHOOSE_FLASH)
+            || self.head_flash.is_some_and(|(_, at)| self.now.saturating_duration_since(at).as_secs_f32() < select::HEAD_FLASH)
             || self.error_fade.is_animating(self.now)
             || self.sending.as_ref().is_some_and(|s| s.over.is_none())
             || self.gliding()
@@ -1837,9 +1844,24 @@ impl Main {
         let before = self.chosen_entry().map(|e| self.shown(e));
         let map_before = self.chosen_entry().map(|e| e.map_hash.clone());
         let scene_before = self.chosen_entry().map(|e| self.scenes.get(&e.map_hash).cloned());
+        let open_head_before = self.laid().rows.iter().find_map(|row| match row {
+            crate::carousel::Row::Head { first, open: true, .. } => Some(*first),
+            _ => None,
+        });
+        let now = Instant::now();
         self.before = before;
         self.chosen = Some(at);
+        self.choose_flash = Some((at, now));
         self.settle();
+        let open_head_after = self.laid().rows.iter().find_map(|row| match row {
+            crate::carousel::Row::Head { first, open: true, .. } => Some(*first),
+            _ => None,
+        });
+        if open_head_after != open_head_before {
+            if let Some(first) = open_head_after {
+                self.head_flash = Some((first, now));
+            }
+        }
         let same_map = map_before.is_some() && self.chosen_entry().map(|e| &e.map_hash) == map_before.as_ref();
         if self.rendering.as_ref().is_some_and(Rendering::is_over) {
             self.rendering = None;
@@ -2650,6 +2672,14 @@ impl Main {
         ]
     }
 
+    pub(super) fn cover_shown(&self, hash: &str) -> f32 {
+        if self.gallery { 1.0 } else { self.thumb_pictures.shown_of(hash, self.now) }
+    }
+
+    pub(super) fn scene_shown(&self, hash: &str) -> f32 {
+        if self.gallery { 1.0 } else { self.thumb_pictures.shown_of(&scene_fade_key(hash), self.now) }
+    }
+
     fn cache_thumb(&mut self, hash: String, handle: image::Handle) {
         let new_pixels = image_pixels(&handle);
         if self.thumbs.get(&hash).is_some_and(|held| new_pixels < image_pixels(held)) {
@@ -3076,12 +3106,17 @@ impl Main {
                 Task::none()
             }
             Message::Thumb(hash, handle) => {
-                self.thumb_pictures.came(&hash, Instant::now());
+                if !self.thumbs.contains_key(&hash) && !self.banners.contains_key(&hash) {
+                    self.thumb_pictures.came(&hash, Instant::now());
+                }
                 self.cache_thumb(hash, handle);
                 Task::none()
             }
             Message::Scene(hash, handle) => {
                 if let Some(handle) = handle {
+                    if !self.scenes.contains_key(&hash) {
+                        self.thumb_pictures.came(&scene_fade_key(&hash), Instant::now());
+                    }
                     if self.scenes.len() > 24 {
                         let shown = self.chosen_entry().map(|entry| entry.map_hash.clone());
                         self.scenes.retain(|held, _| shown.as_ref() == Some(held));
@@ -3111,7 +3146,10 @@ impl Main {
                 self.pick_group(first);
                 Task::none()
             }
-            Message::Head(first) => self.choose(first),
+            Message::Head(first) => {
+                self.head_flash = Some((first, Instant::now()));
+                self.choose(first)
+            }
             Message::PickAll => {
                 if self.overlay != Overlay::None || self.player.is_some() {
                     return Task::none();
@@ -5155,6 +5193,13 @@ impl Main {
                 self.feed_pictures.settle(now);
                 self.feed_leaving.settle(now);
                 self.thumb_pictures.settle(now);
+                self.desk.cover_came.settle(now);
+                if self.choose_flash.is_some_and(|(_, at)| now.saturating_duration_since(at).as_secs_f32() >= select::CHOOSE_FLASH) {
+                    self.choose_flash = None;
+                }
+                if self.head_flash.is_some_and(|(_, at)| now.saturating_duration_since(at).as_secs_f32() >= select::HEAD_FLASH) {
+                    self.head_flash = None;
+                }
                 if !self.read_fade.value() && !self.read_fade.is_animating(now) {
                     self.community_reading = None;
                 }
@@ -5163,6 +5208,9 @@ impl Main {
             }
             Message::Banner(hash, handle) => {
                 if let Some(handle) = handle {
+                    if !self.banners.contains_key(&hash) && !self.thumbs.contains_key(&hash) {
+                        self.thumb_pictures.came(&hash, Instant::now());
+                    }
                     if self.banners.len() >= select::BANNERS_KEPT {
                         let keep: std::collections::HashSet<String> = self.near_banners().into_iter().map(|(hash, _)| hash).collect();
                         self.banners.retain(|known, _| keep.contains(known));
@@ -5545,7 +5593,10 @@ impl Main {
         let scene: Element<'_, Message> = match entry {
             _ if behind < 0.001 => blank(),
             Some(entry) => match (self.scenes.get(&entry.map_hash), entry.map.is_some()) {
-                (Some(handle), _) => full(handle, alpha * behind * s),
+                (Some(handle), _) => {
+                    let scene_k = if self.swap.is_animating(self.now) { s } else { s * self.scene_shown(&entry.map_hash) };
+                    full(handle, alpha * behind * scene_k)
+                }
                 (None, true) => blank(),
                 (None, false) => full(&self.hatch, alpha * behind),
             },
@@ -6830,6 +6881,9 @@ impl Main {
             ground.pools_clocks = self.pools_marks.clocks(self.now);
             ground.pools_clocks.today = self.now_unix;
             ground.pools_clocks.high = (self.height - 62.0) / COMMUNITY_SCALE;
+            if !self.gallery {
+                ground.pools_clocks.covers = self.thumb_pictures.shown(self.now);
+            }
         }
         if let Some(leave) = leaving {
             ground.ghost = Some(Box::new(self.ground_of(&leave.frozen.catalog, person_only, None)));
@@ -8049,6 +8103,10 @@ impl KeptPictures {
     fn holds(&self, url: &str) -> bool {
         self.community.contains(url) || self.news.contains(url) || self.wide.contains(url)
     }
+}
+
+fn scene_fade_key(hash: &str) -> String {
+    format!("scene:{hash}")
 }
 
 fn image_pixels(handle: &image::Handle) -> u64 {

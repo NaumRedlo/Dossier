@@ -22,10 +22,18 @@ pub fn mark<'a>(state: &State, content: Element<'a, Message>, selected: bool, ra
     matches: impl Fn(&crate::desk::Presence) -> bool) -> Element<'a, Message> {
     let mut people: Vec<_> = state.presence.iter().filter(|person| !person.mine && matches(person)).collect();
     people.sort_by_key(|person| person.player);
-    let colours: Vec<_> = people.iter().map(|person| colour(person.player)).collect();
+    let alpha = crate::ui::fade();
+    let colours: Vec<_> = people.iter().map(|person| {
+        let c = colour(person.player);
+        Color { a: c.a * alpha, ..c }
+    }).collect();
     if colours.is_empty() && !selected { return content; }
     let names = people.iter().map(|person| person.name.as_str()).collect::<Vec<_>>().join(", ");
-    let drawing = canvas(Mark { colours, border: selected.then(|| own(state)), radius })
+    let border = selected.then(|| {
+        let c = own(state);
+        Color { a: c.a * alpha, ..c }
+    });
+    let drawing = canvas(Mark { colours, border, radius })
         .width(Length::Fill).height(Length::Fill);
     let marked = stack![content, drawing];
     if names.is_empty() { marked.into() } else {

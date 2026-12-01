@@ -14,7 +14,7 @@ pub use node::Node;
 
 pub const REFERENCE_HIGH: f32 = 720.0;
 pub const EDGE: f32 = 24.0;
-pub const SIZE: f32 = 0.86;
+pub const SIZE: f32 = 0.98;
 pub const UNFOLD_SECONDS: f32 = 0.22;
 pub const TICK_SECONDS: f32 = 0.45;
 pub const RATE_HALF_LIFE: f32 = 0.12;

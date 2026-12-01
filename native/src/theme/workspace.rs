@@ -8,11 +8,11 @@ pub const INSET: f32 = 20.0;
 pub const CONTROL: f32 = 36.0;
 pub const SPLIT_MIN: f32 = 1200.0;
 pub const SURFACE: Color = Color::from_rgba(0.051, 0.02, 0.031, 0.88);
-pub const ITEM: Color = Color::from_rgba(0.075, 0.039, 0.051, 0.9);
-pub const HOVER: Color = Color::from_rgba(0.13, 0.08, 0.095, 0.95);
+pub const ITEM: Color = Color::from_rgba(0.135, 0.035, 0.045, 0.92);
+pub const HOVER: Color = Color::from_rgba(0.225, 0.058, 0.072, 0.96);
 pub const PANEL: Color = Color::from_rgba(0.024, 0.01, 0.014, 0.62);
 pub const TILE: Color = PANEL;
-pub const TILE_HOVER: Color = Color::from_rgba(0.085, 0.036, 0.048, 0.7);
+pub const TILE_HOVER: Color = Color::from_rgba(0.145, 0.038, 0.049, 0.74);
 
 pub fn surface(_: &Theme) -> container::Style {
     container::Style {

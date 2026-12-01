@@ -286,7 +286,14 @@ fn resolve(
 
     let (kind, end_ms) = match &obj.kind {
         ObjectKind::Hold { .. } | ObjectKind::Circle => (TimedKind::Circle, obj.time_ms),
-        ObjectKind::Spinner { end_time_ms } => (TimedKind::Spinner, *end_time_ms),
+        ObjectKind::Spinner { end_time_ms } => {
+            let end_ms = if end_time_ms.is_finite() {
+                end_time_ms.min(obj.time_ms + MAX_OBJECT_DURATION_MS)
+            } else {
+                obj.time_ms
+            };
+            (TimedKind::Spinner, end_ms)
+        }
         ObjectKind::Slider(slider) => {
             let points: Vec<Point> = slider.points.iter().map(|p| flip(*p)).collect();
             let how = match client {
@@ -294,7 +301,7 @@ fn resolve(
                 crate::Client::Lazer => Flattening::Lazer,
             };
             let path = SliderPath::flattened(slider.curve_type, &points, Some(slider.length), how);
-            let slides = slider.slides.max(1);
+            let slides = slider.slides.clamp(1, dossier_beatmap::MAX_SLIDER_SLIDES);
             let (slide_duration_ms, tick_times_ms, turn_times_ms) =
                 time_slider(beatmap, difficulty, obj.time_ms, &path, slides, slider.length, client);
             (
@@ -323,6 +330,7 @@ fn resolve(
 }
 
 const MOST_TICKS: usize = 10_000;
+const MAX_OBJECT_DURATION_MS: f64 = 600_000.0;
 const NO_TICK_THIS_CLOSE_TO_THE_END_MS: f64 = 10.0;
 const TICKS_FOLLOW_VELOCITY_FROM_VERSION: u32 = 8;
 
@@ -335,6 +343,7 @@ fn time_slider(
     stated_length: f64,
     client: crate::Client,
 ) -> (f64, Vec<f64>, Vec<f64>) {
+    let slides = slides.clamp(1, dossier_beatmap::MAX_SLIDER_SLIDES);
     let nothing = (0.0, Vec::new(), vec![0.0; slides as usize]);
     let Some((beat_length, multiplier)) = beatmap.timing.slider_beat_at(time_ms) else {
         return nothing;
@@ -342,15 +351,19 @@ fn time_slider(
     let rate = difficulty.slider_tick_rate.max(0.1);
     let scoring = 100.0 * difficulty.slider_multiplier / rate;
     let beat = beat_length * f64::from(multiplier);
-    if !(beat > 0.0) || !(scoring > 0.0) || !path.length().is_finite() {
+    if !(beat > 0.0) || !beat.is_finite() || !(scoring > 0.0) || !scoring.is_finite() || !path.length().is_finite() {
         return nothing;
     }
     let velocity = scoring * rate * (1000.0 / beat);
-    let stable = client == crate::Client::Stable;
-    let slide = if stable { path.duration_ms(velocity) } else { path.length() / velocity * 1000.0 };
-    if !(slide > 0.0) {
+    if !(velocity > 0.0) || !velocity.is_finite() {
         return nothing;
     }
+    let stable = client == crate::Client::Stable;
+    let slide = if stable { path.duration_ms(velocity) } else { path.length() / velocity * 1000.0 };
+    if !(slide > 0.0) || !slide.is_finite() {
+        return nothing;
+    }
+    let slide = slide.min(MAX_OBJECT_DURATION_MS / f64::from(slides));
     let evenly: Vec<f64> = (1..=slides).map(|turn| f64::from(turn) * slide).collect();
 
     let follows = !stable || beatmap.format_version >= TICKS_FOLLOW_VELOCITY_FROM_VERSION;
@@ -366,6 +379,9 @@ fn time_slider(
     if !stable {
         let long = path.length();
         for index in 0..slides {
+            if ticks.len() >= MOST_TICKS {
+                break;
+            }
             let begins = f64::from(index) * slide;
             let mut along = apart;
             while along <= long && along < long - too_close && ticks.len() < MOST_TICKS {
@@ -380,9 +396,16 @@ fn time_slider(
     }
 
     let pieces = path.piece_lengths();
+    let whole: f64 = pieces.iter().sum();
     let mut turns = Vec::with_capacity(slides as usize);
     let (mut travelled, mut carried) = (0.0f64, 0.0f64);
     for index in 0..slides {
+        if ticks.len() >= MOST_TICKS {
+            travelled += carried + whole;
+            turns.push(reached(travelled));
+            carried = 0.0;
+            continue;
+        }
         let mut left = path.length();
         let mut stopped = false;
         let forward = index % 2 == 0;
@@ -428,5 +451,39 @@ mod tests {
         let timeline = Timeline::build(&map, Mods::default());
         assert_eq!(timeline.objects.len(), 1);
         assert!(matches!(timeline.objects[0].kind, TimedKind::Circle));
+    }
+
+    #[test]
+    fn extreme_aspire_slides_and_spinner_durations_stay_bounded() {
+        let mut map = Beatmap::parse(
+            "osu file format v14\n\
+             [Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n\
+             [TimingPoints]\n0,50000,4,2,0,100,1,0\n\
+             [HitObjects]\n\
+             100,100,1000,2,0,B|1000000:1000000|-1000000:1000000,4294967295,100000\n\
+             256,192,2000,12,0,1000000000000\n",
+        )
+        .expect("aspire map parses");
+        // Also bypass parser limits directly to test defensive clamping inside timeline.
+        if let ObjectKind::Slider(slider) = &mut map.objects[0].kind {
+            slider.slides = u32::MAX;
+        }
+        let state = crate::GameState::from_beatmap(&map, Mods::default());
+        let objects = &state.timeline().objects;
+        assert_eq!(objects.len(), 2);
+        let TimedKind::Slider {
+            slides,
+            tick_times_ms,
+            turn_times_ms,
+            ..
+        } = &objects[0].kind
+        else {
+            panic!("expected slider");
+        };
+        assert!(*slides <= dossier_beatmap::MAX_SLIDER_SLIDES);
+        assert!(tick_times_ms.len() <= MOST_TICKS);
+        assert_eq!(turn_times_ms.len(), *slides as usize);
+        assert!(objects[0].duration_ms() <= MAX_OBJECT_DURATION_MS + 1.0);
+        assert!(objects[1].duration_ms() <= MAX_OBJECT_DURATION_MS + 1.0);
     }
 }

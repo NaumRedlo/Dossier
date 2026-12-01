@@ -1309,12 +1309,16 @@ fn track_slider(
             }
         });
 
+    const MAX_JUDGE_SPAN_MS: f64 = 600_000.0;
     let mut instants: Vec<f64> = {
         let mut v = Vec::new();
-        let mut t = object.start_ms.ceil();
-        while t <= object.end_ms + TAIL_LENIENCE_MS {
-            v.push(t);
-            t += 1.0;
+        if object.start_ms.is_finite() && object.end_ms.is_finite() {
+            let until = (object.end_ms + TAIL_LENIENCE_MS).min(object.start_ms + MAX_JUDGE_SPAN_MS);
+            let mut t = object.start_ms.ceil();
+            while t <= until {
+                v.push(t);
+                t += 1.0;
+            }
         }
         v
     };
@@ -1552,6 +1556,11 @@ fn smoothed_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) 
     };
 
     let first = frames.partition_point(|frame| (frame.time_ms as f64) < start_ms - period * 3.0);
+    const MAX_SPINNER_SPAN_MS: f64 = 600_000.0;
+    if !start_ms.is_finite() || !end_ms.is_finite() || end_ms <= start_ms {
+        return (0.0, Vec::new());
+    }
+    let end_ms = end_ms.min(start_ms + MAX_SPINNER_SPAN_MS);
     let mut held = first.checked_sub(1).map(|before| frames[before].keys);
     for sample in &frames[first..] {
         let at = sample.time_ms as f64;
@@ -1631,10 +1640,15 @@ fn smoothed_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) 
 }
 
 fn spun_out_sweep(start_ms: f64, end_ms: f64) -> (f64, f64, Vec<f64>) {
-    let swept = (end_ms - start_ms).max(0.0) * SPUN_OUT_RADIANS_PER_MS;
+    const MAX_SPUN_OUT_TURNS: usize = 100_000;
+    if !start_ms.is_finite() || !end_ms.is_finite() || end_ms <= start_ms {
+        return (0.0, 0.0, Vec::new());
+    }
+    let swept = (end_ms - start_ms).clamp(0.0, 600_000.0) * SPUN_OUT_RADIANS_PER_MS;
     let halves = swept / PI;
     let each = PI / SPUN_OUT_RADIANS_PER_MS;
-    let turns = (1..=halves as i64)
+    let count = (halves.max(0.0) as usize).min(MAX_SPUN_OUT_TURNS);
+    let turns = (1..=count)
         .map(|crossed| start_ms + crossed as f64 * each)
         .collect();
     (halves, swept / TAU, turns)
@@ -1675,10 +1689,13 @@ fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -
             continue;
         }
         let (dx, dy) = (f64::from(sample.x) - centre.x, f64::from(sample.y) - centre.y);
-        if dx.hypot(dy) < 1e-9 {
+        if !dx.is_finite() || !dy.is_finite() || dx.hypot(dy) < 1e-9 {
             continue;
         }
         let angle = dy.atan2(dx);
+        if !angle.is_finite() {
+            continue;
+        }
         let Some(before) = previous else {
             previous = Some(angle);
             was_at = at;
@@ -1699,7 +1716,7 @@ fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -
         if step != 0.0 {
             accumulated += step;
             widest = widest.max((accumulated - at_last).abs());
-            while widest >= TAU {
+            while widest.is_finite() && widest >= TAU {
                 let way = (accumulated - at_last).signum();
                 completed += 1.0;
                 at_last += way * TAU;
@@ -1710,7 +1727,7 @@ fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -
         let before_turn = turned;
         turned = (completed * TAU + widest) / PI;
         let mut crossed = before_turn.floor() + 1.0;
-        while crossed <= turned {
+        while crossed.is_finite() && crossed <= turned && crossings.len() < 100_000 {
             let share = if turned > before_turn {
                 (crossed - before_turn) / (turned - before_turn)
             } else {
@@ -1738,10 +1755,13 @@ fn raw_facing(cursor: &CursorTrack, start_ms: f64, end_ms: f64) -> f64 {
             continue;
         }
         let (dx, dy) = (f64::from(sample.x) - centre.x, f64::from(sample.y) - centre.y);
-        if dx.hypot(dy) < 1e-9 {
+        if !dx.is_finite() || !dy.is_finite() || dx.hypot(dy) < 1e-9 {
             continue;
         }
         let angle = dy.atan2(dx);
+        if !angle.is_finite() {
+            continue;
+        }
         if let Some(before) = previous {
             let mut step = angle - before;
             while step > PI {

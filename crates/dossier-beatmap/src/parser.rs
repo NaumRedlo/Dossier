@@ -3,6 +3,13 @@ use crate::error::{BeatmapError, Result};
 use crate::hitobject::{parse_curve, type_bits, HitObject, HitSample, ObjectKind, Point, Slider};
 use crate::timing::{SamplePoint, SampleSet, Timing, TimingPoint, VelocityPoint};
 
+pub const MAX_HIT_OBJECTS: usize = 100_000;
+pub const MAX_TIMING_POINTS: usize = 100_000;
+pub const MAX_BREAKS: usize = 20_000;
+pub const MAX_SLIDER_CONTROL_POINTS: usize = 16_384;
+pub const MAX_SLIDER_SLIDES: u32 = 4_096;
+pub const MAX_SLIDER_LENGTH: f64 = 100_000.0;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Metadata {
     pub title: String,
@@ -116,7 +123,11 @@ impl Beatmap {
                                 }
                             }
                             "stackleniency" => {
-                                map.stack_leniency = v.parse().unwrap_or(0.7);
+                                map.stack_leniency = v
+                                    .parse::<f64>()
+                                    .ok()
+                                    .filter(|n| n.is_finite())
+                                    .unwrap_or(0.7);
                             }
                             _ => {}
                         }
@@ -148,14 +159,14 @@ impl Beatmap {
                 "difficulty" => {
                     if let Some((k, v)) = split_kv(line) {
                         let d = &mut map.difficulty;
-                        let num = v.parse::<f64>();
+                        let num = v.parse::<f64>().ok().filter(|n| n.is_finite());
                         match (k.as_str(), num) {
-                            ("hpdrainrate", Ok(n)) => d.hp_drain = n,
-                            ("circlesize", Ok(n)) => d.circle_size = n,
-                            ("overalldifficulty", Ok(n)) => d.overall_difficulty = n,
-                            ("approachrate", Ok(n)) => approach_rate = Some(n),
-                            ("slidermultiplier", Ok(n)) => d.slider_multiplier = n,
-                            ("slidertickrate", Ok(n)) => d.slider_tick_rate = n,
+                            ("hpdrainrate", Some(n)) => d.hp_drain = n,
+                            ("circlesize", Some(n)) => d.circle_size = n,
+                            ("overalldifficulty", Some(n)) => d.overall_difficulty = n,
+                            ("approachrate", Some(n)) => approach_rate = Some(n),
+                            ("slidermultiplier", Some(n)) => d.slider_multiplier = n,
+                            ("slidertickrate", Some(n)) => d.slider_tick_rate = n,
                             _ => {}
                         }
                     }
@@ -165,11 +176,36 @@ impl Beatmap {
                         map.background = parse_background(line);
                     }
                     if let Some(gap) = parse_break(line) {
+                        if map.breaks.len() >= MAX_BREAKS {
+                            return Err(BeatmapError::LimitExceeded {
+                                what: "breaks",
+                                count: map.breaks.len() + 1,
+                                limit: MAX_BREAKS,
+                            });
+                        }
                         map.breaks.push(gap);
                     }
                 }
-                "timingpoints" => parse_timing_point(line, line_no, &mut map.timing)?,
-                "hitobjects" => map.objects.push(parse_hit_object(line, line_no)?),
+                "timingpoints" => {
+                    if map.timing.samples.len() >= MAX_TIMING_POINTS {
+                        return Err(BeatmapError::LimitExceeded {
+                            what: "timing points",
+                            count: map.timing.samples.len() + 1,
+                            limit: MAX_TIMING_POINTS,
+                        });
+                    }
+                    parse_timing_point(line, line_no, &mut map.timing)?;
+                }
+                "hitobjects" => {
+                    if map.objects.len() >= MAX_HIT_OBJECTS {
+                        return Err(BeatmapError::LimitExceeded {
+                            what: "hit objects",
+                            count: map.objects.len() + 1,
+                            limit: MAX_HIT_OBJECTS,
+                        });
+                    }
+                    map.objects.push(parse_hit_object(line, line_no)?);
+                }
                 _ => {}
             }
         }
@@ -222,7 +258,7 @@ fn parse_break(line: &str) -> Option<(f64, f64)> {
     }
     let start: f64 = parts.next()?.trim().parse().ok()?;
     let end: f64 = parts.next()?.trim().parse().ok()?;
-    (end > start).then_some((start, end))
+    (start.is_finite() && end.is_finite() && end > start).then_some((start, end))
 }
 
 fn parse_background(line: &str) -> Option<String> {
@@ -248,6 +284,9 @@ fn parse_timing_point(line: &str, line_no: usize, timing: &mut Timing) -> Result
 
     let time: f64 = parts[0].parse().map_err(|_| bad())?;
     let beat_length: f64 = parts[1].parse().map_err(|_| bad())?;
+    if !time.is_finite() || !beat_length.is_finite() {
+        return Err(bad());
+    }
     let meter: u32 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
 
     let uninherited = parts
@@ -313,6 +352,9 @@ fn parse_hit_object(line: &str, line_no: usize) -> Result<HitObject> {
         y: parts[1].parse().map_err(|_| bad())?,
     };
     let time_ms: f64 = parts[2].parse().map_err(|_| bad())?;
+    if !pos.x.is_finite() || !pos.y.is_finite() || !time_ms.is_finite() {
+        return Err(bad());
+    }
     let type_field: u32 = parts[3].parse().map_err(|_| bad())?;
     let new_combo = type_field & type_bits::NEW_COMBO != 0;
 
@@ -327,27 +369,37 @@ fn parse_hit_object(line: &str, line_no: usize) -> Result<HitObject> {
 
     let kind = if type_field & type_bits::SLIDER != 0 {
         let spec = parts.get(5).ok_or_else(bad)?;
-        let (curve_type, mut points) = parse_curve(spec).ok_or_else(bad)?;
+        let (curve_type, mut points) =
+            parse_curve(spec, MAX_SLIDER_CONTROL_POINTS.saturating_sub(1)).ok_or_else(bad)?;
         points.insert(0, pos);
+        let slides = parts
+            .get(6)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(1)
+            .clamp(1, MAX_SLIDER_SLIDES);
+        let raw_length = parts.get(7).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        let length = if raw_length.is_finite() {
+            raw_length.clamp(0.0, MAX_SLIDER_LENGTH)
+        } else {
+            0.0
+        };
+        let edge_limit = slides as usize + 1;
         Slider {
             curve_type,
             points,
-            slides: parts
-                .get(6)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(1)
-                .max(1),
-            length: parts.get(7).and_then(|s| s.parse().ok()).unwrap_or(0.0),
+            slides,
+            length,
 
             edge_sounds: parts
                 .get(8)
-                .map(|f| f.split('|').filter_map(|v| v.parse().ok()).collect())
+                .map(|f| f.split('|').take(edge_limit).filter_map(|v| v.parse().ok()).collect())
                 .unwrap_or_default(),
 
             edge_sets: parts
                 .get(9)
                 .map(|f| {
                     f.split('|')
+                        .take(edge_limit)
                         .filter_map(|v| {
                             let (normal, addition) = v.split_once(':')?;
                             Some((normal.parse().ok()?, addition.parse().ok()?))
@@ -358,9 +410,11 @@ fn parse_hit_object(line: &str, line_no: usize) -> Result<HitObject> {
         }
         .into()
     } else if type_field & type_bits::SPINNER != 0 {
-        ObjectKind::Spinner {
-            end_time_ms: parts.get(5).and_then(|s| s.parse().ok()).ok_or_else(bad)?,
+        let end_time_ms: f64 = parts.get(5).and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+        if !end_time_ms.is_finite() {
+            return Err(bad());
         }
+        ObjectKind::Spinner { end_time_ms }
     } else if type_field & type_bits::MANIA_HOLD != 0 {
         let end_time_ms: f64 = parts.get(5).and_then(|s| s.split(':').next())
             .and_then(|s| s.parse().ok()).ok_or_else(bad)?;

@@ -184,7 +184,8 @@ pub fn calibrate(
 
             match &object.kind {
                 TimedKind::Slider { slides, .. } => {
-                    for _ in 0..*slides {
+                    let slides = (*slides).min(dossier_beatmap::MAX_SLIDER_SLIDES);
+                    for _ in 0..slides {
                         meter.increase(rates.normal * HP_SLIDER_REPEAT);
                     }
                     for _ in 0..object.tick_times().len() {
@@ -192,7 +193,8 @@ pub fn calibrate(
                     }
                 }
                 TimedKind::Spinner => {
-                    let spins = required_half_turns(difficulty, object.duration_ms()) as usize;
+                    let spins = required_half_turns(difficulty, object.duration_ms())
+                        .clamp(0.0, 10_000.0) as usize;
                     for _ in 0..spins {
                         meter.increase(rates.normal * HP_SPINNER_SPIN);
                     }

@@ -5,6 +5,12 @@ use super::{
     Storyboard, Switch, Trigger, Video,
 };
 
+pub const MAX_SPRITES: usize = 50_000;
+pub const MAX_COMMANDS_PER_SPRITE: usize = 100_000;
+pub const MAX_TOTAL_COMMANDS: usize = 1_000_000;
+pub const MAX_LOOP_COUNT: u32 = 10_000;
+pub const MAX_ANIMATION_FRAMES: u32 = 4_096;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub line: usize,
@@ -22,6 +28,7 @@ pub fn parse_reporting(text: &str) -> (Storyboard, Vec<ParseError>) {
     let mut out = Storyboard::default();
     let mut errors = Vec::new();
     let mut section = String::new();
+    let mut total_commands = 0usize;
 
     let mut open: Option<OpenLoop> = None;
 
@@ -43,9 +50,13 @@ pub fn parse_reporting(text: &str) -> (Storyboard, Vec<ParseError>) {
         let fields: Vec<&str> = body.split(',').map(str::trim).collect();
 
         if depth == 0 {
-            close_loop(&mut open, &mut out);
+            close_loop(&mut open, &mut out, &mut total_commands);
             match object(&fields) {
-                Ok(Some(Read::Sprite(sprite))) => out.sprites.push(sprite),
+                Ok(Some(Read::Sprite(sprite))) => {
+                    if out.sprites.len() < MAX_SPRITES {
+                        out.sprites.push(sprite);
+                    }
+                }
                 Ok(Some(Read::Video(video))) => {
                     if out.video.is_none() {
                         out.video = Some(video);
@@ -69,13 +80,13 @@ pub fn parse_reporting(text: &str) -> (Storyboard, Vec<ParseError>) {
         }
 
         if depth == 1 {
-            close_loop(&mut open, &mut out);
+            close_loop(&mut open, &mut out, &mut total_commands);
             match fields.first().copied().unwrap_or("") {
                 "L" => open = Some(OpenLoop::begin(&fields)),
 
                 "T" => open = Some(OpenLoop::trigger(&fields)),
                 _ => match command(&fields) {
-                    Ok(cmd) => push(&mut out, cmd),
+                    Ok(cmd) => push(&mut out, cmd, &mut total_commands),
                     Err(()) => errors.push(ParseError {
                         line: index + 1,
                         text: raw.trim().to_owned(),
@@ -86,21 +97,31 @@ pub fn parse_reporting(text: &str) -> (Storyboard, Vec<ParseError>) {
         }
 
         match (&mut open, command(&fields)) {
-            (Some(loop_), Ok(cmd)) => loop_.body.push(cmd),
-            (None, Ok(cmd)) => push(&mut out, cmd),
+            (Some(loop_), Ok(cmd)) => {
+                if loop_.body.len() < MAX_COMMANDS_PER_SPRITE {
+                    loop_.body.push(cmd);
+                }
+            }
+            (None, Ok(cmd)) => push(&mut out, cmd, &mut total_commands),
             (_, Err(())) => errors.push(ParseError {
                 line: index + 1,
                 text: raw.trim().to_owned(),
             }),
         }
     }
-    close_loop(&mut open, &mut out);
+    close_loop(&mut open, &mut out, &mut total_commands);
     (out, errors)
 }
 
-fn push(out: &mut Storyboard, command: Command) {
+fn push(out: &mut Storyboard, command: Command, total_commands: &mut usize) {
+    if *total_commands >= MAX_TOTAL_COMMANDS {
+        return;
+    }
     if let Some(sprite) = out.sprites.last_mut() {
-        sprite.commands.push(command);
+        if sprite.commands.len() < MAX_COMMANDS_PER_SPRITE {
+            sprite.commands.push(command);
+            *total_commands += 1;
+        }
     }
 }
 
@@ -114,10 +135,16 @@ struct OpenLoop {
 
 impl OpenLoop {
     fn begin(fields: &[&str]) -> Self {
+        let start_ms = number(fields.get(1))
+            .filter(|n| n.is_finite())
+            .unwrap_or(0.0);
+        let count = number(fields.get(2))
+            .filter(|n| n.is_finite())
+            .unwrap_or(1.0)
+            .clamp(1.0, f64::from(MAX_LOOP_COUNT)) as u32;
         Self {
-            start_ms: number(fields.get(1)).unwrap_or(0.0),
-
-            count: number(fields.get(2)).unwrap_or(1.0).max(1.0) as u32,
+            start_ms,
+            count,
             body: Vec::new(),
             trigger: None,
         }
@@ -180,7 +207,7 @@ fn fires(name: &str) -> Fires {
     Fires::HitSound(out)
 }
 
-fn close_loop(open: &mut Option<OpenLoop>, out: &mut Storyboard) {
+fn close_loop(open: &mut Option<OpenLoop>, out: &mut Storyboard, total_commands: &mut usize) {
     let Some(loop_) = open.take() else { return };
     if loop_.body.is_empty() {
         return;
@@ -207,13 +234,20 @@ fn close_loop(open: &mut Option<OpenLoop>, out: &mut Storyboard) {
         return;
     };
     for turn_no in 0..loop_.count {
+        if *total_commands >= MAX_TOTAL_COMMANDS || sprite.commands.len() >= MAX_COMMANDS_PER_SPRITE {
+            break;
+        }
         let shift = loop_.start_ms + f64::from(turn_no) * turn;
-        sprite.commands.extend(loop_.body.iter().map(|c| Command {
+        let room = (MAX_COMMANDS_PER_SPRITE - sprite.commands.len())
+            .min(MAX_TOTAL_COMMANDS - *total_commands);
+        let added = loop_.body.len().min(room);
+        sprite.commands.extend(loop_.body.iter().take(added).map(|c| Command {
             easing: c.easing,
             start_ms: c.start_ms + shift,
             end_ms: c.end_ms + shift,
             change: c.change.clone(),
         }));
+        *total_commands += added;
     }
 }
 
@@ -260,8 +294,13 @@ fn sprite(fields: &[&str], animated: bool) -> Result<Sprite, ()> {
         x: number(fields.get(4)).unwrap_or(320.0) as f32,
         y: number(fields.get(5)).unwrap_or(240.0) as f32,
         animation: animated.then(|| Animation {
-            frames: number(fields.get(6)).unwrap_or(1.0).max(1.0) as u32,
-            frame_ms: number(fields.get(7)).unwrap_or(0.0),
+            frames: number(fields.get(6))
+                .filter(|n| n.is_finite())
+                .unwrap_or(1.0)
+                .clamp(1.0, f64::from(MAX_ANIMATION_FRAMES)) as u32,
+            frame_ms: number(fields.get(7))
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.0),
             once: matches!(
                 fields.get(8).copied().unwrap_or("").trim(),
                 "1" | "LoopOnce"
@@ -274,11 +313,11 @@ fn sprite(fields: &[&str], animated: bool) -> Result<Sprite, ()> {
 fn command(fields: &[&str]) -> Result<Command, ()> {
     let kind = fields.first().copied().ok_or(())?;
     let easing = number(fields.get(1)).unwrap_or(0.0) as u8;
-    let start_ms = number(fields.get(2)).ok_or(())?;
+    let start_ms = number(fields.get(2)).filter(|n| n.is_finite()).ok_or(())?;
 
     let end_ms = match fields.get(3).copied().unwrap_or("") {
         "" => start_ms,
-        text => text.parse().map_err(|_| ())?,
+        text => text.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or(())?,
     };
     let p = &fields[4.min(fields.len())..];
     let at = |i: usize| number(p.get(i));

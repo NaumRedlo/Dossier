@@ -17,15 +17,20 @@ thread_local! {
     static SHELF: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) };
 }
 
+const MAX_STORYBOARD_PICTURES: usize = 2_048;
+
 impl Show {
     #[must_use]
     pub fn load(board: Storyboard, mut bytes_of: impl FnMut(&str) -> Option<Vec<u8>>) -> Self {
         let mut pictures: HashMap<String, Pixmap> = HashMap::new();
-        for sprite in &board.sprites {
+        'outer: for sprite in &board.sprites {
             for path in wanted(sprite) {
                 let name = key(&path);
                 if pictures.contains_key(&name) {
                     continue;
+                }
+                if pictures.len() >= MAX_STORYBOARD_PICTURES {
+                    break 'outer;
                 }
                 if let Some(picture) = bytes_of(&path).as_deref().and_then(decode) {
                     pictures.insert(name, picture);
@@ -105,7 +110,14 @@ impl Show {
 
         let sx = drawn.scale.0 * unit * if drawn.flip.0 { -1.0 } else { 1.0 };
         let sy = drawn.scale.1 * unit * if drawn.flip.1 { -1.0 } else { 1.0 };
-        if sx == 0.0 || sy == 0.0 {
+        if sx == 0.0
+            || sy == 0.0
+            || !x.is_finite()
+            || !y.is_finite()
+            || !sx.is_finite()
+            || !sy.is_finite()
+            || !drawn.rotation.is_finite()
+        {
             return;
         }
         let transform = Transform::from_translate(x, y)
@@ -148,7 +160,7 @@ fn tint(picture: &Pixmap, colour: [u8; 3]) -> Option<Pixmap> {
 fn wanted(sprite: &Sprite) -> Vec<String> {
     match sprite.animation {
         None => vec![sprite.path.clone()],
-        Some(animation) => (0..animation.frames)
+        Some(animation) => (0..animation.frames.min(dossier_beatmap::storyboard::MAX_ANIMATION_FRAMES))
             .map(|frame| frame_path(&sprite.path, frame))
             .collect(),
     }

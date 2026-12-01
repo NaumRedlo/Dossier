@@ -4,7 +4,10 @@ mod parse;
 use crate::timing::SampleSet;
 
 pub use easing::ease;
-pub use parse::{parse, parse_reporting, ParseError};
+pub use parse::{
+    parse, parse_reporting, ParseError, MAX_ANIMATION_FRAMES, MAX_COMMANDS_PER_SPRITE,
+    MAX_LOOP_COUNT, MAX_SPRITES, MAX_TOTAL_COMMANDS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Layer {
@@ -183,7 +186,11 @@ impl Storyboard {
                     Fires::Failing | Fires::Unreadable => Vec::new(),
                 };
                 for when in at {
-                    sprite.commands.extend(trigger.body.iter().map(|c| Command {
+                    if sprite.commands.len() >= MAX_COMMANDS_PER_SPRITE {
+                        break;
+                    }
+                    let room = MAX_COMMANDS_PER_SPRITE - sprite.commands.len();
+                    sprite.commands.extend(trigger.body.iter().take(room).map(|c| Command {
                         easing: c.easing,
                         start_ms: c.start_ms + when,
                         end_ms: c.end_ms + when,

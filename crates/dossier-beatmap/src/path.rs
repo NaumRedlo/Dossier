@@ -1,4 +1,7 @@
 use crate::hitobject::{CurveType, Point};
+use crate::parser::MAX_SLIDER_CONTROL_POINTS;
+
+pub const MAX_PATH_POINTS: usize = 8_192;
 
 impl Point {
     fn add(self, other: Self) -> Self {
@@ -74,8 +77,10 @@ impl SliderPath {
     ) -> Self {
         let control: Vec<Single> = control_points
             .iter()
+            .take(MAX_SLIDER_CONTROL_POINTS)
             .filter(|p| p.is_finite())
             .map(|p| Single { x: p.x as f32, y: p.y as f32 })
+            .filter(|p| p.is_finite())
             .collect();
         match how {
             Flattening::Stable { format_version } => {
@@ -92,12 +97,22 @@ impl SliderPath {
         }
     }
 
-    fn in_single_precision(points: Vec<Single>) -> Self {
+    fn in_single_precision(mut points: Vec<Single>) -> Self {
+        points.retain(|p| p.is_finite());
         let mut cumulative = Vec::with_capacity(points.len());
         let mut total = 0.0f64;
         cumulative.push(0.0);
         for pair in points.windows(2) {
-            total += f64::from(pair[0].distance(pair[1]));
+            let step = f64::from(pair[0].distance(pair[1]));
+            let step = if step.is_finite() {
+                step
+            } else {
+                (f64::from(pair[1].x) - f64::from(pair[0].x))
+                    .hypot(f64::from(pair[1].y) - f64::from(pair[0].y))
+            };
+            if step.is_finite() {
+                total += step;
+            }
             cumulative.push(total);
         }
         if points.is_empty() {
@@ -261,10 +276,17 @@ impl SliderPath {
     pub fn position_on_whole_ms(&self, start_ms: f64, slide_ms: f64, slides: u32, time_ms: f64) -> Option<Point> {
         let first = *self.points.first()?;
         let pieces = self.points.len() - 1;
-        if pieces == 0 || self.length <= 0.0 || slide_ms <= 0.0 {
+        if pieces == 0
+            || self.length <= 0.0
+            || !self.length.is_finite()
+            || slide_ms <= 0.0
+            || !slide_ms.is_finite()
+            || !start_ms.is_finite()
+            || !time_ms.is_finite()
+        {
             return Some(first);
         }
-        let slides = slides.max(1) as usize;
+        let slides = slides.clamp(1, crate::parser::MAX_SLIDER_SLIDES) as usize;
         let piece = |at: usize| -> (f64, f64, Point, Point) {
             let (slide, local) = (at / pieces, at % pieces);
             let base = start_ms + slide as f64 * slide_ms;
@@ -276,7 +298,9 @@ impl SliderPath {
                 (base + slide_ms - reach(from), base + slide_ms - reach(to), self.points[from], self.points[to])
             }
         };
-        let total = pieces * slides;
+        let Some(total) = pieces.checked_mul(slides).filter(|&n| n > 0) else {
+            return Some(first);
+        };
         let (mut low, mut high) = (0usize, total - 1);
         while low < high {
             let middle = (low + high) / 2;
@@ -345,10 +369,14 @@ impl Single {
     fn lerp(self, other: Self, amount: f32) -> Self {
         Self { x: self.x + (other.x - self.x) * amount, y: self.y + (other.y - self.y) * amount }
     }
+
+    fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
 }
 
 mod client {
-    use super::{CurveType, Single};
+    use super::{CurveType, Single, MAX_PATH_POINTS};
 
     const CATMULL_STEPS: usize = 50;
     const OLD_BEZIER_STEPS: usize = 50;
@@ -357,6 +385,10 @@ mod client {
     const STABLE_TURN: f64 = 6.283_185_482_025_146_5;
     const LAZER_ARC_TOLERANCE: f32 = 0.1;
     const CUT_SLACK: f64 = 0.0001;
+    const MAX_BEZIER_CONTROL: usize = 256;
+    const MAX_OLD_BEZIER_CONTROL: usize = 128;
+    const MAX_BEZIER_ITERS: usize = 4_096;
+    const MAX_ARC_STEPS: usize = 2_048;
 
     pub(super) fn stable(curve_type: CurveType, control: &[Single], format_version: u32) -> Vec<Single> {
         if control.len() < 2 {
@@ -396,15 +428,19 @@ mod client {
     }
 
     fn join(out: &mut Vec<Single>, piece: Vec<Single>) {
+        if out.len() >= MAX_PATH_POINTS {
+            return;
+        }
         let skip = usize::from(!out.is_empty());
-        out.extend(piece.into_iter().skip(skip));
+        let room = MAX_PATH_POINTS - out.len();
+        out.extend(piece.into_iter().skip(skip).take(room));
     }
 
     fn bezier_runs(control: &[Single], breaks_after: impl Fn(usize) -> bool) -> Vec<Single> {
         let mut out = Vec::new();
         let mut from = 0usize;
         let mut at = 0usize;
-        while at < control.len() {
+        while at < control.len() && out.len() < MAX_PATH_POINTS {
             let breaks = breaks_after(at);
             if breaks || at == control.len() - 1 {
                 join(&mut out, bezier(&control[from..=at]));
@@ -425,7 +461,7 @@ mod client {
             let mut out = Vec::new();
             let mut from = 0usize;
             let mut at = 0usize;
-            while at < count {
+            while at < count && out.len() < MAX_PATH_POINTS {
                 let broke = breaks(at);
                 if broke || at == count - 1 {
                     let run = &control[from..=at];
@@ -449,6 +485,9 @@ mod client {
         let mut out = Vec::new();
         let mut from = 0usize;
         for at in 0..count {
+            if out.len() >= MAX_PATH_POINTS {
+                break;
+            }
             if (at > 0 && control[at] == control[at - 1]) || at == count - 1 {
                 join(&mut out, bezier(&control[from..=at]));
                 from = at;
@@ -459,7 +498,11 @@ mod client {
 
     fn is_flat(control: &[Single]) -> bool {
         (1..control.len().saturating_sub(1)).all(|at| {
-            control[at - 1].sub(control[at].scale(2.0)).add(control[at + 1]).length_squared() <= BEZIER_FLAT
+            let d = control[at - 1]
+                .sub(control[at].scale(2.0))
+                .add(control[at + 1])
+                .length_squared();
+            !d.is_finite() || d <= BEZIER_FLAT
         })
     }
 
@@ -481,20 +524,39 @@ mod client {
         if count == 0 {
             return out;
         }
+        if count > MAX_BEZIER_CONTROL {
+            return control.iter().copied().take(MAX_PATH_POINTS).collect();
+        }
         let origin = Single { x: 0.0, y: 0.0 };
         let mut waiting: Vec<Vec<Single>> = vec![control.to_vec()];
         let mut left = vec![origin; count * 2 - 1];
+        let mut iters = 0usize;
         while let Some(mut parent) = waiting.pop() {
-            if is_flat(&parent) {
+            iters += 1;
+            if is_flat(&parent) || iters >= MAX_BEZIER_ITERS {
                 let mut right = vec![origin; count];
                 halve(&parent, &mut left[..count], &mut right);
                 for at in 0..count - 1 {
                     left[count + at] = right[at + 1];
                 }
-                out.push(parent[0]);
+                if out.len() + 1 < MAX_PATH_POINTS && parent[0].is_finite() {
+                    out.push(parent[0]);
+                }
                 for at in 1..count - 1 {
+                    if out.len() + 1 >= MAX_PATH_POINTS {
+                        break;
+                    }
                     let middle = 2 * at;
-                    out.push(left[middle - 1].add(left[middle].scale(2.0)).add(left[middle + 1]).scale(0.25));
+                    let point = left[middle - 1]
+                        .add(left[middle].scale(2.0))
+                        .add(left[middle + 1])
+                        .scale(0.25);
+                    if point.is_finite() {
+                        out.push(point);
+                    }
+                }
+                if out.len() + 1 >= MAX_PATH_POINTS || iters >= MAX_BEZIER_ITERS {
+                    break;
                 }
                 continue;
             }
@@ -504,13 +566,18 @@ mod client {
             waiting.push(right);
             waiting.push(parent);
         }
-        out.push(control[count - 1]);
+        if control[count - 1].is_finite() && out.len() < MAX_PATH_POINTS {
+            out.push(control[count - 1]);
+        }
         out
     }
 
     fn old_bezier(control: &[Single]) -> Vec<Single> {
         let count = control.len();
-        let steps = OLD_BEZIER_STEPS * count;
+        if count > MAX_OLD_BEZIER_CONTROL {
+            return bezier(control);
+        }
+        let steps = (OLD_BEZIER_STEPS * count).min(MAX_PATH_POINTS);
         (0..steps)
             .map(|step| {
                 let mut work = control.to_vec();
@@ -522,19 +589,29 @@ mod client {
                 }
                 work[0]
             })
+            .filter(|p| p.is_finite())
             .collect()
     }
 
     fn catmull(control: &[Single]) -> Vec<Single> {
         let mut out = Vec::new();
         for at in 0..control.len() - 1 {
+            if out.len() >= MAX_PATH_POINTS {
+                break;
+            }
             let before = if at >= 1 { control[at - 1] } else { control[at] };
             let from = control[at];
             let to = control[at + 1];
             let after = if at + 2 < control.len() { control[at + 2] } else { to.add(to.sub(from)) };
             let first = usize::from(!out.is_empty());
             for step in first..=CATMULL_STEPS {
-                out.push(catmull_rom(before, from, to, after, step as f32 / CATMULL_STEPS as f32));
+                if out.len() >= MAX_PATH_POINTS {
+                    break;
+                }
+                let point = catmull_rom(before, from, to, after, step as f32 / CATMULL_STEPS as f32);
+                if point.is_finite() {
+                    out.push(point);
+                }
             }
         }
         out
@@ -565,10 +642,16 @@ mod client {
 
     fn stable_arc(a: Single, b: Single, c: Single) -> Vec<Single> {
         let (centre, radius) = circle_through(a, b, c);
+        if !centre.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return vec![a, b, c];
+        }
         let angle_of = |p: Single| f64::from(p.y - centre.y).atan2(f64::from(p.x - centre.x));
         let from = angle_of(a);
         let mut through = angle_of(b);
         let mut to = angle_of(c);
+        if !from.is_finite() || !through.is_finite() || !to.is_finite() {
+            return vec![a, b, c];
+        }
         while through < from {
             through += STABLE_TURN;
         }
@@ -579,15 +662,21 @@ mod client {
             to -= STABLE_TURN;
         }
         let long = ((to - from) * f64::from(radius)).abs();
-        let steps = (long * STABLE_ARC_STEP) as i64;
+        if !long.is_finite() {
+            return vec![a, b, c];
+        }
+        let steps = ((long * STABLE_ARC_STEP) as i64).clamp(1, MAX_ARC_STEPS as i64);
         let mut out = vec![a];
         for step in 1..steps {
             let share = step as f64 / steps as f64;
             let angle = to * share + from * (1.0 - share);
-            out.push(Single {
+            let point = Single {
                 x: (angle.cos() * f64::from(radius)) as f32 + centre.x,
                 y: (angle.sin() * f64::from(radius)) as f32 + centre.y,
-            });
+            };
+            if point.is_finite() {
+                out.push(point);
+            }
         }
         out.push(c);
         out
@@ -595,13 +684,19 @@ mod client {
 
     fn lazer_arc(a: Single, b: Single, c: Single) -> Option<Vec<Single>> {
         let lean = (b.y - a.y) * (c.x - a.x) - (b.x - a.x) * (c.y - a.y);
-        if lean.abs() <= 1e-3 {
+        if !lean.is_finite() || lean.abs() <= 1e-3 {
             return None;
         }
         let (centre, radius) = circle_through(a, b, c);
+        if !centre.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
         let (from_centre, to_centre) = (a.sub(centre), c.sub(centre));
         let start = f64::from(from_centre.y).atan2(f64::from(from_centre.x));
         let mut end = f64::from(to_centre.y).atan2(f64::from(to_centre.x));
+        if !start.is_finite() || !end.is_finite() {
+            return None;
+        }
         while end < start {
             end += std::f64::consts::TAU;
         }
@@ -626,25 +721,36 @@ mod client {
                     let angle = start + direction * (at as f64 / (points - 1) as f64) * range;
                     Single { x: angle.cos() as f32 * radius + centre.x, y: angle.sin() as f32 * radius + centre.y }
                 })
+                .filter(|p| p.is_finite())
                 .collect(),
         )
     }
 
     pub(super) fn cut_as_stable(points: &mut Vec<Single>, target: f64) {
         let total: f64 = points.windows(2).map(|pair| f64::from(pair[0].distance(pair[1]))).sum();
-        if total <= 0.0 {
+        if !total.is_finite() || total <= 0.0 {
             return;
         }
         let mut over = total - target;
         while points.len() >= 2 {
             let (from, to) = (points[points.len() - 2], points[points.len() - 1]);
             let long = from.distance(to);
+            if !long.is_finite() {
+                points.pop();
+                continue;
+            }
             if f64::from(long) > over + CUT_SLACK {
                 if to != from {
                     let towards = to.sub(from);
-                    let unit = towards.scale(1.0 / towards.length());
-                    let last = points.len() - 1;
-                    points[last] = from.add(unit.scale(long - over as f32));
+                    let len = towards.length();
+                    if len.is_finite() && len > 0.0 {
+                        let unit = towards.scale(1.0 / len);
+                        let last = points.len() - 1;
+                        let cut = from.add(unit.scale(long - over as f32));
+                        if cut.is_finite() {
+                            points[last] = cut;
+                        }
+                    }
                 }
                 break;
             }

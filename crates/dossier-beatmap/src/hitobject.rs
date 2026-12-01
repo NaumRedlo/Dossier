@@ -157,18 +157,19 @@ pub(crate) mod type_bits {
     pub const MANIA_HOLD: u32 = 1 << 7;
 }
 
-pub(crate) fn parse_curve(spec: &str) -> Option<(CurveType, Vec<Point>)> {
+pub(crate) fn parse_curve(spec: &str, max_points: usize) -> Option<(CurveType, Vec<Point>)> {
     let mut parts = spec.split('|');
     let head = parts.next()?;
     let curve_type = CurveType::from_char(head.chars().next()?)?;
 
     let mut points = Vec::new();
-    for token in parts {
+    for token in parts.take(max_points) {
         let (x, y) = token.split_once(':')?;
-        points.push(Point {
-            x: x.trim().parse().ok()?,
-            y: y.trim().parse().ok()?,
-        });
+        let x: f64 = x.trim().parse().ok()?;
+        let y: f64 = y.trim().parse().ok()?;
+        if x.is_finite() && y.is_finite() {
+            points.push(Point { x, y });
+        }
     }
     Some((curve_type, points))
 }

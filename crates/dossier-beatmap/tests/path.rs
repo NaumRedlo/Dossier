@@ -483,4 +483,46 @@ mod as_the_client_draws_it {
         let path = SliderPath::flattened(CurveType::Catmull, &control, None, stable(14));
         assert_eq!(path.points().len(), 101);
     }
+
+    #[test]
+    fn aspire_extreme_bezier_and_arc_curves_stay_bounded_and_finite() {
+        // Huge single Bezier run (would be O(n^2) per subdivision without guard).
+        let many: Vec<Point> = (0..5_000)
+            .map(|i| p((i % 512) as f64, ((i * 7) % 384) as f64))
+            .collect();
+        for how in [stable(9), stable(14), Flattening::Lazer] {
+            let path = SliderPath::flattened(CurveType::Bezier, &many, Some(500.0), how);
+            assert!(path.points().len() <= dossier_beatmap::MAX_PATH_POINTS);
+            assert!(path.length().is_finite());
+            assert!(path.points().iter().all(|pt| pt.x.is_finite() && pt.y.is_finite()));
+        }
+
+        // Huge coordinates that overflow f32 length_squared to infinity (would infinite-loop is_flat).
+        let huge = [p(0.0, 0.0), p(1e30, -1e30), p(1e30, 1e30), p(f64::MAX, f64::NAN)];
+        for how in [stable(9), stable(14), Flattening::Lazer] {
+            let path = SliderPath::flattened(CurveType::Bezier, &huge, None, how);
+            assert!(path.points().len() <= dossier_beatmap::MAX_PATH_POINTS);
+            assert!(path.length().is_finite());
+            assert!(path.points().iter().all(|pt| pt.x.is_finite() && pt.y.is_finite()));
+        }
+
+        // Nearly collinear PerfectCircle arc (huge radius would allocate ~125M points without cap).
+        let flat_arc = [p(0.0, 0.0), p(1_000_000.0, 0.01), p(2_000_000.0, 0.0)];
+        for how in [stable(14), Flattening::Lazer] {
+            let path = SliderPath::flattened(CurveType::PerfectCircle, &flat_arc, None, how);
+            assert!(path.points().len() <= dossier_beatmap::MAX_PATH_POINTS);
+            assert!(path.length().is_finite());
+        }
+
+        // Huge Catmull curve.
+        let cat = SliderPath::flattened(CurveType::Catmull, &many, None, stable(14));
+        assert!(cat.points().len() <= dossier_beatmap::MAX_PATH_POINTS);
+
+        // position_on_whole_ms with u32::MAX slides must not overflow.
+        let line = SliderPath::new(CurveType::Linear, &[p(0.0, 0.0), p(100.0, 0.0)], Some(100.0));
+        let pt = line
+            .position_on_whole_ms(1000.0, 100.0, u32::MAX, 1050.0)
+            .expect("returns finite point");
+        assert!(pt.x.is_finite() && pt.y.is_finite());
+    }
 }

@@ -406,3 +406,86 @@ fn a_map_with_no_kiai_has_no_spans() {
         .kiai_spans()
         .is_empty());
 }
+
+#[test]
+fn excessive_hit_objects_and_timing_points_return_limit_exceeded() {
+    let mut objects = String::from("osu file format v14\n[HitObjects]\n");
+    for i in 0..=dossier_beatmap::MAX_HIT_OBJECTS {
+        objects.push_str(&format!("256,192,{i},1,0\n"));
+    }
+    assert!(matches!(
+        Beatmap::parse(&objects),
+        Err(BeatmapError::LimitExceeded {
+            what: "hit objects",
+            ..
+        })
+    ));
+
+    let mut timings = String::from("osu file format v14\n[TimingPoints]\n");
+    for i in 0..=dossier_beatmap::MAX_TIMING_POINTS {
+        timings.push_str(&format!("{i},500,4,2,0,60,1,0\n"));
+    }
+    assert!(matches!(
+        Beatmap::parse(&timings),
+        Err(BeatmapError::LimitExceeded {
+            what: "timing points",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn non_finite_coordinates_and_timing_values_are_rejected() {
+    assert!(matches!(
+        Beatmap::parse(&map("[TimingPoints]\nNaN,500,4,2,0,60,1,0\n")),
+        Err(BeatmapError::BadTimingPoint { .. })
+    ));
+    assert!(matches!(
+        Beatmap::parse(&map("[TimingPoints]\n0,inf,4,2,0,60,1,0\n")),
+        Err(BeatmapError::BadTimingPoint { .. })
+    ));
+    assert!(matches!(
+        Beatmap::parse(&map("[HitObjects]\nNaN,192,1000,1,0\n")),
+        Err(BeatmapError::BadHitObject { .. })
+    ));
+    assert!(matches!(
+        Beatmap::parse(&map("[HitObjects]\n256,192,inf,1,0\n")),
+        Err(BeatmapError::BadHitObject { .. })
+    ));
+    assert!(matches!(
+        Beatmap::parse(&map("[HitObjects]\n256,192,1000,8,0,inf\n")),
+        Err(BeatmapError::BadHitObject { .. })
+    ));
+}
+
+#[test]
+fn extreme_aspire_slider_fields_are_safely_clamped() {
+    let huge_curve: String = (0..(dossier_beatmap::MAX_SLIDER_CONTROL_POINTS + 500))
+        .map(|i| format!("|{}:{}", i % 512, (i * 3) % 384))
+        .collect();
+    let text = map(&format!(
+        "[HitObjects]\n\
+         100,100,1000,2,0,B{huge_curve},4294967295,1e18\n\
+         100,100,2000,2,0,L|200:200,1,-500\n\
+         100,100,3000,2,0,L|200:200,1,NaN\n"
+    ));
+    let parsed = Beatmap::parse(&text).expect("aspire sliders parse safely");
+    assert_eq!(parsed.objects.len(), 3);
+
+    let ObjectKind::Slider(first) = &parsed.objects[0].kind else {
+        panic!("expected slider");
+    };
+    assert_eq!(first.slides, dossier_beatmap::MAX_SLIDER_SLIDES);
+    assert_eq!(first.length, dossier_beatmap::MAX_SLIDER_LENGTH);
+    assert!(first.points.len() <= dossier_beatmap::MAX_SLIDER_CONTROL_POINTS);
+
+    let ObjectKind::Slider(neg) = &parsed.objects[1].kind else {
+        panic!("expected slider");
+    };
+    assert_eq!(neg.length, 0.0);
+
+    let ObjectKind::Slider(nan) = &parsed.objects[2].kind else {
+        panic!("expected slider");
+    };
+    assert_eq!(nan.length, 0.0);
+}

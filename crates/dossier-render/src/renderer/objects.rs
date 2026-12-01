@@ -783,6 +783,9 @@ impl Scene<'_> {
         let own = (art.width() as f32 / per_osu_pixel).max(1.0);
         let scale = width / (own * per_osu_pixel);
         let (x, y) = layout.map(centre);
+        if !x.is_finite() || !y.is_finite() || !scale.is_finite() || scale <= 0.0 || !degrees.is_finite() {
+            return;
+        }
         let transform = Transform::from_translate(x, y)
             .pre_rotate(degrees)
             .pre_scale(scale, scale)
@@ -878,6 +881,9 @@ impl Scene<'_> {
 
         let scale = (radius * 2.0) / (SKIN_CIRCLE_PIXELS * per_osu_pixel);
         let (x, y) = layout.map(centre);
+        if !x.is_finite() || !y.is_finite() || !scale.is_finite() || scale <= 0.0 || !degrees.is_finite() {
+            return;
+        }
 
         let across = if mirror { -scale } else { scale };
         let transform = Transform::from_translate(x, y)
@@ -1009,24 +1015,34 @@ impl Scene<'_> {
             return;
         };
 
-        if *slide_duration_ms <= 0.0 {
+        if *slide_duration_ms <= 0.0 || !slide_duration_ms.is_finite() {
             return;
         }
 
-        for (at_tail, turn) in [(true, tail), (false, head)] {
-            let turns = (1..*slides)
-                .filter(|k| k.is_multiple_of(2) != at_tail)
-                .map(|k| {
-                    (
-                        object.start_ms + f64::from(k) * slide_duration_ms,
-                        object.start_ms + f64::from(k - 1) * slide_duration_ms,
-                    )
-                });
+        let slides = (*slides).min(dossier_beatmap::MAX_SLIDER_SLIDES);
+        let k_center = ((time_ms - object.start_ms) / slide_duration_ms)
+            .floor()
+            .clamp(0.0, f64::from(slides)) as u32;
+        let lo = k_center.saturating_sub(2).max(1);
+        let hi = k_center.saturating_add(3).min(slides.saturating_sub(1));
 
-            let turns: Vec<(f64, f64)> = turns.collect();
+        for (at_tail, turn) in [(true, tail), (false, head)] {
+            let mut nearby = [(0.0f64, 0.0f64); 4];
+            let mut count = 0usize;
+            if lo <= hi {
+                for k in lo..=hi {
+                    if k.is_multiple_of(2) != at_tail && count < nearby.len() {
+                        nearby[count] = (
+                            object.start_ms + f64::from(k) * slide_duration_ms,
+                            object.start_ms + f64::from(k - 1) * slide_duration_ms,
+                        );
+                        count += 1;
+                    }
+                }
+            }
 
             let (leaving, pulse) = arrow_life(
-                &turns,
+                &nearby[..count],
                 time_ms,
                 time_ms.max(object.start_ms),
                 object.start_ms,
@@ -2138,13 +2154,23 @@ fn body_path(object: &TimedObject, (from, to): (f64, f64)) -> Option<tiny_skia::
         return None;
     };
     let (start, interior, end) = path.segment(from, to)?;
-
-    let mut builder = PathBuilder::with_capacity(interior.len() + 2, interior.len() + 2);
-    builder.move_to(start.x as f32, start.y as f32);
-    for point in interior {
-        builder.line_to(point.x as f32, point.y as f32);
+    let (sx, sy) = (start.x as f32, start.y as f32);
+    let (ex, ey) = (end.x as f32, end.y as f32);
+    if !sx.is_finite() || !sy.is_finite() || !ex.is_finite() || !ey.is_finite() {
+        return None;
     }
-    builder.line_to(end.x as f32, end.y as f32);
+
+    let max_interior = dossier_beatmap::MAX_PATH_POINTS.saturating_sub(2);
+    let cap = interior.len().min(max_interior) + 2;
+    let mut builder = PathBuilder::with_capacity(cap, cap);
+    builder.move_to(sx, sy);
+    for point in interior.iter().take(max_interior) {
+        let (x, y) = (point.x as f32, point.y as f32);
+        if x.is_finite() && y.is_finite() {
+            builder.line_to(x, y);
+        }
+    }
+    builder.line_to(ex, ey);
     builder.finish()
 }
 
@@ -2380,6 +2406,67 @@ mod cost {
     }
 
     #[test]
+    fn extreme_aspire_objects_render_without_hanging_or_oom() {
+        let map = dossier_beatmap::Beatmap::parse(
+            "osu file format v14\n\
+             [Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n\
+             [TimingPoints]\n0,500,4,2,0,100,1,0\n\
+             [HitObjects]\n\
+             100,100,1000,2,0,B|-10000000:-10000000|10000000:10000000,4294967295,100000\n\
+             0,0,5000,1,0\n\
+             1000000000,1000000000,5200,1,0\n",
+        )
+        .expect("aspire map parses");
+        let state = GameState::from_beatmap(&map, dossier_replay::Mods::default());
+        let scene = Scene::new(&state, Skin::default());
+        let layout = Layout::new(640, 360);
+        // Render during the giant off-screen slider and during follow points across 1e9 px.
+        let _ = scene.frame(1100.0, &layout);
+        let _ = scene.frame(5050.0, &layout);
+    }
+
+    #[test]
+    fn nearby_reverse_arrow_window_matches_full_turn_scan() {
+        let start_ms = 1000.0;
+        let slide_ms = 250.0;
+        for slides in [2u32, 3, 4, 7, 12] {
+            for at_tail in [true, false] {
+                let all: Vec<(f64, f64)> = (1..slides)
+                    .filter(|k| k.is_multiple_of(2) != at_tail)
+                    .map(|k| (start_ms + f64::from(k) * slide_ms, start_ms + f64::from(k - 1) * slide_ms))
+                    .collect();
+                for step in -20..=(slides as i32 * 10 + 20) {
+                    let time_ms = start_ms + f64::from(step) * 25.0;
+                    let k_center = ((time_ms - start_ms) / slide_ms)
+                        .floor()
+                        .clamp(0.0, f64::from(slides)) as u32;
+                    let lo = k_center.saturating_sub(2).max(1);
+                    let hi = k_center.saturating_add(3).min(slides.saturating_sub(1));
+                    let mut nearby = [(0.0f64, 0.0f64); 4];
+                    let mut count = 0usize;
+                    if lo <= hi {
+                        for k in lo..=hi {
+                            if k.is_multiple_of(2) != at_tail && count < nearby.len() {
+                                nearby[count] = (
+                                    start_ms + f64::from(k) * slide_ms,
+                                    start_ms + f64::from(k - 1) * slide_ms,
+                                );
+                                count += 1;
+                            }
+                        }
+                    }
+                    let expected = arrow_life(&all, time_ms, time_ms.max(start_ms), start_ms, slide_ms);
+                    let actual = arrow_life(&nearby[..count], time_ms, time_ms.max(start_ms), start_ms, slide_ms);
+                    assert!(
+                        (expected.0 - actual.0).abs() < 1e-6 && (expected.1 - actual.1).abs() < 1e-6,
+                        "slides={slides} at_tail={at_tail} time={time_ms}: expected {expected:?}, got {actual:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "a measurement, not an assertion"]
     fn path_building_against_stroking() {
         use std::time::Instant;
@@ -2487,14 +2574,17 @@ impl Scene<'_> {
             let leaves = from.ball_at(from.end_ms).unwrap_or(from.pos);
             let (dx, dy) = (to.pos.x - leaves.x, to.pos.y - leaves.y);
             let distance = dx.hypot(dy);
-            if distance <= FOLLOW_SPACING * 2.5 {
+            if !distance.is_finite() || distance <= FOLLOW_SPACING * 2.5 {
                 continue;
             }
 
             let degrees = dy.atan2(dx).to_degrees() as f32;
 
+            const MAX_FOLLOW_POINTS: usize = 256;
             let mut walked = FOLLOW_SPACING * 1.5;
-            while walked < distance - FOLLOW_SPACING {
+            let mut placed = 0usize;
+            while walked < distance - FOLLOW_SPACING && placed < MAX_FOLLOW_POINTS {
+                placed += 1;
                 let fraction = walked / distance;
                 walked += FOLLOW_SPACING;
 
@@ -2579,6 +2669,9 @@ impl Scene<'_> {
         }
         let scale = (radius * 2.0) / (SKIN_CIRCLE_PIXELS * per_osu_pixel);
         let (x, y) = layout.map(centre);
+        if !x.is_finite() || !y.is_finite() || !scale.is_finite() || scale <= 0.0 || !degrees.is_finite() {
+            return;
+        }
         let transform = Transform::from_translate(x, y)
             .pre_rotate(degrees)
             .pre_scale(scale, scale)

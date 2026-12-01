@@ -723,6 +723,7 @@ pub struct Main {
     pub live_shown: usize,
     feed_arrivals: crate::chronicle::Arrivals,
     feed_offset: f32,
+    people_offset: f32,
     feed_more_at: Option<Instant>,
     pools_marks: crate::pools_screen::Marks,
     feed_leaving: crate::chronicle::Leaving,
@@ -1051,6 +1052,7 @@ impl Main {
             live_shown: LIVE_FIRST,
             feed_arrivals: crate::chronicle::Arrivals::default(),
             feed_offset: 0.0,
+            people_offset: 0.0,
             feed_more_at: None,
             pools_marks: crate::pools_screen::Marks::default(),
             feed_leaving: crate::chronicle::Leaving::default(),
@@ -3804,6 +3806,7 @@ impl Main {
                 let now = Instant::now();
                 if overlay != self.overlay {
                     self.feed_offset = 0.0;
+                    self.people_offset = 0.0;
                     self.release_held();
                 }
                 if overlay == Overlay::Settings {
@@ -3936,10 +3939,17 @@ impl Main {
                         }
 
                     }
-                    C::PeopleSearch(query) => self.people_query = query,
+                    C::PeopleScrolled(offset) => self.people_offset = offset,
+                    C::PeopleSearch(query) => {
+                        self.people_query = query;
+                        self.people_offset = 0.0;
+                        return iced::widget::operation::scroll_to(iced::widget::Id::new("community-people"), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(0.0) });
+                    }
                     C::PeopleFilter(filter) => {
                         self.remember_people_places();
                         self.people_filter = filter;
+                        self.people_offset = 0.0;
+                        return iced::widget::operation::scroll_to(iced::widget::Id::new("community-people"), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(0.0) });
                     }
                     C::TitleScope(scope) => {
                         if scope != self.title_scope {
@@ -3951,6 +3961,8 @@ impl Main {
                         self.remember_people_places();
                         self.people_order = order;
                         self.people_orders_open = false;
+                        self.people_offset = 0.0;
+                        return iced::widget::operation::scroll_to(iced::widget::Id::new("community-people"), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(0.0) });
                     }
                     C::PeopleOrders(open) => self.people_orders_open = open,
                     C::Duels(window @ (crate::duels_screen::Message::Open | crate::duels_screen::Message::Stay | crate::duels_screen::Message::Leave)) => return self.duel_window(window),
@@ -4042,6 +4054,7 @@ impl Main {
                         if section != self.community_section {
                             self.section_at = now;
                             self.feed_offset = 0.0;
+                            self.people_offset = 0.0;
                             self.release_held();
                         }
                         if self.community_reading.is_some() && self.read_fade.value() {
@@ -6896,6 +6909,7 @@ impl Main {
             feed_rows: self.feed_rows,
             feed_offset: self.feed_offset,
             feed_view: self.height / COMMUNITY_SCALE,
+            people_offset: self.people_offset,
             people_was: &self.people_was,
             people_move_t: self.now.saturating_duration_since(self.people_moved_at).as_secs_f32().min(60.0),
             title_scope: self.title_scope,

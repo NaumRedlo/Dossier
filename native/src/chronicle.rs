@@ -756,14 +756,30 @@ pub(crate) fn far_from_view(at: f32, high: f32, view: f32) -> bool {
     at + high < -view || at > view * 2.0
 }
 
+pub(crate) fn far_below_unmeasured(est_y: f32, offset: f32, view: f32) -> bool {
+    est_y - offset > view.max(400.0) * 2.5
+}
+
 fn far_row(ground: &Ground<'_>, key: u64) -> Option<f32> {
     let (origin, row) = ui::noted_place(FEED_ORIGIN).zip(ui::noted_place(key))?;
     let at = row.y - origin.y + FEED_TOP_PADDING - ground.feed_offset;
     far_from_view(at, row.height, ground.feed_view).then_some(row.height)
 }
 
-fn stand_in<'a>(key: u64, high: f32) -> Element<'a, Message> {
-    ui::noted(key, Space::new().width(Length::Fill).height(high))
+fn can_draw(ground: &Ground<'_>, event: &Event<'_>) -> bool {
+    let on = if event.ghost { ground.ghost.as_deref().unwrap_or(ground) } else { ground };
+    match event.item {
+        Item::Play(play) => on.catalog.people.get(play.who).is_some(),
+        Item::Happened(happened) => {
+            on.catalog.people.get(happened.who).is_some()
+                && match &happened.kind {
+                    Kind::Render { .. } | Kind::TopPlay { .. } => happened.map.is_some(),
+                    Kind::Title(code) => on.catalog.title_of(code).is_some(),
+                    Kind::Climb { .. } => true,
+                }
+        }
+        Item::Post(_) | Item::Story(_) | Item::Build(_) => true,
+    }
 }
 
 fn at_the_top<'a>(ground: &Ground<'a>, (at, full): (f32, f32), build: &dyn Fn() -> Element<'a, Message>) -> Element<'a, Message> {
@@ -771,52 +787,100 @@ fn at_the_top<'a>(ground: &Ground<'a>, (at, full): (f32, f32), build: &dyn Fn() 
     ui::top_faded(at, full, reach, |alpha| if alpha < 1.0 { ui::fading(alpha, build) } else { build() })
 }
 
-fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from: usize, draw: impl Fn(&Event<'a>) -> Option<Element<'a, Message>>) -> Vec<Element<'a, Message>> {
+const DAY_DIVIDER_EST: f32 = 36.0;
+
+fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from: usize, row_est: f32, draw: impl Fn(&Event<'a>) -> Option<Element<'a, Message>>) -> Vec<Element<'a, Message>> {
     let day_of = |at: i64| ground.words.days_back(at, ground.now_unix);
     let shown = &list[..list.len().min(rows)];
     let settled_days: std::collections::HashSet<i64> = shown.iter().filter(|event| !event.ghost && fresh_age(ground, event).is_none()).map(|event| day_of(event.at)).collect();
     let mut last: Option<i64> = None;
     let mut out = Vec::new();
+    let mut pending_space = 0.0f32;
+    let mut estimated_y = FILTERS_HIGH + PAGE_GAP;
+    let mut item_index = 0usize;
+    let flush = |out: &mut Vec<Element<'a, Message>>, pending: &mut f32| {
+        if *pending > 0.0 {
+            out.push(Space::new().width(Length::Fill).height(*pending).into());
+            *pending = 0.0;
+        }
+    };
     for event in shown {
+        if !can_draw(ground, event) {
+            continue;
+        }
         let day = day_of(event.at);
         let open = opened(ground, event);
         let spaced = |made: Element<'a, Message>| -> Element<'a, Message> { container(made).padding(Padding::ZERO.bottom(ROW_GAP)).into() };
         if last != Some(day) {
-            let index = from + out.len();
+            let index = from + item_index;
+            item_index += 1;
             let key = key_of(("day", day));
             let settled = settled_days.contains(&day);
+            let measured = ui::noted_place(key).map(|r| r.height);
+            let est_high = measured.unwrap_or(DAY_DIVIDER_EST);
             last = Some(day);
-            match far_row(ground, key).filter(|_| settled && ui::appear(t, index) >= 0.999) {
-                Some(high) => out.push(stand_in(key, high)),
-                None => {
+            if settled && ui::appear(t, index) >= 0.999 {
+                if let Some(high) = far_row(ground, key) {
+                    pending_space += high;
+                    estimated_y += high;
+                } else if measured.is_none() && far_below_unmeasured(estimated_y, ground.feed_offset, ground.feed_view) {
+                    pending_space += est_high;
+                    estimated_y += est_high;
+                } else {
+                    flush(&mut out, &mut pending_space);
                     let counts = day_counts(list, day, &day_of);
                     let divider = || spaced(ui::appearing(ui::appear(t, index), || day_divider(ground, event.at, counts)));
-                    out.push(ui::noted(key, match in_the_fade(ground, key).filter(|_| settled) {
+                    out.push(ui::noted(key, match in_the_fade(ground, key) {
                         Some(place) => at_the_top(ground, place, &divider),
-                        None if settled => divider(),
-                        None => opening(divider(), open),
+                        None => divider(),
                     }));
+                    estimated_y += est_high;
                 }
+            } else {
+                flush(&mut out, &mut pending_space);
+                let counts = day_counts(list, day, &day_of);
+                let divider = || spaced(ui::appearing(ui::appear(t, index), || day_divider(ground, event.at, counts)));
+                out.push(ui::noted(key, match in_the_fade(ground, key).filter(|_| settled) {
+                    Some(place) => at_the_top(ground, place, &divider),
+                    None if settled => divider(),
+                    None => opening(divider(), open),
+                }));
+                estimated_y += est_high;
             }
         }
-        let k = open.min(ui::appear(t, from + out.len()));
+        let index = from + item_index;
+        item_index += 1;
+        let k = open.min(ui::appear(t, index));
         let key = key_of(event.key(ground.catalog));
         let rested = k >= 0.999 && open >= 0.999;
-        if let Some(high) = far_row(ground, key).filter(|_| rested && !event.ghost) {
-            out.push(stand_in(key, high));
-            continue;
+        let measured = ui::noted_place(key).map(|r| r.height);
+        let est_high = measured.unwrap_or(row_est);
+        if rested && !event.ghost {
+            if let Some(high) = far_row(ground, key) {
+                pending_space += high;
+                estimated_y += high;
+                continue;
+            }
+            if measured.is_none() && far_below_unmeasured(estimated_y, ground.feed_offset, ground.feed_view) {
+                pending_space += est_high;
+                estimated_y += est_high;
+                continue;
+            }
         }
         if let Some(place) = in_the_fade(ground, key).filter(|_| rested) {
-            if draw(event).is_some() {
-                out.push(ui::noted(key, at_the_top(ground, place, &|| spaced(draw(event).unwrap_or_else(|| Space::new().into())))));
-            }
+            flush(&mut out, &mut pending_space);
+            out.push(ui::noted(key, at_the_top(ground, place, &|| spaced(draw(event).unwrap_or_else(|| Space::new().into())))));
+            estimated_y += est_high;
             continue;
         }
         let made = if k >= 0.999 { draw(event) } else { ui::fading(k, || draw(event)) };
         if let Some(made) = made {
+            flush(&mut out, &mut pending_space);
             out.push(ui::noted(key, opening(spaced(made), open)));
+            estimated_y += est_high;
         }
     }
+    flush(&mut out, &mut pending_space);
     out
 }
 
@@ -1038,7 +1102,7 @@ fn timeline<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
     if list.is_empty() {
         rows = rows.push(empty_rows(ground, all.is_empty(), table));
     } else {
-        for made in by_day(ground, &list, ground.feed_rows, lately, 2, |event| {
+        for made in by_day(ground, &list, ground.feed_rows, lately, 2, table.high() + ROW_GAP, |event| {
             let on = if event.ghost { ground.ghost.as_deref().unwrap_or(ground) } else { ground };
             match event.item {
                 Item::Play(_) | Item::Happened(_) => journal_row(on, event, table),

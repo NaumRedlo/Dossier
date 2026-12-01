@@ -1929,6 +1929,8 @@ fn rows_far_from_the_view_are_left_out_and_one_scroll_burst_adds_one_page() {
     assert!(crate::chronicle::far_from_view(-1000.0, 80.0, 800.0));
     assert!(!crate::chronicle::far_from_view(1500.0, 80.0, 800.0), "a screen below stays built");
     assert!(crate::chronicle::far_from_view(1700.0, 80.0, 800.0));
+    assert!(!crate::chronicle::far_below_unmeasured(1900.0, 0.0, 800.0));
+    assert!(crate::chronicle::far_below_unmeasured(2100.0, 0.0, 800.0));
     use crate::community_screen::Message as C;
     let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-community-feed").expect("a page");
     let first = main.feed_rows;
@@ -1937,6 +1939,54 @@ fn rows_far_from_the_view_are_left_out_and_one_scroll_burst_adds_one_page() {
     }
     assert_eq!(main.feed_rows, first + crate::chronicle::FEED_PAGE);
     assert_eq!(main.feed_offset, 4000.0);
+}
+
+#[test]
+fn people_list_virtualizes_offscreen_cards_and_pictures() {
+    use crate::community_screen::{Message as C, PeopleFilter};
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En)
+        .into_iter()
+        .find(|(name, _)| name == "main-community-people")
+        .expect("a people page");
+    main.gallery = false;
+    let template = main.community.as_ref().unwrap().people[0].clone();
+    let total = 300usize;
+    let mut people = Vec::with_capacity(total);
+    for idx in 0..total {
+        let mut p = template.clone();
+        p.id = 10_000 + idx as i64;
+        p.osu_id = Some(10_000 + idx as i64);
+        p.name = format!("Player{idx:03}");
+        p.pp = (10_000 - idx as u32 * 10).max(1);
+        p.rank = 100 + idx as u32;
+        p.outside = false;
+        p.you = idx == 0;
+        p.cover = format!("https://assets.ppy.sh/user-profile-covers/virt-{idx}.jpg");
+        p.avatar = format!("https://a.ppy.sh/virt-{idx}");
+        main.picture_sides.insert(p.cover.clone(), crate::community::BACKDROP);
+        people.push(p);
+    }
+    main.community.as_mut().unwrap().people = people;
+    main.community.as_mut().unwrap().friends.clear();
+    main.pictures_seen.borrow_mut().at.clear();
+    main.pictures_seen.borrow_mut().missed.clear();
+
+    let _ = main.view();
+    let seen_top: std::collections::HashSet<String> = main.pictures_seen.borrow().at.keys().cloned().collect();
+    assert!(seen_top.contains("https://assets.ppy.sh/user-profile-covers/virt-0.jpg"), "top row cover is drawn");
+    assert!(!seen_top.contains("https://assets.ppy.sh/user-profile-covers/virt-280.jpg"), "far off-screen person cover must not be drawn or fetched");
+
+    let _ = main.update(super::Message::Community(C::PeopleScrolled(12_000.0)));
+    assert_eq!(main.people_offset, 12_000.0);
+    main.pictures_seen.borrow_mut().at.clear();
+    main.pictures_seen.borrow_mut().missed.clear();
+    let _ = main.view();
+    let seen_mid: std::collections::HashSet<String> = main.pictures_seen.borrow().at.keys().cloned().collect();
+    assert!(!seen_mid.contains("https://assets.ppy.sh/user-profile-covers/virt-0.jpg"), "scrolled-away top row must not stay drawn");
+    assert!(seen_mid.iter().any(|url| url.contains("virt-200") || url.contains("virt-190")), "scrolled-into-view rows are drawn");
+
+    let _ = main.update(super::Message::Community(C::PeopleFilter(PeopleFilter::Online)));
+    assert_eq!(main.people_offset, 0.0, "changing filter resets people scroll offset");
 }
 
 #[cfg(feature = "gpu-tests")]

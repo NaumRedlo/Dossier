@@ -128,7 +128,7 @@ impl Main {
                 }
                 let mut lines = column![named].spacing(3).width(Length::Fill);
                 if let Some(badge) = worn.filter(|badge| badge.show_title && !badge.title.name.is_empty()) {
-                    lines = lines.push(text(badge.title.name.clone()).font(theme::SANS_SEMI).size(12.5).wrapping(text::Wrapping::None).color(ui::faded(crate::badge::title_colour(badge.title.rank, badge.stage))));
+                    lines = lines.push(text(billing::tier_name(&badge.title.name, w)).font(theme::SANS_SEMI).size(12.5).wrapping(text::Wrapping::None).color(ui::faded(crate::badge::title_colour(badge.title.rank, badge.stage))));
                 }
                 let lines = lines.push(ui::mono_small(under, MUTED));
                 match self.online.filter(|_| self.signed_in()) {
@@ -153,7 +153,7 @@ impl Main {
                 let badge = container(text(said).font(theme::SANS_SEMI).size(12.5).color(ui::faded(ink)))
                     .padding([3, 10])
                     .style(move |_| container::Style { background: Some(iced::Background::Color(Color { a: fill.a * k, ..fill })), border: iced::Border { radius: 12.0.into(), ..iced::Border::default() }, ..container::Style::default() });
-                let mut head = row![crate::badge::mark(Some(self.billing.rank_of(&held.plan)), self.billing.stage(), 22.0), text(billing::plan_name(&held.plan)).font(theme::SANS_SEMI).size(20.0).color(ui::faded(INK)), badge, ui::grow()].spacing(10).align_y(iced::Center);
+                let mut head = row![crate::badge::mark(Some(self.billing.rank_of(&held.plan)), self.billing.stage(), 22.0), text(billing::plan_name_for(&held.plan, w)).font(theme::SANS_SEMI).size(20.0).color(ui::faded(INK)), badge, ui::grow()].spacing(10).align_y(iced::Center);
                 let left = billing::left(held, self.now_unix);
                 if let Some((days, _)) = left {
                     head = head.push(text(w.n("billing-days", days as u64)).font(theme::MONO_BOLD).size(13.0).color(ui::faded(INK)));
@@ -249,6 +249,7 @@ impl Main {
             Message::Events(_, heard) => {
                 use crate::events::{Heard, Topic};
                 let home = self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels && self.duels.duel.is_none() && self.duels.watching.is_none();
+                let mut tasks = Vec::new();
                 let changed = match heard {
                     Heard::Connected(online) => {
                         self.events_on = true;
@@ -264,13 +265,17 @@ impl Main {
                         false
                     }
                     Heard::Changed(Topic::Duels) => true,
-                    Heard::Changed(Topic::Live) => home,
+                    Heard::Changed(Topic::Live) => {
+                        if self.overlay == Overlay::Community && self.community_section != crate::community_screen::Section::Duels {
+                            tasks.push(self.community_task_live());
+                        }
+                        home
+                    }
                 };
                 if changed {
-                    self.update(Message::Community(crate::community_screen::Message::Duels(crate::duels_screen::Message::Changed)))
-                } else {
-                    Task::none()
+                    tasks.push(self.update(Message::Community(crate::community_screen::Message::Duels(crate::duels_screen::Message::Changed))));
                 }
+                Task::batch(tasks)
             }
             Message::PresenceAnswered(result) => {
                 self.presence_pending = false;
@@ -344,10 +349,12 @@ impl Main {
                     let words = self.words.t("telegram-linked");
                     self.say(words);
                 }
+                let no_telegram = !me.telegram;
                 let chats = if me.telegram { self.chats_task() } else { Task::none() };
                 self.account = Some(me);
                 self.offer_shared_source();
-                let inbox = Task::batch([self.inbox_task(true), self.replays_state_task(), self.replays_sync_task(true), chats]);
+                let feed = if no_telegram && self.overlay == Overlay::Community { self.community_task(true) } else { Task::none() };
+                let inbox = Task::batch([self.inbox_task(true), self.replays_state_task(), self.replays_sync_task(true), chats, feed]);
                 if !wants_avatar {
                     return inbox;
                 }

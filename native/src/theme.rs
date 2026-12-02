@@ -129,6 +129,11 @@ pub fn outline(color: Color) -> Color {
     if color.r == color.g && color.g == color.b { Color::TRANSPARENT } else { color }
 }
 
+pub fn edge(color: Color, width: f32, radius: impl Into<iced::border::Radius>) -> Border {
+    let color = outline(color);
+    Border { color, width: if color.a > 0.0 { width } else { 0.0 }, radius: radius.into() }
+}
+
 pub fn card(_: &Theme) -> container::Style {
     container::Style {
         text_color: None,

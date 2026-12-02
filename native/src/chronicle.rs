@@ -956,7 +956,7 @@ fn empty_card<'a>(ground: &Ground<'a>, icon: Icon, title: String, said: String, 
     let k = ui::fade();
     let disc = container(glyph(icon, 22.0, MUTED)).center(52.0).style(move |_| container::Style {
         background: Some(Background::Color(Color { a: 0.9 * k, ..theme::GLASS })),
-        border: Border { color: crate::theme::outline(Color { a: theme::GLASS_EDGE.a * k, ..theme::GLASS_EDGE }), width: 1.0, radius: 26.0.into() },
+        border: crate::theme::edge(Color { a: theme::GLASS_EDGE.a * k, ..theme::GLASS_EDGE }, 1.0, 26.0),
         ..container::Style::default()
     });
     let mut inside = column![
@@ -975,7 +975,7 @@ fn empty_card<'a>(ground: &Ground<'a>, icon: Icon, title: String, said: String, 
             .padding([28, 36])
             .style(move |_| container::Style {
                 background: Some(Background::Color(Color { a: theme::workspace::PANEL.a * k, ..theme::workspace::PANEL })),
-                border: Border { color: crate::theme::outline(Color { a: theme::GLASS_EDGE.a * k, ..theme::GLASS_EDGE }), width: 1.0, radius: theme::CARD_RADIUS.into() },
+                border: crate::theme::edge(Color { a: theme::GLASS_EDGE.a * k, ..theme::GLASS_EDGE }, 1.0, theme::CARD_RADIUS),
                 ..container::Style::default()
             }),
     )
@@ -1078,7 +1078,7 @@ fn timeline<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
         .width(if wide < 640.0 { 140.0 } else { 220.0 })
         .style(ui::box_faded(|_| container::Style {
             background: Some(Background::Color(theme::workspace::PANEL)),
-            border: Border { color: crate::theme::outline(theme::GLASS_EDGE), width: 1.0, radius: theme::CARD_RADIUS.into() },
+            border: crate::theme::edge(theme::GLASS_EDGE, 1.0, theme::CARD_RADIUS),
             ..container::Style::default()
         })),
     );
@@ -1322,7 +1322,7 @@ fn empty_ring<'a>(side: f32) -> Element<'a, Message> {
     container(Space::new())
         .width(side)
         .height(side)
-        .style(move |_| container::Style { border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.18 * k)), width: 1.0, radius: (side / 2.0).into() }, ..container::Style::default() })
+        .style(move |_| container::Style { border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.18 * k), 1.0, side / 2.0), ..container::Style::default() })
         .into()
 }
 

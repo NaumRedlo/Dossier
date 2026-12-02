@@ -572,7 +572,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                     seen = seen.push(crate::badge::mark(badge.tier.rank, badge.stage, 20.0));
                 }
                 if badge.show_title && !badge.title.name.is_empty() {
-                    seen = seen.push(text(badge.title.name.clone()).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(crate::badge::title_colour(badge.title.rank, badge.stage))));
+                    seen = seen.push(text(crate::billing::tier_name(&badge.title.name, w)).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(crate::badge::title_colour(badge.title.rank, badge.stage))));
                 }
                 panel = panel.push(container(ui::section(w.t("badge-heading"))).padding(Padding::ZERO.top(18.0)));
                 panel = panel.push(container(seen).padding(Padding::ZERO.top(8.0)));
@@ -584,12 +584,12 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                         let on = tier.offer == badge.title.offer;
                         let ink = crate::badge::title_colour(tier.rank, if on { badge.stage } else { 1 });
                         choice = choice.push(
-                            button(text(tier.name.clone()).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(ink)))
+                            button(text(crate::billing::tier_name(&tier.name, w)).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(ink)))
                                 .padding([7, 12])
                                 .style(ui::button_faded(move |_: &iced::Theme, _| button::Style {
                                     background: on.then_some(iced::Background::Color(iced::Color { a: 0.16, ..ink })),
                                     text_color: ink,
-                                    border: iced::Border { color: crate::theme::outline(if on { iced::Color { a: 0.6, ..ink } } else { iced::Color::from_rgba(1.0, 1.0, 1.0, 0.085) }), width: 1.0, radius: 8.0.into() },
+                                    border: crate::theme::edge(if on { iced::Color { a: 0.6, ..ink } } else { iced::Color::from_rgba(1.0, 1.0, 1.0, 0.085) }, 1.0, 8.0),
                                     shadow: iced::Shadow::default(),
                                     snap: true,
                                 }))

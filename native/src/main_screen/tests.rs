@@ -2438,3 +2438,28 @@ fn choosing_a_replay_flashes_once_and_clears_after_settling() {
     let _ = main.update(super::Message::Step(1));
     assert!(main.head_flash.is_some() || main.choose_flash.is_some(), "arrow navigation triggers one-shot flash");
 }
+
+#[test]
+fn title_filters_and_sorting_update_state_and_live_events_refresh_community() {
+    use crate::community_screen::{Message as C, Section, TitleFilter, TitleSort};
+    use crate::events::{Heard, Topic};
+
+    let mut main = signed("main-community-titles");
+    main.gallery = false;
+    main.overlay = super::Overlay::Community;
+    main.community_section = Section::Titles;
+    let _ = main.update(super::Message::Community(C::TitleFilter(TitleFilter::Progress)));
+    assert_eq!(main.title_filter, TitleFilter::Progress);
+    let _ = main.update(super::Message::Community(C::TitleOrders(true)));
+    assert!(main.title_orders_open);
+    let _ = main.update(super::Message::Community(C::TitleSort(TitleSort::Holders)));
+    assert_eq!(main.title_sort, TitleSort::Holders);
+    assert!(!main.title_orders_open);
+
+    main.community_section = Section::Feed;
+    main.community_asked = None;
+    let turn = main.events_turn;
+    let task = main.update(super::Message::Events(turn, Heard::Changed(Topic::Live)));
+    assert!(task.units() >= 1, "live WebSocket event triggers community refresh");
+    assert!(main.community_asked.is_some());
+}

@@ -1,6 +1,6 @@
 use iced::Color;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rarity {
     Common,
     Uncommon,
@@ -353,6 +353,8 @@ pub struct Week {
     pub accuracy: f64,
     pub plays: f64,
     pub hours: f64,
+    pub rank: u32,
+    pub country_rank: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -440,7 +442,7 @@ fn person_into(maps: &mut Vec<MapRef>, said: &wire::Person) -> Person {
     app: said.app,
     online: said.online,
     player: said.player,
-    outside: false,
+    outside: said.outside,
     title_dates: said.earned.iter().filter_map(|(code, at)| at.map(|at| (code.clone(), at))).collect(),
     }
 }
@@ -456,7 +458,15 @@ fn me_into(maps: &mut Vec<MapRef>, me: &wire::Me) -> Me {
         points: me.points,
         title_dates,
         title_progress: me.title_progress.clone(),
-        history: me.history.iter().map(|week| Week { at: week.at.unwrap_or(0), pp: week.pp, accuracy: week.accuracy, plays: week.plays, hours: week.hours }).collect(),
+        history: me.history.iter().map(|week| Week {
+            at: week.at.unwrap_or(0),
+            pp: week.pp,
+            accuracy: week.accuracy,
+            plays: week.plays,
+            hours: week.hours,
+            rank: week.rank,
+            country_rank: week.country_rank,
+        }).collect(),
         activity: me.activity.iter().filter_map(|day| crate::news::unix_of(&format!("{}T00:00:00Z", day.day)).map(|at| (at, day.n))).collect(),
     }
 }
@@ -487,6 +497,7 @@ pub struct Catalog {
     pub week_began: i64,
     pub collecting: bool,
     pub people: Vec<Person>,
+    pub base_people: usize,
     pub maps: Vec<MapRef>,
     pub feed: Vec<Happening>,
     pub live: Vec<LivePlay>,
@@ -520,7 +531,7 @@ impl Catalog {
     }
 
     pub fn welcome(&mut self, everyone: &[wire::Person]) {
-        self.people.retain(|person| !person.outside);
+        self.people.truncate(self.base_people);
         self.marked(everyone);
         let here = |said: &wire::Person| {
             self.people.iter().any(|person| match (person.player, said.player) {
@@ -551,7 +562,7 @@ impl Catalog {
     }
 
     pub fn farewell(&mut self) {
-        self.people.retain(|person| !person.outside);
+        self.people.truncate(self.base_people);
     }
 
     pub fn holders(&self, code: &str) -> Vec<usize> {
@@ -749,6 +760,8 @@ impl Catalog {
                     accuracy: 97.53 + 0.31 * t,
                     plays: 36_016.0 + 2_104.0 * t,
                     hours: 1_118.0 + 86.0 * t,
+                    rank: 0,
+                    country_rank: 0,
                 }
             })
             .collect();
@@ -771,6 +784,7 @@ impl Catalog {
             week: 39,
             week_began: moscow_monday(now),
             collecting: false,
+            base_people: people.len(),
             people,
             maps,
             feed,
@@ -842,6 +856,7 @@ impl Catalog {
             week: said.week,
             week_began: said.week_began.filter(|at| *at > 0).unwrap_or_else(|| moscow_monday(said.at.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)))),
             collecting: said.collecting,
+            base_people: people.len(),
             people,
             maps,
             feed,
@@ -1087,6 +1102,10 @@ pub mod wire {
         pub plays: f64,
         #[serde(default)]
         pub hours: f64,
+        #[serde(default)]
+        pub rank: u32,
+        #[serde(default)]
+        pub country_rank: u32,
     }
 
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1161,6 +1180,8 @@ pub mod wire {
         pub app: bool,
         #[serde(default)]
         pub online: bool,
+        #[serde(default)]
+        pub outside: bool,
         #[serde(default)]
         pub earned: std::collections::HashMap<String, Option<i64>>,
     }
@@ -2004,5 +2025,23 @@ mod tests {
         catalog.take_friends(said.friends);
         assert_eq!(catalog.friends_state, Friends::Ready);
         assert_eq!(catalog.friends[0].minutes_away(0), 0);
+    }
+
+    #[test]
+    fn server_outsiders_from_wire_survive_welcome_and_farewell() {
+        let mut said: wire::Community = serde_json::from_str(ANSWER).expect("the answer reads");
+        said.people.push(wire::Person { id: -55, player: Some(55), name: "ServerOnly".into(), pp: 7777, outside: true, ..wire::Person::default() });
+        said.live.push(wire::Live { who: -55, passed: true, play: wire::Play { pp: 300.0, accuracy: 99.0, grade: "S".into(), at: Some(2_000_000_000), ..wire::Play::default() } });
+        let mut catalog = Catalog::from_wire(said);
+        assert_eq!(catalog.people.len(), 3);
+        assert!(catalog.people[2].outside);
+        let live_who = catalog.live.last().expect("live").who;
+        assert_eq!(catalog.people[live_who].name, "ServerOnly");
+        catalog.welcome(&[wire::Person { id: 999, player: Some(99), name: "Extra".into(), pp: 1000, ..wire::Person::default() }]);
+        assert_eq!(catalog.people.len(), 4);
+        assert_eq!(catalog.people[live_who].name, "ServerOnly");
+        catalog.farewell();
+        assert_eq!(catalog.people.len(), 3);
+        assert_eq!(catalog.people[live_who].name, "ServerOnly");
     }
 }

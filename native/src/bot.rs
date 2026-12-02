@@ -193,16 +193,46 @@ pub struct Worn {
     pub stage: u8,
     #[serde(default)]
     pub title: Option<BadgeTier>,
+    #[serde(default)]
+    pub title_tint: Option<usize>,
+    #[serde(default)]
+    pub title_stage: u8,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+struct TitleTint {
+    #[serde(default)]
+    rank: Option<usize>,
+    #[serde(default)]
+    stage: u8,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
 struct WornList {
     #[serde(default)]
     badges: std::collections::HashMap<String, Worn>,
+    #[serde(default)]
+    title_tints: std::collections::HashMap<String, TitleTint>,
 }
 
 pub fn worn_of(text: &str) -> std::collections::HashMap<i64, Worn> {
-    serde_json::from_str::<WornList>(text).map(|list| list.badges.into_iter().filter_map(|(player, worn)| Some((player.parse().ok()?, worn))).collect()).unwrap_or_default()
+    let Ok(list) = serde_json::from_str::<WornList>(text) else {
+        return std::collections::HashMap::new();
+    };
+    let mut out: std::collections::HashMap<i64, Worn> = list
+        .badges
+        .into_iter()
+        .filter_map(|(player, worn)| Some((player.parse().ok()?, worn)))
+        .collect();
+    for (player, tint) in list.title_tints {
+        let Ok(id) = player.parse::<i64>() else { continue; };
+        let entry = out.entry(id).or_default();
+        entry.title_tint = tint.rank;
+        if tint.stage > 0 {
+            entry.title_stage = tint.stage;
+        }
+    }
+    out
 }
 
 pub fn badges(server: &str, token: &str, device: &str, players: &[i64]) -> Result<std::collections::HashMap<i64, Worn>, Refused> {
@@ -547,9 +577,16 @@ fn kept_community() -> &'static std::sync::Mutex<HashMap<String, (String, crate:
 }
 
 pub fn community(server: &str, token: &str, name: &str, chat: Option<i64>) -> Result<crate::community::wire::Community, Refused> {
-    let whose = format!("{server}\n{token}\n{chat:?}");
+    community_scoped(server, token, name, chat, false)
+}
+
+pub fn community_scoped(server: &str, token: &str, name: &str, chat: Option<i64>, server_scope: bool) -> Result<crate::community::wire::Community, Refused> {
+    let whose = format!("{server}\n{token}\n{chat:?}\n{server_scope}");
     twice(|| {
         let mut request = client()?.get(format!("{server}/render/community")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token);
+        if server_scope {
+            request = request.query(&[("scope", "server")]);
+        }
         if let Some(chat) = chat {
             request = request.query(&[("chat", chat)]);
         }
@@ -1392,6 +1429,9 @@ mod tests {
         assert_eq!((worn[&7].rank, worn[&7].stage, worn[&7].title.as_ref().map(|title| title.name.as_str())), (Some(2), 3, Some("Комиссар")));
         assert!(worn[&9].rank.is_none() && worn[&9].title.is_none());
         assert!(worn_of("not json").is_empty());
+        let tinted = worn_of(r#"{"badges": {"7": {"rank": 1, "stage": 2}}, "title_tints": {"7": {"rank": 1, "stage": 2}, "11": {"rank": 2, "stage": 4}}}"#);
+        assert_eq!((tinted[&7].title_tint, tinted[&7].title_stage), (Some(1), 2));
+        assert_eq!((tinted[&11].rank, tinted[&11].title_tint, tinted[&11].title_stage), (None, Some(2), 4));
     }
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -656,7 +656,12 @@ fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> 
     let face = chronicle::ring_in(ground, you, side, 1.0, 3.0, screen::online_ring(online));
     let banner = container(face).width(Length::Fill).height(196.0).center_x(Length::Fill).center_y(196.0).id("profile-cover");
     let mut heading = column![
-        text(you.name.clone()).font(theme::SANS_SEMI).size(28.0).wrapping(text::Wrapping::None).color(ui::faded(INK)),
+        screen::with_mark(
+            ground,
+            you,
+            container(ui::marquee(vec![ui::piece(you.name.clone(), theme::SANS_SEMI, 28.0, screen::name_colour(ground, you, INK))]).width(Length::Shrink)).max_width(210.0),
+            24.0,
+        ),
     ]
     .spacing(6)
     .align_x(iced::alignment::Horizontal::Center)
@@ -1302,7 +1307,7 @@ fn titles<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> {
 }
 
 pub fn wear_button<'a>(ground: &Ground<'a>, you: &crate::community::Person, title: &Title) -> Element<'a, Message> {
-    if ground.section != crate::community_screen::Section::Titles || ground.person.is_some() {
+    if ground.section != crate::community_screen::Section::Titles {
         return Space::new().width(0.0).into();
     }
     wear_button_anywhere(ground, you, title)

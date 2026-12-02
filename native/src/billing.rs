@@ -576,6 +576,7 @@ pub fn tier_name(raw: &str, words: &Words) -> String {
         "комиссар" | "commissar" => Some("billing-tier-commissar"),
         "советник" | "counselor" | "councilor" | "advisor" => Some("billing-tier-counselor"),
         "член президиума" | "presidium member" => Some("billing-tier-presidium"),
+        "создатель" | "creator" => Some("billing-tier-creator"),
         _ => None,
     };
     key.map_or_else(|| trimmed.to_owned(), |k| words.t(k))
@@ -752,10 +753,14 @@ pub fn wide(state: &State, signed_in: bool) -> bool {
     signed_in && !lapsed(state) && (state.changing || state.subscription().is_none_or(|held| !held.access && !state.waiting())) && state.plans.as_ref().is_some_and(|plans| !plans.is_empty())
 }
 
+fn is_complimentary(held: &Subscription) -> bool {
+    held.plan.periodicity == "LIFETIME" || held.plan.amount.parse::<f64>().unwrap_or(0.0) <= 0.0
+}
+
 fn head<'a>(state: &State, held: &'a Subscription, words: &'a Words) -> Element<'a, Message> {
     let (said, ink, fill) = badge(held, words);
     let mut line = row![crate::badge::mark(Some(state.rank_of(&held.plan)), state.stage(), 26.0), text(plan_name_for(&held.plan, words)).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)), pill(said, ink, fill), ui::grow()].spacing(12).align_y(iced::Center);
-    if held.access {
+    if held.access && !is_complimentary(held) {
         line = line.push(text(price(&held.plan, words)).font(theme::SANS_SEMI).size(17.0).color(ui::faded(INK))).push(text(period(&held.plan, words)).font(theme::SANS).size(14.0).color(ui::faded(MUTED)));
     }
     line.into()
@@ -784,12 +789,14 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64) 
     match state.subscription() {
         Some(held) if held.access && !state.changing && !state.waiting() => {
             let active = held.state == "active";
+            let complimentary = is_complimentary(held);
             body = body.push(head(state, held, words));
             let date = until(held, words, now);
-            body = body.push(told(match (active, date.is_empty()) {
-                (true, true) => words.t("billing-renews-plain"),
-                (false, true) => words.t("billing-ends-plain"),
-                (active, false) => words.with(if active { "billing-paid-renews" } else { "billing-ends-cancelled" }, &[("date", date)]),
+            body = body.push(told(match (active, date.is_empty(), held.plan.periodicity == "LIFETIME") {
+                (true, true, true) => words.t("billing-lifetime"),
+                (true, true, false) => words.t("billing-renews-plain"),
+                (false, true, _) => words.t("billing-ends-plain"),
+                (active, false, _) => words.with(if active { "billing-paid-renews" } else { "billing-ends-cancelled" }, &[("date", date)]),
             }));
             if let Some(span) = span(held, words, now) {
                 body = body.push(span);
@@ -798,12 +805,12 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64) 
                 body = body.push(text(words.n("billing-carried", (held.carried_seconds / 86_400) as u64)).font(theme::SANS).size(14.0).color(ui::faded(MUTED)));
             }
             let mut foot = row![].spacing(8).align_y(iced::Center);
-            if active && state.asking {
+            if active && !complimentary && state.asking {
                 foot = foot.push(ui::primary(words.t(if state.cancelling { "billing-cancelling" } else { "billing-cancel-yes" }), (!state.cancelling).then_some(Message::Cancel))).push(ui::quiet(words.t("billing-cancel-keep"), Some(Message::AskCancel(false))));
-            } else if active {
+            } else if active && !complimentary {
                 foot = foot.push(button(text(words.t("billing-cancel")).font(theme::SANS_SEMI).size(14.0)).padding([10, 14]).style(ui::button_faded(theme::danger_words)).on_press(Message::AskCancel(true)));
             }
-            if !state.asking && state.plans.as_ref().is_some_and(|plans| !plans.is_empty()) {
+            if !state.asking && !complimentary && state.plans.as_ref().is_some_and(|plans| !plans.is_empty()) {
                 foot = foot.push(outlined(words.t("billing-change"), Some(Message::Change(true))));
             }
             body = body.push(foot.push(ui::grow()).push(close()));

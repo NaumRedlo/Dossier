@@ -122,7 +122,10 @@ impl Main {
             self.circle(48.0, false),
             {
                 let worn = self.billing.badge().filter(|_| self.signed_in());
-                let mut named = row![text(title).font(theme::SANS_SEMI).size(17.0).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(5).align_y(iced::Center);
+                let name_ink = worn
+                    .filter(|badge| badge.show_badge && badge.tier.rank.is_some())
+                    .map_or(INK, |badge| crate::badge::name_colour(badge.tier.rank, badge.stage));
+                let mut named = row![text(title).font(theme::SANS_SEMI).size(17.0).wrapping(text::Wrapping::None).color(ui::faded(name_ink))].spacing(5).align_y(iced::Center);
                 if let Some(badge) = worn.filter(|badge| badge.show_badge) {
                     named = named.push(crate::badge::mark(badge.tier.rank, badge.stage, 20.0));
                 }
@@ -139,9 +142,24 @@ impl Main {
         ]
         .spacing(14)
         .align_y(iced::Center);
+        let donate = || -> Element<'_, Message> {
+            let k = ui::fade();
+            let rule = container(Space::new().width(Length::Fill).height(1.0)).style(move |_| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k))),
+                ..container::Style::default()
+            });
+            let line = row![
+                crate::glyphs::glyph(crate::glyphs::Icon::Heart, 14.0, ACCENT),
+                container(text(w.t("donate-title")).font(theme::SANS).size(14.0).color(ui::faded(MUTED))).width(Length::Fill),
+                billing::outlined(w.t("donate-action"), Some(Message::OpenDonate)),
+            ]
+            .spacing(10)
+            .align_y(iced::Center);
+            column![rule, line].spacing(14).into()
+        };
         if !self.signed_in() {
             top = top.push(ui::primary(w.t("sign-in"), Some(Message::SignIn)));
-            return container(top).padding(22).into();
+            return container(column![top, donate()].spacing(16)).padding(22).into();
         }
         top = top.push(ui::link(w.t("sign-out"), Message::SignOut));
         let open = Message::Billing(billing::Message::Open);
@@ -163,10 +181,12 @@ impl Main {
                     lines = lines.push(billing::bar(fraction, if held.state == "active" { theme::NOTICE_SUCCESS } else { theme::NOTICE_INFO }));
                 }
                 let date = billing::until(held, w, self.now_unix);
-                let told = match (held.state == "active", date.is_empty()) {
-                    (true, true) => w.t("billing-renews-plain"),
-                    (false, true) => w.t("billing-ends-plain"),
-                    (active, false) => w.with(if active { "billing-paid-until" } else { "billing-ends" }, &[("date", date)]),
+                let lifetime = held.plan.periodicity == "LIFETIME" && date.is_empty();
+                let told = match (held.state == "active", date.is_empty(), lifetime) {
+                    (true, true, true) => w.t("billing-lifetime"),
+                    (true, true, false) => w.t("billing-renews-plain"),
+                    (false, true, _) => w.t("billing-ends-plain"),
+                    (active, false, _) => w.with(if active { "billing-paid-until" } else { "billing-ends" }, &[("date", date)]),
                 };
                 lines = lines.push(row![container(text(told).font(theme::SANS).size(14.0).color(ui::faded(INK))).width(Length::Fill), billing::outlined(w.t("billing-manage"), Some(open))].spacing(10).align_y(iced::Center));
             }
@@ -176,6 +196,7 @@ impl Main {
                 lines = lines.push(row![container(text(said).font(theme::SANS_SEMI).size(16.0).color(ui::faded(if tone == billing::Tone::Bad { ACCENT } else { INK }))).width(Length::Fill), action].spacing(10).align_y(iced::Center));
             }
         }
+        lines = lines.push(donate());
         container(lines).padding(22).into()
     }
 
@@ -317,6 +338,11 @@ impl Main {
                 Pairing::Waiting { link, .. } | Pairing::Linking { link, .. } => iced::clipboard::write(link.clone()),
                 _ => Task::none(),
             },
+            Message::OpenDonate => {
+                self.menu_open = self.menu_open.clone().go(false, self.now);
+                let _ = crate::links::open("https://app.lava.top/naumredlo?tabId=donate");
+                Task::none()
+            }
             Message::LaterSignIn => {
                 self.pairing = Pairing::Idle;
                 Task::none()

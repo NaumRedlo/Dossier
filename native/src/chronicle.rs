@@ -420,9 +420,17 @@ fn blend(tint: Color, share: f32, alpha: f32) -> Color {
 fn title_and_version(ground: &Ground<'_>, map: usize) -> (String, String) {
     let whole = map_title(ground, map);
     match whole.rfind(" [") {
-        Some(at) if whole.ends_with(']') => (whole[..at].to_owned(), whole[at..].to_owned()),
+        Some(at) if whole.ends_with(']') => (whole[..at].to_owned(), whole[at + 2..whole.len() - 1].to_owned()),
         _ => (whole, String::new()),
     }
+}
+
+fn map_pieces(title: String, version: String) -> Vec<ui::Piece> {
+    let mut pieces = vec![ui::piece(title, theme::SANS, 13.5, INK)];
+    if !version.is_empty() {
+        pieces.push(ui::piece(version, theme::SANS, 13.5, MUTED).after(5.0));
+    }
+    pieces
 }
 
 fn chip<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
@@ -479,11 +487,12 @@ fn when_text(ground: &Ground<'_>, at: i64) -> String {
 }
 
 fn name_line<'a>(ground: &Ground<'a>, person: &Person, who: usize, at: i64) -> Element<'a, Message> {
+    let base = screen::name_colour(ground, person, INK);
     let name = button(text(person.name.clone()).font(theme::SANS_SEMI).size(14.5).wrapping(text::Wrapping::None))
         .padding(0)
-        .style(ui::button_faded(|_, status| button::Style {
+        .style(ui::button_faded(move |_, status| button::Style {
             background: None,
-            text_color: if matches!(status, button::Status::Hovered | button::Status::Pressed) { ACCENT } else { INK },
+            text_color: if matches!(status, button::Status::Hovered | button::Status::Pressed) { ACCENT } else { base },
             border: Border::default(),
             shadow: Shadow::default(),
             snap: true,
@@ -542,7 +551,7 @@ fn journal_row<'a>(ground: &Ground<'a>, event: &Event<'a>, table: Table) -> Opti
             let pp = (play.passed && play.pp >= 0.5).then(|| format!("{} PP", screen::decimal(w, play.pp, 0)));
             let press = Scored::of(catalog, play.who, &play.more, play.passed).map_or(Message::Person(Some(play.who)), |scored| Message::Read(Reading::Score(scored)));
             let (title, version) = title_and_version(ground, play.map);
-            let under = ui::marquee(vec![ui::piece(title, theme::SANS, 13.5, INK), ui::piece(version, theme::SANS, 13.5, MUTED)]);
+            let under = ui::marquee(map_pieces(title, version));
             (shell(cover_box(ground, play.map, table, Some(grade_chip(&grade))), name_line(ground, person, play.who, event.at), under.into(), play_right(ground, pp, play.accuracy, &play.mods), table), press, None)
         }
         Item::Happened(happened) => {
@@ -551,7 +560,7 @@ fn journal_row<'a>(ground: &Ground<'a>, event: &Event<'a>, table: Table) -> Opti
                 Kind::Render { accuracy, mods } => {
                     let map = happened.map?;
                     let (title, version) = title_and_version(ground, map);
-                    let under = ui::marquee(vec![ui::piece(title, theme::SANS, 13.5, INK), ui::piece(version, theme::SANS, 13.5, MUTED)]);
+                    let under = ui::marquee(map_pieces(title, version));
                     let badge = chip(glyph(Icon::Film, 12.0, MUTED));
                     (shell(cover_box(ground, map, table, Some(badge)), name_line(ground, person, happened.who, event.at), under.into(), play_right(ground, None, *accuracy, mods), table), Message::Person(Some(happened.who)), None)
                 }
@@ -563,7 +572,7 @@ fn journal_row<'a>(ground: &Ground<'a>, event: &Event<'a>, table: Table) -> Opti
                     let press = Scored::of(catalog, happened.who, more, true).map_or(Message::Toggle(key), |scored| Message::Read(Reading::Score(scored)));
                     let lead = tile(table.cover.0, table.cover.1, CORAL, Icon::Star);
                     let (title, version) = title_and_version(ground, map);
-                    let under = sentence(w.t("event-top"), vec![ui::piece(title, theme::SANS, 13.5, INK), ui::piece(version, theme::SANS, 13.5, MUTED)]);
+                    let under = sentence(w.t("event-top"), map_pieces(title, version));
                     (shell(lead, name_line(ground, person, happened.who, event.at), under, right.into(), table), press, details)
                 }
                 Kind::Title(code) => {
@@ -1180,15 +1189,21 @@ impl<M> iced::widget::canvas::Program<M> for Arc {
         let radius = bounds.width.min(bounds.height) / 2.0 - self.band / 2.0 - 1.0;
         let a = self.alpha;
         frame.stroke(&Path::circle(centre, radius), Stroke::default().with_color(Color::from_rgba(0.243, 0.188, 0.204, a)).with_width(self.band));
-        let arc = Path::new(|b| {
-            b.arc(iced::widget::canvas::path::Arc {
-                center: centre,
-                radius,
-                start_angle: iced::Radians(-std::f32::consts::FRAC_PI_2),
-                end_angle: iced::Radians(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * self.share.clamp(0.0, 1.0)),
+        let share = self.share.clamp(0.0, 1.0);
+        let paint = Color { a: self.colour.a * a, ..self.colour };
+        if share >= 0.999 {
+            frame.stroke(&Path::circle(centre, radius), Stroke::default().with_color(paint).with_width(self.band));
+        } else if share > 0.002 {
+            let arc = Path::new(|b| {
+                b.arc(iced::widget::canvas::path::Arc {
+                    center: centre,
+                    radius,
+                    start_angle: iced::Radians(-std::f32::consts::FRAC_PI_2),
+                    end_angle: iced::Radians(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * share),
+                });
             });
-        });
-        frame.stroke(&arc, Stroke::default().with_color(Color { a: self.colour.a * a, ..self.colour }).with_width(self.band).with_line_cap(iced::widget::canvas::LineCap::Round));
+            frame.stroke(&arc, Stroke::default().with_color(paint).with_width(self.band).with_line_cap(iced::widget::canvas::LineCap::Round));
+        }
         vec![frame.into_geometry()]
     }
 }
@@ -1213,10 +1228,26 @@ fn me_card<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
     let in_group = at.and_then(|at| ground.catalog.ranked(Board::Pp).iter().position(|x| *x == at)).map(|x| x + 1);
     let f = ui::tally(ground.section_t, 0.1);
     let coral = Color::from_rgb(0.941, 0.408, 0.408);
+    let place_w = match in_group {
+        Some(_) if wide >= ME_LABELLED => 68.0,
+        Some(_) => 44.0,
+        None => 0.0,
+    };
+    let mark_w = if screen::mark_of(ground, you).is_some() { 22.0 } else { 0.0 };
+    let flag_w = if !you.country.is_empty() { 28.0 } else { 0.0 };
+    let name_max = (wide - 32.0 - ME_FACE - 12.0 - place_w - mark_w - flag_w).max(40.0);
     let mut head = row![
         ring(ground, you, ME_FACE, share, 3.0),
         column![
-            row![ui::marquee(vec![ui::piece(you.name.clone(), theme::SANS_SEMI, 16.0, INK)]).width(Length::Shrink), screen::flag(ground, &you.country, 11.0)]
+            row![
+                screen::with_mark(
+                    ground,
+                    you,
+                    container(ui::marquee(vec![ui::piece(you.name.clone(), theme::SANS_SEMI, 16.0, screen::name_colour(ground, you, INK))]).width(Length::Shrink)).max_width(name_max),
+                    15.0,
+                ),
+                screen::flag(ground, &you.country, 11.0),
+            ]
             .spacing(7)
             .align_y(iced::Center),
             screen::title_line(ground, you, 12.0),

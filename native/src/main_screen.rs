@@ -205,6 +205,7 @@ pub enum Message {
     SoakOver,
     EveryoneAgain,
     OpenTelegram,
+    OpenDonate,
     CopyLink,
     Rescaled(f32),
     LaterSignIn,
@@ -3470,6 +3471,7 @@ impl Main {
             | Message::Poll
             | Message::Polled(..)
             | Message::OpenTelegram
+            | Message::OpenDonate
             | Message::CopyLink
             | Message::LaterSignIn
             | Message::SignOut
@@ -4170,7 +4172,7 @@ impl Main {
                         self.enter_section(crate::community_screen::Section::Boards, now);
                     }
                     C::Person(Some(at)) => {
-                        if self.read_over_person && self.community_reading.is_some() && self.read_fade.value() {
+                        if self.community_reading.is_some() && self.read_fade.value() {
                             self.read_fade.go_mut(false, now);
                         }
                         self.person_at = now;
@@ -4891,7 +4893,7 @@ impl Main {
                 if let maps::Step::Done(map) = &step {
                     let map = map.clone();
                     self.fetching.remove(at);
-                    self.announce(notices::Mark::Done, self.words.t("map-fetched"), format!("{} — {}", map.artist, map.title), format!("[{}]", map.version), hash.clone(), notices::Link::None);
+                    self.announce(notices::Mark::Done, self.words.t("map-fetched"), format!("{} — {}", map.artist, map.title), map.version.clone(), hash.clone(), notices::Link::None);
                     if let Some(library) = &mut self.library {
                         for entry in library.entries.iter_mut().filter(|e| e.map_hash == hash) {
                             entry.map = Some(map.clone());
@@ -7790,7 +7792,7 @@ impl Main {
         let ring = 0.0;
         let _ = pressable;
         let face: Element<'_, Message> = match (&self.avatar, self.signed_in()) {
-            (Some(handle), _) => image(handle.clone()).content_fit(ContentFit::Cover).width(side).height(side).border_radius(side / 2.0).opacity(ui::fade()).into(),
+            (Some(handle), _) => image(crate::crops::circle(handle)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
             (None, true) => {
                 let letter = self
                     .account

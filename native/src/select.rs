@@ -852,7 +852,7 @@ impl Main {
         let w = &self.words;
         let height = 60.0;
         let title = match self.group {
-            Group::Players => entry.title().map(|title| match &entry.map { Some(map) => format!("{title} [{}]", map.version), None => title }).unwrap_or_else(|| w.t("unknown-map")),
+            Group::Players => entry.title().map(|title| match &entry.map { Some(map) => format!("{title}  {}", map.version), None => title }).unwrap_or_else(|| w.t("unknown-map")),
             Group::Maps => entry.player.clone(),
             Group::Flat => entry.title().unwrap_or_else(|| w.t("unknown-map")),
             Group::Days => format!("{}  {}", entry.player, entry.title().unwrap_or_default()),
@@ -939,17 +939,11 @@ impl Main {
     }
 
     fn player_face<'a>(&'a self, player: &str, side: f32) -> Element<'a, Message> {
-        let fill = ui::faded(Color::from_rgb(0.29, 0.196, 0.212));
-        let round = move |_: &Theme| container::Style {
-            background: Some(Background::Color(fill)),
-            border: Border { radius: (side / 2.0).into(), ..Border::default() },
-            ..container::Style::default()
-        };
         match self.shared_avatar(player).and_then(|avatar| self.news_pictures.get(avatar)) {
-            Some(picture) => container(image(picture.clone()).content_fit(ContentFit::Cover).width(side).height(side).border_radius(side / 2.0).opacity(ui::fade())).center(side).style(round).into(),
+            Some(picture) => image(crate::crops::circle(picture)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
             None => {
                 let initial = player.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-                container(text(initial).font(theme::SANS_SEMI).size(15.0).color(ui::faded(INK))).center(side).style(round).into()
+                ui::disc(&initial, false, side)
             }
         }
     }

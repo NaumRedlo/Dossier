@@ -905,7 +905,7 @@ impl Main {
     fn face<'a>(&'a self, face: Option<&Face>, side: f32) -> Element<'a, Outer> {
         let name = face.map_or("", |face| face.name.as_str());
         match face.and_then(|face| self.news_pictures.get(&face.avatar)) {
-            Some(handle) => image(handle.clone()).content_fit(ContentFit::Cover).width(side).height(side).border_radius(side / 2.0).opacity(ui::fade()).into(),
+            Some(handle) => image(crate::crops::circle(handle)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
             None => ui::disc(&first_letter(name), false, side),
         }
     }

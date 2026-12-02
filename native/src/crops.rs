@@ -4,9 +4,11 @@ use iced::advanced::image::Id;
 use iced::widget::image::Handle;
 
 const KEPT: usize = 256;
+const CIRCLE_KEPT: usize = 512;
 
 thread_local! {
     static CROPS: std::cell::RefCell<HashMap<(Id, u32, u32), Handle>> = std::cell::RefCell::new(HashMap::new());
+    static CIRCLES: std::cell::RefCell<HashMap<Id, Handle>> = std::cell::RefCell::new(HashMap::new());
 }
 
 pub fn region(source: (u32, u32), wide: f32, high: f32) -> (u32, u32, u32, u32) {
@@ -142,6 +144,74 @@ pub fn sunk(handle: &Handle, wide: f32, high: f32, dim: u8, ground: [u8; 3]) -> 
             kept.remove(0);
         }
         kept.push((key, made.clone()));
+    });
+    made
+}
+
+fn mask_circle(pixels: &mut [u8], side: u32) {
+    let size = side as f32;
+    let centre = size / 2.0;
+    let feather = (size / 128.0).clamp(1.0, 2.0);
+    let radius = (centre - 0.5 - feather * 0.5).max(0.5);
+    let edge = radius + feather * 0.5;
+    for row in 0..side {
+        let dy = row as f32 + 0.5 - centre;
+        let dy2 = dy * dy;
+        for column in 0..side {
+            let dx = column as f32 + 0.5 - centre;
+            let dist = (dx * dx + dy2).sqrt();
+            let seen = ((edge - dist) / feather).clamp(0.0, 1.0);
+            if seen < 1.0 {
+                let at = ((row * side + column) * 4 + 3) as usize;
+                pixels[at] = (f32::from(pixels[at]) * seen).round() as u8;
+            }
+        }
+    }
+}
+
+pub fn circle(handle: &Handle) -> Handle {
+    let id = handle.id();
+    if let Some(kept) = CIRCLES.with(|circles| circles.borrow().get(&id).cloned()) {
+        return kept;
+    }
+    let decoded: Option<(u32, u32, Vec<u8>)> = match handle {
+        Handle::Rgba { width, height, pixels, .. } => {
+            if *width == 0 || *height == 0 || pixels.len() < (*width as usize) * (*height as usize) * 4 {
+                None
+            } else {
+                Some((*width, *height, pixels.to_vec()))
+            }
+        }
+        Handle::Bytes(_, bytes) => ::image::load_from_memory(bytes).ok().map(|img| {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            (w, h, rgba.into_raw())
+        }),
+        Handle::Path(_, path) => ::image::open(path).ok().map(|img| {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            (w, h, rgba.into_raw())
+        }),
+    };
+    let Some((width, height, pixels)) = decoded else {
+        return handle.clone();
+    };
+    let side = width.min(height);
+    let left = (width - side) / 2;
+    let top = (height - side) / 2;
+    let mut out = Vec::with_capacity((side as usize) * (side as usize) * 4);
+    for row in top..top + side {
+        let from = ((row * width + left) * 4) as usize;
+        out.extend_from_slice(&pixels[from..from + (side as usize) * 4]);
+    }
+    mask_circle(&mut out, side);
+    let made = Handle::from_rgba(side, side, out);
+    CIRCLES.with(|circles| {
+        let mut circles = circles.borrow_mut();
+        if circles.len() >= CIRCLE_KEPT {
+            circles.clear();
+        }
+        circles.insert(id, made.clone());
     });
     made
 }
@@ -319,5 +389,31 @@ mod tests {
     fn a_dimmed_cut_and_a_plain_cut_are_kept_apart() {
         let handle = solid(250);
         assert_ne!(first_level(&fitted(&handle, 4.0, 4.0, 0.0)), first_level(&shaded(&handle, 4.0, 4.0, 0.0)));
+    }
+
+    #[test]
+    fn a_circle_mask_is_symmetric_and_never_clips_at_its_poles() {
+        let handle = Handle::from_rgba(24, 16, vec![255u8; 24 * 16 * 4]);
+        let masked = circle(&handle);
+        let Handle::Rgba { width, height, pixels, .. } = masked else { panic!("a raw handle") };
+        assert_eq!((width, height), (16, 16), "non-square avatars are centre-cropped to a square");
+        let alpha = |x: u32, y: u32| pixels[((y * width + x) * 4 + 3) as usize];
+        assert_eq!(alpha(8, 8), 255, "centre is opaque");
+        assert_eq!(alpha(0, 0), 0, "corners are transparent");
+        assert_eq!(alpha(width - 1, height - 1), 0);
+        // Outermost perimeter stays transparent so GPU quad edges never shave the 4 poles.
+        assert_eq!(alpha(width / 2, 0), 0);
+        assert_eq!(alpha(width / 2, height - 1), 0);
+        assert_eq!(alpha(0, height / 2), 0);
+        assert_eq!(alpha(width - 1, height / 2), 0);
+        // Four-way symmetry around the centre.
+        for y in 0..height {
+            for x in 0..width {
+                assert_eq!(alpha(x, y), alpha(width - 1 - x, y));
+                assert_eq!(alpha(x, y), alpha(x, height - 1 - y));
+                assert_eq!(alpha(x, y), alpha(y, x));
+            }
+        }
+        assert_eq!(circle(&handle).id(), circle(&handle).id(), "masked handle is cached");
     }
 }

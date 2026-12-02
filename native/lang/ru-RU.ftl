@@ -1432,7 +1432,6 @@ people-filter-all = Все
 people-filter-chat = Из беседы
 people-filter-friends = Из друзей
 people-filter-dossier = Из Dossier
-people-filter-online = В сети
 people-order = Порядок
 people-order-pp = по PP
 people-order-name = по имени

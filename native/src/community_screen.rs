@@ -37,11 +37,10 @@ pub enum PeopleFilter {
     Chat,
     Friends,
     Dossier,
-    Online,
 }
 
 impl PeopleFilter {
-    pub const ALL: [PeopleFilter; 5] = [PeopleFilter::All, PeopleFilter::Chat, PeopleFilter::Friends, PeopleFilter::Dossier, PeopleFilter::Online];
+    pub const ALL: [PeopleFilter; 4] = [PeopleFilter::All, PeopleFilter::Chat, PeopleFilter::Friends, PeopleFilter::Dossier];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -49,7 +48,6 @@ impl PeopleFilter {
             PeopleFilter::Chat => "people-filter-chat",
             PeopleFilter::Friends => "people-filter-friends",
             PeopleFilter::Dossier => "people-filter-dossier",
-            PeopleFilter::Online => "people-filter-online",
         }
     }
 
@@ -59,16 +57,11 @@ impl PeopleFilter {
             PeopleFilter::Chat => !person.outside,
             PeopleFilter::Friends => friend,
             PeopleFilter::Dossier => person.app,
-            PeopleFilter::Online => person.online,
         }
     }
 
-    pub fn takes_friend(self, friend: &Friend) -> bool {
-        match self {
-            PeopleFilter::All | PeopleFilter::Friends => true,
-            PeopleFilter::Chat | PeopleFilter::Dossier => false,
-            PeopleFilter::Online => friend.online,
-        }
+    pub fn takes_friend(self, _friend: &Friend) -> bool {
+        matches!(self, PeopleFilter::All | PeopleFilter::Friends)
     }
 }
 
@@ -457,13 +450,8 @@ const TURNING_LARGE: f32 = 26.0;
 const GRID_GAP: f32 = 10.0;
 const STAGE_ROOM: Padding = Padding { top: 8.0, right: 40.0, bottom: 28.0, left: 40.0 };
 
-fn smooth(from: f32, to: f32, k: f32) -> f32 {
-    let t = ((k - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 pub(crate) fn sheet_seen(k: f32) -> f32 {
-    smooth(0.2, 1.0, k).powf(2.2)
+    k.clamp(0.0, 1.0)
 }
 
 const SECTIONS: [Section; 9] = [Section::Profile, Section::Feed, Section::People, Section::Boards, Section::Titles, Section::Compare, Section::Pools, Section::Duels, Section::Balance];

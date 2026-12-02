@@ -2551,14 +2551,15 @@ impl<Message> canvas::Program<Message> for Disc {
         let mut frame = Frame::new(renderer, bounds.size());
         let side = bounds.width.min(bounds.height);
         let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let disc = Path::circle(centre, side / 2.0);
+        let radius = (side / 2.0 - 0.5).max(1.0);
+        let disc = Path::circle(centre, radius);
         if self.hatched {
             frame.fill(&disc, self.dimmed(Color::from_rgba(0.08, 0.035, 0.047, 0.9)));
             for step in 0..((side * 3.0 / 5.0) as i32) {
                 let x = -side + step as f32 * 5.0;
                 let a = Point::new(x, side);
                 let b = Point::new(x + side, 0.0);
-                if let Some((p, q)) = clip_to_circle(a, b, centre, side / 2.0 - 1.0) {
+                if let Some((p, q)) = clip_to_circle(a, b, centre, (radius - 1.0).max(0.5)) {
                     frame.stroke(&Path::line(p, q), Stroke::default().with_width(1.5).with_color(self.dimmed(Color { a: 0.55, ..MUTED })));
                 }
             }
@@ -2618,7 +2619,7 @@ impl<Message> canvas::Program<Message> for Ring {
         if self.alpha > 0.01 {
             let side = bounds.width.min(bounds.height);
             let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-            let ring = Path::circle(centre, side / 2.0 - 1.0);
+            let ring = Path::circle(centre, (side / 2.0 - 1.5).max(1.0));
             frame.stroke(&ring, Stroke::default().with_width(2.0).with_color(faded(Color { a: 0.55 * self.alpha, ..ACCENT })));
         }
         vec![frame.into_geometry()]
@@ -3408,12 +3409,26 @@ pub fn frame_mark<'a, Message: 'a>(k: f32, side: f32) -> Element<'a, Message> {
 
 pub struct Turning {
     alpha: f32,
+    shown: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Turned {
     born: Option<std::time::Instant>,
     seconds: f32,
+    fade: iced::Animation<bool>,
+    now: Option<std::time::Instant>,
+}
+
+impl Default for Turned {
+    fn default() -> Self {
+        Self {
+            born: None,
+            seconds: 0.0,
+            fade: iced::Animation::new(false).duration(crate::motion::STATE).easing(crate::motion::CURVE),
+            now: None,
+        }
+    }
 }
 
 impl<Message> canvas::Program<Message> for Turning {
@@ -3423,18 +3438,40 @@ impl<Message> canvas::Program<Message> for Turning {
         let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
             return None;
         };
-        let born = *state.born.get_or_insert(*now);
-        state.seconds = now.saturating_duration_since(born).as_secs_f32();
-        Some(canvas::Action::request_redraw())
+        if state.fade.value() != self.shown {
+            state.fade.go_mut(self.shown, *now);
+        }
+        state.now = Some(*now);
+        let k = state.fade.interpolate(0.0, 1.0, *now);
+        if self.shown || state.fade.is_animating(*now) || k > 0.001 {
+            let born = *state.born.get_or_insert(*now);
+            state.seconds = now.saturating_duration_since(born).as_secs_f32();
+            Some(canvas::Action::request_redraw())
+        } else {
+            state.born = None;
+            None
+        }
     }
 
     fn draw(&self, state: &Turned, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        vec![crate::intro::arc(renderer, bounds, state.seconds, self.alpha, (bounds.width / 9.0).clamp(1.5, 3.0))]
+        let k = match state.now {
+            Some(now) => state.fade.interpolate(0.0, 1.0, now),
+            None => 0.0,
+        };
+        let alpha = self.alpha * k;
+        if alpha <= 0.001 {
+            return Vec::new();
+        }
+        vec![crate::intro::arc(renderer, bounds, state.seconds, alpha, (bounds.width / 9.0).clamp(1.5, 3.0))]
     }
 }
 
 pub fn turning<'a, Message: 'a>(side: f32) -> Element<'a, Message> {
-    Canvas::new(Turning { alpha: fade() }).width(side).height(side).into()
+    turning_if(true, side)
+}
+
+pub fn turning_if<'a, Message: 'a>(shown: bool, side: f32) -> Element<'a, Message> {
+    Canvas::new(Turning { alpha: fade(), shown }).width(side).height(side).into()
 }
 
 pub const GRAB_SLOP: f32 = 6.0;

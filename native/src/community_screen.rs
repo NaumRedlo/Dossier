@@ -623,7 +623,7 @@ pub(crate) fn avatar_colour(name: &str) -> Color {
 pub(crate) fn round<'a>(handle: Option<&image::Handle>, initial: &str, side: f32, shown: f32) -> Element<'a, Message> {
     match handle {
         Some(handle) => {
-            let picture = image(handle.clone()).content_fit(iced::ContentFit::Cover).width(side).height(side).border_radius(side / 2.0).opacity(ui::fade() * shown);
+            let picture = image(crate::crops::circle(handle)).content_fit(iced::ContentFit::Cover).width(side).height(side).opacity(ui::fade() * shown);
             if shown >= 0.999 { picture.into() } else { stack![ui::disc(initial, false, side), picture].width(side).height(side).into() }
         }
         None => ui::disc(initial, false, side),
@@ -653,9 +653,22 @@ pub(crate) fn worn_of<'a>(ground: &Ground<'a>, person: &Person) -> Option<&'a cr
     ground.worn.get(&person.player?)
 }
 
+pub(crate) fn mark_of(ground: &Ground<'_>, person: &Person) -> Option<(usize, u8)> {
+    worn_of(ground, person)
+        .and_then(|worn| worn.rank.map(|rank| (rank, worn.stage.max(1))))
+        .or_else(|| crate::community::creator(person.osu_id).then_some((CREATOR_TIER, CREATOR_STAGE)))
+}
+
+pub(crate) fn name_colour(ground: &Ground<'_>, person: &Person, fallback: Color) -> Color {
+    match mark_of(ground, person) {
+        Some((rank, stage)) => crate::badge::name_colour(Some(rank), stage),
+        None => fallback,
+    }
+}
+
 pub(crate) fn with_mark<'a>(ground: &Ground<'a>, person: &Person, name: impl Into<Element<'a, Message>>, size: f32) -> Element<'a, Message> {
-    match worn_of(ground, person).filter(|worn| worn.rank.is_some()) {
-        Some(worn) => row![name.into(), crate::badge::mark(worn.rank, worn.stage, size)].spacing(5).align_y(iced::Center).into(),
+    match mark_of(ground, person) {
+        Some((rank, stage)) => row![name.into(), crate::badge::mark(Some(rank), stage, size)].spacing(5).align_y(iced::Center).into(),
         None => name.into(),
     }
 }
@@ -895,13 +908,10 @@ pub(crate) fn source_state<'a>(ground: &Ground<'a>, source: &str) -> Element<'a,
     let quiet = |words: String, colour: Color| -> Element<'a, Message> {
         button(ui::mono_small(words, colour)).padding(0).style(ui::button_faded(theme::bare)).on_press(Message::Refresh).into()
     };
-    if ground.loading.contains(source) {
-        return ui::turning(TURNING);
-    }
-    if ground.failed.contains(source) {
+    if ground.failed.contains(source) && !ground.loading.contains(source) {
         return quiet(w.t("news-failed"), ACCENT);
     }
-    Space::new().width(0.0).into()
+    ui::turning_if(ground.loading.contains(source), TURNING)
 }
 
 pub(crate) fn empty<'a>(words: String) -> Element<'a, Message> {
@@ -1384,14 +1394,19 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
         Someone::Friend(friend) if !friend.online => friend.seen.map(|_| ago(w, friend.minutes_away(ground.now_unix))).unwrap_or_default(),
         _ => String::new(),
     };
-    let said = text(one.name().to_owned()).font(theme::SANS_SEMI).size(19.0).wrapping(text::Wrapping::None).color(ui::faded(INK));
     let (supporter, level, osu_id) = match one {
         Someone::Member(_, person) => (person.supporter, person.support_level, person.osu_id),
         Someone::Friend(friend) => (friend.supporter, friend.support_level, friend.osu_id),
     };
+    let ink = match one {
+        Someone::Member(_, person) => name_colour(ground, person, INK),
+        Someone::Friend(_) if crate::community::creator(osu_id) => crate::badge::name_colour(Some(CREATOR_TIER), CREATOR_STAGE),
+        Someone::Friend(_) => INK,
+    };
+    let said = text(one.name().to_owned()).font(theme::SANS_SEMI).size(19.0).wrapping(text::Wrapping::None).color(ui::faded(ink));
     let mut name = row![match one {
-        _ if crate::community::creator(osu_id) => row![said, crate::badge::mark(Some(CREATOR_TIER), CREATOR_STAGE, 18.0)].spacing(5).align_y(iced::Center).into(),
         Someone::Member(_, person) => with_mark(ground, person, said, 17.0),
+        Someone::Friend(_) if crate::community::creator(osu_id) => row![said, crate::badge::mark(Some(CREATOR_TIER), CREATOR_STAGE, 18.0)].spacing(5).align_y(iced::Center).into(),
         Someone::Friend(_) => said.into(),
     }]
     .spacing(7)
@@ -1574,15 +1589,36 @@ pub(crate) fn ringed<'a>(ground: &Ground<'a>, person: &Person, side: f32, ring: 
     ring_around(face(ground, person, side), side, ring)
 }
 
+struct StatusRing {
+    colour: Color,
+    band: f32,
+}
+
+impl<M> iced::widget::canvas::Program<M> for StatusRing {
+    type State = ();
+
+    fn draw(&self, _: &(), renderer: &iced::Renderer, _: &Theme, bounds: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path, Stroke};
+        let mut frame = Frame::new(renderer, bounds.size());
+        if self.colour.a > 0.01 {
+            let centre = iced::Point::new(bounds.width / 2.0, bounds.height / 2.0);
+            let radius = (bounds.width.min(bounds.height) / 2.0 - self.band / 2.0 - 0.5).max(1.0);
+            frame.stroke(&Path::circle(centre, radius), Stroke::default().with_color(self.colour).with_width(self.band));
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 fn ring_around<'a>(face: Element<'a, Message>, side: f32, ring: Color) -> Element<'a, Message> {
-    let k = ui::fade();
-    container(face)
-        .padding(2)
-        .style(move |_| container::Style {
-            border: Border { color: crate::theme::outline(Color { a: ring.a * k, ..ring }), width: 2.0, radius: (side / 2.0 + 2.0).into() },
-            ..container::Style::default()
-        })
-        .into()
+    let outer = side + 4.0;
+    let colour = crate::theme::outline(Color { a: ring.a * ui::fade(), ..ring });
+    stack![
+        container(face).width(outer).height(outer).center(outer),
+        iced::widget::Canvas::new(StatusRing { colour, band: 2.0 }).width(outer).height(outer),
+    ]
+    .width(outer)
+    .height(outer)
+    .into()
 }
 
 pub(crate) struct Standings {
@@ -1715,7 +1751,7 @@ fn podium_card<'a>(ground: &Ground<'a>, list: &Standings, place: usize, who: usi
     let value_colour = if ground.standing == Standing::Adaptive { theme::HIT_100 } else { INK };
     let mut inside = column![
         ringed(ground, person, side, colour),
-        row![with_mark(ground, person, ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 16.0, INK)]).width(Length::Shrink), 16.0), flag(ground, &person.country, 11.0)].spacing(6).align_y(iced::Center),
+        row![with_mark(ground, person, container(ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 16.0, name_colour(ground, person, INK))]).width(Length::Shrink)).max_width(170.0), 16.0), flag(ground, &person.country, 11.0)].spacing(6).align_y(iced::Center),
         title_line(ground, person, 11.5),
         Space::new().height(4.0),
         row![text(said.value).font(theme::SANS_SEMI).size(if place == 1 { 22.0 } else { 19.0 }).wrapping(text::Wrapping::None).color(ui::faded(value_colour)), movement(ground, said.moved)].spacing(8).align_y(iced::Center),
@@ -1752,7 +1788,7 @@ fn board_row<'a>(ground: &Ground<'a>, list: &Standings, place: Option<usize>, wh
     let mut line = row![
         container(text(place.map_or_else(|| "—".to_owned(), |p| p.to_string())).font(theme::MONO_BOLD).size(14.0).color(ui::faded(if person.you { ACCENT } else { MUTED }))).width(30.0).align_x(iced::alignment::Horizontal::Center),
         ringed(ground, person, 36.0, online_ring(person.online)),
-        container(column![row![with_mark(ground, person, ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 15.0, if person.you { Color::from_rgb(0.941, 0.408, 0.408) } else { INK })]).width(Length::Shrink), 15.0), flag(ground, &person.country, 11.0)].spacing(7).align_y(iced::Center), under].spacing(2))
+        container(column![row![with_mark(ground, person, ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 15.0, name_colour(ground, person, if person.you { Color::from_rgb(0.941, 0.408, 0.408) } else { INK }))]).width(Length::Shrink), 15.0), flag(ground, &person.country, 11.0)].spacing(7).align_y(iced::Center), under].spacing(2))
             .width(Length::Fill)
             .clip(true),
     ]
@@ -1935,7 +1971,7 @@ fn comparing<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         let hint = if people.is_empty() { "compare-empty" } else { "compare-hint" };
         let mut alone = column![].spacing(14).align_x(iced::Center);
         if let Some(person) = people.first() {
-            alone = alone.push(ringed(ground, person, 64.0, Color::from_rgba(1.0, 1.0, 1.0, 0.22))).push(text(person.name.clone()).font(theme::SANS_SEMI).size(17.0).color(ui::faded(INK)));
+            alone = alone.push(ringed(ground, person, 64.0, Color::from_rgba(1.0, 1.0, 1.0, 0.22))).push(text(person.name.clone()).font(theme::SANS_SEMI).size(17.0).color(ui::faded(name_colour(ground, person, INK))));
         }
         alone = alone.push(empty(w.t(hint)));
         return rolled(page.push(container(alone).center_x(Length::Fill).padding(Padding::ZERO.top(24.0))).into());
@@ -1946,7 +1982,7 @@ fn comparing<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         let remove = button(text("✕").size(11.0).color(ui::faded(FAINT))).padding([2, 4]).style(ui::button_faded(theme::bare)).on_press(Message::CompareRemove(person.id));
         let whose = column![
             ringed(ground, person, 52.0, if person.you { theme::ACCENT } else { Color::from_rgba(1.0, 1.0, 1.0, 0.22) }),
-            row![with_mark(ground, person, ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 15.0, INK)]).width(Length::Shrink), 15.0), flag(ground, &person.country, 11.0)].spacing(6).align_y(iced::Center),
+            row![with_mark(ground, person, container(ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 15.0, name_colour(ground, person, INK))]).width(Length::Shrink)).max_width(140.0), 15.0), flag(ground, &person.country, 11.0)].spacing(6).align_y(iced::Center),
             remove,
         ]
         .spacing(6)
@@ -2251,7 +2287,15 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             let at = shown;
             shown += 1;
             list = list.push(ui::appearing(ui::appear(t, at * 2), || {
-                let head = text(w.t(rarity.key())).font(theme::SANS_SEMI).size(theme::BODY).color(ui::faded(rarity.colour()));
+                let head = container(
+                    text(w.t(rarity.key()))
+                        .font(theme::SANS_SEMI)
+                        .size(19.0)
+                        .wrapping(text::Wrapping::None)
+                        .color(ui::faded(rarity.colour())),
+                )
+                .center_x(Length::Fill)
+                .padding(Padding { top: 4.0, right: 0.0, bottom: 2.0, left: 0.0 });
                 let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title)).collect();
                 column![head, grid(cards, cols, GRID_GAP)].spacing(10).into()
             }));
@@ -2318,7 +2362,7 @@ pub(crate) fn profile_panel<'a>(ground: &Ground<'a>, at: usize) -> Element<'a, M
         let me = ground.person_dossier.or_else(|| if person.you { ground.catalog.me.as_ref() } else { None });
         let whose = crate::dossier::Whose { at, person, card: card.freshened(person), me };
         let close = ui::close_square(Some(Message::Person(None)), ui::CLOSE_SIDE);
-        let status: Element<'a, Message> = if ground.person_loading { ui::turning(TURNING) } else { Space::new().width(0.0).into() };
+        let status: Element<'a, Message> = ui::turning_if(ground.person_loading, TURNING);
         let head = row![status, ui::grow(), close].spacing(10).align_y(iced::Center);
         let cover = crate::dossier::cover_of(ground, whose.person, &whose.card);
         let page = container(column![head, crate::dossier::columns(ground, &whose, wide - 44.0, ground.person_t)].spacing(10)).padding(Padding { top: 12.0, right: 22.0, bottom: 16.0, left: 22.0 }).width(Length::Fill).height(Length::Fill).into();

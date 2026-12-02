@@ -550,6 +550,18 @@ fn closing_title_holders_keeps_the_original_dossier_return_point() {
     assert!(!main.person_fade.value());
 }
 
+#[test]
+fn opening_a_player_profile_from_a_title_sheet_closes_the_title_sheet() {
+    use crate::community_screen::{Message as C, Reading};
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-community-titles").unwrap();
+    let _ = main.update(super::Message::Community(C::Read(Reading::Title { code: "registered".into(), who: None })));
+    assert!(main.read_fade.value(), "title sheet opens");
+    assert!(!main.read_over_person, "opened from Titles tab, not over a profile");
+    let _ = main.update(super::Message::Community(C::Person(Some(0))));
+    assert!(main.person_fade.value(), "profile panel opens");
+    assert!(!main.read_fade.value(), "title sheet closes instead of staying on top of the profile");
+}
+
 #[cfg(feature = "gpu-tests")]
 #[test]
 fn long_replay_labels_leave_room_for_the_whole_accuracy() {

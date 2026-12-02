@@ -76,6 +76,19 @@ pub fn title_colour(rank: Option<usize>, stage: u8) -> Color {
     along(&stops(tint(rank), stage), 0.5)
 }
 
+pub fn name_colour(rank: Option<usize>, stage: u8) -> Color {
+    let (tier_hue, tier_sat, _) = hsl(tint(rank));
+    let (_, src_sat, light) = hsl(Color::from_rgb8(255, 170, 162));
+    let richer = match stage {
+        0 | 1 => 1.0,
+        2 => 1.2,
+        3 => 1.32,
+        _ => 1.45,
+    };
+    let sat = (src_sat * 0.6).max(tier_sat) * richer;
+    rgb(tier_hue, sat.min(1.0), light)
+}
+
 pub fn pixels(rank: Option<usize>, stage: u8) -> Vec<u8> {
     let letter = ui::letter();
     let (mask, held) = (letter.mask(), letter.side as usize);
@@ -144,7 +157,17 @@ pub fn picture(rank: Option<usize>, stage: u8) -> image::Handle {
 }
 
 pub fn mark<'a, Message: 'a>(rank: Option<usize>, stage: u8, size: f32) -> Element<'a, Message> {
-    image(picture(rank, stage)).width(size).height(size).filter_method(image::FilterMethod::Linear).opacity(ui::fade()).into()
+    iced::widget::container(
+        image(picture(rank, stage))
+            .width(size)
+            .height(size)
+            .content_fit(iced::ContentFit::Contain)
+            .filter_method(image::FilterMethod::Linear)
+            .opacity(ui::fade()),
+    )
+    .width(size)
+    .height(size)
+    .into()
 }
 
 #[cfg(test)]
@@ -204,5 +227,12 @@ mod tests {
         }
         assert_eq!(title_colour(None, 1), TINTS[0]);
         assert_eq!(picture(Some(9), 9).id(), picture(Some(4), 4).id(), "pictures are made once and kept");
+        for rank in 0..TINTS.len() {
+            let tinted = name_colour(Some(rank), 4);
+            let (hue, _, light) = hsl(tinted);
+            let base = hsl(TINTS[rank]).0;
+            assert!(((hue - base + 540.0) % 360.0 - 180.0).abs() < 2.0, "name tint matches tier hue at rank {rank}");
+            assert!(light > 0.75, "name tint stays light and readable on dark ground: {light}");
+        }
     }
 }

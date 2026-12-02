@@ -383,7 +383,7 @@ impl<'a, Message: 'a> From<Edged<'a, Message>> for Element<'a, Message> {
 pub const BRIM: f32 = 26.0;
 
 const BRIM_SOON: f32 = 8.0;
-const BRIM_STOPS: [(f32, f32); 7] = [(0.0, 1.0), (0.15, 0.961), (0.3, 0.84), (0.45, 0.656), (0.6, 0.439), (0.8, 0.16), (1.0, 0.0)];
+const BRIM_STOPS: [(f32, f32); 7] = [(0.0, 1.0), (0.12, 0.995), (0.28, 0.90), (0.46, 0.70), (0.64, 0.44), (0.82, 0.16), (1.0, 0.0)];
 
 pub fn brim_strength(under: f32) -> f32 {
     (under.abs() / BRIM_SOON).clamp(0.0, 1.0)
@@ -542,10 +542,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Brim<'_, Message> {
                 renderer.fill_quad(renderer::Quad { bounds: Rectangle { height: high, ..bounds }, ..renderer::Quad::default() }, iced::Background::Gradient(shade.into()));
             }
         } else {
-            draw_brim(renderer, Rectangle { height: high, ..bounds }, self.colour, top);
+            draw_brim(renderer, Rectangle { y: bounds.y - 1.0, height: high + 1.0, ..bounds }, self.colour, top);
         }
         if self.foot {
-            draw_edge(renderer, Rectangle { y: bounds.y + bounds.height - high, height: high, ..bounds }, self.colour, brim_strength(state.ahead) * self.fade, true);
+            draw_edge(renderer, Rectangle { y: bounds.y + bounds.height - high, height: high + 1.0, ..bounds }, self.colour, brim_strength(state.ahead) * self.fade, true);
         }
     }
 

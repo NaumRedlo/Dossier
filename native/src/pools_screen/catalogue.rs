@@ -102,7 +102,7 @@ pub(super) fn cover_stack<'a>(thumbs: &HashMap<String, image::Handle>, hashes: &
 
 pub(super) fn face<'a>(state: &'a State, name: &str) -> Element<'a, Message> {
     match state.faces.get(&name.to_lowercase()) {
-        Some(face) => image(crate::crops::fitted(face, FACE, FACE, FACE / 2.0)).width(FACE).height(FACE).content_fit(iced::ContentFit::Fill).opacity(ui::fade()).into(),
+        Some(face) => image(crate::crops::circle(face)).width(FACE).height(FACE).content_fit(iced::ContentFit::Cover).opacity(ui::fade()).into(),
         None => {
             let k = ui::fade();
             container(glyph(Icon::Person, 16.0, MUTED))

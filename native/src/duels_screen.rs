@@ -828,30 +828,68 @@ pub(crate) fn person<'a, M: 'a>(name: &str, side: f32) -> Element<'a, M> {
 
 pub(crate) fn player_face<'a, M: 'a>(name: &str, osu_id: Option<i64>, side: f32) -> Element<'a, M> {
     match osu_id.and_then(crate::mapper_faces::of_player) {
-        Some(handle) => iced::widget::image(handle).content_fit(iced::ContentFit::Cover).width(side).height(side).border_radius(side / 2.0).opacity(ui::fade()).into(),
+        Some(handle) => iced::widget::image(crate::crops::circle(&handle)).content_fit(iced::ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
         None => person(name, side),
     }
 }
 
 pub(crate) fn mapper_face<'a, M: 'a>(name: &str, beatmap: i64, side: f32) -> Element<'a, M> {
     match crate::mapper_faces::of(beatmap) {
-        Some(handle) => iced::widget::image(handle).content_fit(iced::ContentFit::Cover).width(side).height(side).border_radius(side / 2.0).opacity(ui::fade()).into(),
+        Some(handle) => iced::widget::image(crate::crops::circle(&handle)).content_fit(iced::ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
         None => face(name, side, 0.0),
     }
 }
 
+struct FaceDisc {
+    letter: String,
+    fill: Color,
+    edge: Color,
+    ring: f32,
+    ink: Color,
+}
+
+impl<M> iced::widget::canvas::Program<M> for FaceDisc {
+    type State = ();
+
+    fn draw(&self, _: &(), renderer: &iced::Renderer, _: &iced::Theme, bounds: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path, Stroke, Text};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let side = bounds.width.min(bounds.height);
+        let centre = iced::Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let outer = (side / 2.0 - 0.5).max(1.0);
+        let fill_r = (outer - self.ring).max(1.0);
+        frame.fill(&Path::circle(centre, fill_r), self.fill);
+        if self.ring > 0.0 {
+            let stroke_r = (outer - self.ring / 2.0).max(1.0);
+            frame.stroke(&Path::circle(centre, stroke_r), Stroke::default().with_color(self.edge).with_width(self.ring));
+        }
+        if !self.letter.is_empty() {
+            frame.fill_text(Text {
+                content: self.letter.clone(),
+                position: centre,
+                color: self.ink,
+                size: (side * 0.42).into(),
+                font: theme::SANS_SEMI,
+                align_x: iced::alignment::Horizontal::Center.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 fn face<'a, M: 'a>(name: &str, side: f32, ring: f32) -> Element<'a, M> {
-    let colour = fa(face_colour(name));
-    let edge = fa(theme::GROUND);
-    container(text(initial(name)).size(side * 0.42).font(theme::SANS_SEMI).color(fa(Color::WHITE)))
-        .center_x(side)
-        .center_y(side)
-        .style(move |_| container::Style {
-            background: Some(iced::Background::Color(colour)),
-            border: iced::Border { radius: (side / 2.0).into(), width: ring, color: edge },
-            ..container::Style::default()
-        })
-        .into()
+    iced::widget::Canvas::new(FaceDisc {
+        letter: initial(name),
+        fill: fa(face_colour(name)),
+        edge: fa(theme::GROUND),
+        ring,
+        ink: fa(Color::WHITE),
+    })
+    .width(side)
+    .height(side)
+    .into()
 }
 
 pub(crate) fn slab_faded() -> impl Fn(&iced::Theme) -> container::Style + 'static {

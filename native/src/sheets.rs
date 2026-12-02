@@ -3,7 +3,7 @@ use crate::button::{self, button};
 use iced::widget::{column, container, image, row, scrollable, stack, text, Space};
 use iced::{mouse, Background, Border, Color, Element, Length, Padding, Point, Radians, Rectangle, Renderer, Shadow, Theme};
 
-use crate::community::{wire, Person, Title};
+use crate::community::{wire, Person};
 use crate::community_screen::{self as screen, Ground, Message, Scored};
 use crate::glyphs::{glyph, Icon};
 use crate::lang::Words;
@@ -27,7 +27,7 @@ const SOFT_INK: Color = Color::from_rgb(0.886, 0.804, 0.792);
 const BOARD: f32 = 234.0;
 const LINE: f32 = 42.0;
 const GAP: f32 = 6.0;
-const EDGE: f32 = 22.0;
+const EDGE: f32 = 30.0;
 const TITLE_HIGH: f32 = 606.0;
 const TITLE_LEFT: f32 = 300.0;
 const GOLD: Color = theme::GRADE_S;
@@ -46,8 +46,6 @@ fn blend(over: Color, a: f32) -> Color {
     Color { r: base.r + (over.r - base.r) * a, g: base.g + (over.g - base.g) * a, b: base.b + (over.b - base.b) * a, a: ui::fade() }
 }
 
-const TRACK: Color = Color::from_rgb(0.122, 0.09, 0.098);
-
 fn well(k: f32, radius: f32) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.26 * k))),
@@ -62,43 +60,6 @@ fn caption<'a>(words: String) -> Element<'a, Message> {
 
 fn mono<'a>(words: String, size: f32, colour: Color, strong: bool) -> Element<'a, Message> {
     text(words).font(if strong { theme::MONO_BOLD } else { theme::MONO }).size(size).wrapping(text::Wrapping::None).color(ui::faded(colour)).into()
-}
-
-fn filled<'a>(colour: Color, high: f32) -> Element<'a, Message> {
-    let colour = tinted(colour, colour.a);
-    container(Space::new().height(high))
-        .width(Length::Fill)
-        .style(move |_| container::Style { background: Some(Background::Color(colour)), border: Border { radius: (high / 2.0).into(), ..Border::default() }, ..container::Style::default() })
-        .into()
-}
-
-fn bar<'a>(parts: &[(f32, Color)], high: f32) -> Element<'a, Message> {
-    let k = ui::fade();
-    let mut line = row![].spacing(2).height(high);
-    let mut used = 0u16;
-    for (share, colour) in parts {
-        let wide = ((share.clamp(0.0, 1.0) * 1000.0).round() as u16).min(1000 - used.min(1000));
-        if wide > 0 {
-            line = line.push(container(filled(*colour, high)).width(Length::FillPortion(wide)));
-            used += wide;
-        }
-    }
-    if used < 1000 {
-        line = line.push(Space::new().width(Length::FillPortion(1000 - used)));
-    }
-    container(line)
-        .width(Length::Fill)
-        .height(high)
-        .style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..TRACK })), border: Border { radius: (high / 2.0).into(), ..Border::default() }, ..container::Style::default() })
-        .into()
-}
-
-fn chip<'a>(words: String, colour: Color) -> Element<'a, Message> {
-    let edge = tinted(colour, 0.55);
-    container(mono(words, 11.0, colour, false))
-        .padding([1, 7])
-        .style(move |_| container::Style { border: crate::theme::edge(edge, 1.0, 6.0), ..container::Style::default() })
-        .into()
 }
 
 fn close<'a>() -> Element<'a, Message> {
@@ -212,7 +173,8 @@ fn board_line<'a>(ground: &Ground<'a>, said: &'a wire::BoardRow, by_score: bool,
     let w = ground.words;
     let k = ui::fade();
     let place = mono(format!("#{}", said.place), 12.0, screen::medal(said.place as usize).unwrap_or(FAINT), true);
-    let mut name = row![text(said.name.clone()).font(theme::SANS_SEMI).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(8).align_y(iced::Center);
+    let ink = ground.catalog.people.iter().find(|person| person.id == said.who).map_or(INK, |person| screen::name_colour(ground, person, INK));
+    let mut name = row![text(said.name.clone()).font(theme::SANS_SEMI).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(ink))].spacing(8).align_y(iced::Center);
     let mut mods = row![].spacing(3).align_y(iced::Center);
     for acronym in said.play.mods.iter().filter(|acronym| crate::modicons::shown(acronym)) {
         mods = mods.push(crate::modicons::badge(acronym, ROW_MOD, 1.0));
@@ -417,7 +379,7 @@ pub(crate) fn score<'a>(ground: &Ground<'a>, scored: &'a Scored) -> Element<'a, 
     };
     match (scored.map.beatmap, board) {
         (_, Some((beatmap, board))) => {
-            let turning: Element<'a, Message> = if ground.boards_waiting.contains(&beatmap) { ui::turning(TURNING) } else { Space::new().width(TURNING).height(TURNING).into() };
+            let turning: Element<'a, Message> = ui::turning_if(ground.boards_waiting.contains(&beatmap), TURNING);
             body = body.push(row![ui::grow(), turning]);
             body = body.push(ui::smooth(if board.rows.is_empty() { note(w.t("score-board-empty"), FAINT) } else { board_table(ground, board, chosen) }));
         }
@@ -446,13 +408,15 @@ impl<M> canvas::Program<M> for Dial {
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let outer = bounds.width.min(bounds.height) / 2.0;
+        let outer = (bounds.width.min(bounds.height) / 2.0 - 0.5).max(1.0);
         let radius = outer - self.band / 2.0;
         frame.fill(&Path::circle(centre, outer), self.disc);
         let stroke = |colour: Color| Stroke::default().with_color(colour).with_width(self.band).with_line_cap(canvas::LineCap::Round);
         frame.stroke(&Path::circle(centre, radius), stroke(self.track));
         let share = self.share.clamp(0.0, 1.0);
-        if share > 0.002 {
+        if share >= 0.999 {
+            frame.stroke(&Path::circle(centre, radius), stroke(self.colour));
+        } else if share > 0.002 {
             let start = -std::f32::consts::FRAC_PI_2;
             let arc = Path::new(|path| path.arc(canvas::path::Arc { center: centre, radius, start_angle: Radians(start), end_angle: Radians(start + std::f32::consts::TAU * share) }));
             frame.stroke(&arc, stroke(self.colour));
@@ -461,37 +425,9 @@ impl<M> canvas::Program<M> for Dial {
     }
 }
 
-struct RarityStrip {
-    first: usize,
-    last: usize,
-    of: usize,
-    tint: Color,
-    alpha: f32,
-}
-
-impl<M> canvas::Program<M> for RarityStrip {
-    type State = ();
-
-    fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let (wide, high) = (bounds.width, bounds.height);
-        let lane = 6.0;
-        let top = (high - lane) / 2.0;
-        let paint = |a: f32| Color { a: a * self.alpha, ..self.tint };
-        frame.fill(&Path::rounded_rectangle(Point::new(0.0, top), iced::Size::new(wide, lane), (lane / 2.0).into()), paint(0.22));
-        let of = self.of.max(1) as f32;
-        if self.first > 0 {
-            let from = (self.first - 1) as f32 / of * wide;
-            let to = (self.last as f32 / of * wide).max(from + lane);
-            frame.fill(&Path::rounded_rectangle(Point::new(0.0, top), iced::Size::new(to, lane), (lane / 2.0).into()), paint(0.45));
-            frame.fill(&Path::rounded_rectangle(Point::new(from, 0.0), iced::Size::new(to - from, high), (high / 2.0).min((to - from) / 2.0).into()), paint(1.0));
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
+#[cfg(test)]
 pub(crate) fn rarity_place(catalog: &crate::community::Catalog, code: &str) -> (usize, usize, usize) {
-    let held = |title: &Title| catalog.held.get(&title.code).copied().unwrap_or(0).max(catalog.holders(&title.code).len() as u32);
+    let held = |title: &crate::community::Title| catalog.held.get(&title.code).copied().unwrap_or(0).max(catalog.holders(&title.code).len() as u32);
     let total = catalog.titles.len();
     let Some(mine) = catalog.title_of(code).map(held) else {
         return (0, 0, total);
@@ -501,19 +437,11 @@ pub(crate) fn rarity_place(catalog: &crate::community::Catalog, code: &str) -> (
     (rarer + 1, rarer + same, total)
 }
 
-fn holder_card<'a>(ground: &Ground<'a>, at: usize, person: &'a Person, earned: Option<i64>, first: Option<i64>, chosen: bool) -> Element<'a, Message> {
+fn holder_card<'a>(ground: &Ground<'a>, at: usize, person: &'a Person, earned: Option<i64>, chosen: bool) -> Element<'a, Message> {
     let w = ground.words;
-    let mut name = row![text(person.name.clone()).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(6).align_y(iced::Center);
-    if person.you {
-        name = name.push(chip(w.t("score-you"), YOURS));
-    }
-    let second: Element<'a, Message> = match (earned, first) {
-        (Some(mine), Some(first)) if mine == first => chip(w.t("title-first"), GOLD),
-        (Some(mine), Some(first)) => caption(w.with("title-later", &[("days", w.span_days(((mine - first).max(0) as u64).div_ceil(86_400)))])),
-        _ => Space::new().height(15.0).into(),
-    };
+    let name = text(person.name.clone()).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(screen::name_colour(ground, person, INK)));
     let when = earned.map_or(String::new(), |at| w.day(at, ground.now_unix));
-    let inside = column![screen::face(ground, person, 52.0), container(name).clip(true), second, text(when).font(theme::SANS).size(12.5).color(ui::faded(MUTED))].spacing(6).align_x(iced::Center).width(Length::Fill);
+    let inside = column![screen::face(ground, person, 52.0), container(name).clip(true), text(when).font(theme::SANS).size(12.5).color(ui::faded(MUTED))].spacing(6).align_x(iced::Center).width(Length::Fill);
     let (edge, fill, wide) = match chosen {
         true => (GOLD, Some(Color::from_rgb(0.09, 0.071, 0.039)), 2.0),
         false => framed(false, person.you),
@@ -529,27 +457,36 @@ fn holder_card<'a>(ground: &Ground<'a>, at: usize, person: &'a Person, earned: O
 fn waiting_card<'a>(ground: &Ground<'a>, you: &'a Person) -> Element<'a, Message> {
     let w = ground.words;
     let k = ui::fade();
-    let name = row![text(you.name.clone()).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(INK)), chip(w.t("score-you"), YOURS)].spacing(6).align_y(iced::Center);
+    let name = text(you.name.clone()).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(screen::name_colour(ground, you, INK)));
     let inside = column![ui::fading(0.45, || screen::face(ground, you, 52.0)), container(name).clip(true), caption(w.t("title-not-yet"))].spacing(6).align_x(iced::Center).width(Length::Fill);
     container(inside)
         .padding([14, 10])
         .width(Length::Fill)
-        .style(move |_| container::Style { border: Border { color: crate::theme::outline(Color::from_rgba(0.353, 0.137, 0.149, k)), width: 1.0, radius: 14.0.into() }, ..container::Style::default() })
+        .style(move |_| container::Style { border: crate::theme::edge(Color::from_rgba(0.353, 0.137, 0.149, k), 1.0, 14.0), ..container::Style::default() })
         .into()
 }
 
-pub(crate) fn title_progress<'a>(w: &Words, current: u32, target: u32, colour: Color) -> Element<'a, Message> {
-    let capped = current.min(target);
-    let remaining = match target.saturating_sub(capped) {
-        0 => w.t("title-progress-pending"),
-        left => w.with("title-left", &[("n", w.lang().group(u64::from(left)))]),
+fn worn_line<'a>(ground: &Ground<'a>, you: &'a Person) -> Element<'a, Message> {
+    let w = ground.words;
+    let Some(worn) = ground.catalog.shown_title(you) else {
+        return caption(w.t("title-none-worn"));
     };
-    let share = if target > 0 { capped as f32 / target as f32 } else { 1.0 };
-    column![
-        row![mono(w.of(u64::from(capped), u64::from(target)), 13.0, INK, false),
-            ui::grow(), caption(remaining)].spacing(8).align_y(iced::Center),
-        bar(&[(share, colour)], 6.0),
-    ].spacing(6).width(Length::Fill).into()
+    let pattern = w.with("title-worn-now", &[("title", "\u{0000}".to_owned())]);
+    let name = worn.name(w.lang()).to_owned();
+    let colour = worn.rarity.colour();
+    if let Some((before, after)) = pattern.split_once('\u{0000}') {
+        let mut pieces = row![].spacing(0).align_y(iced::Center);
+        if !before.is_empty() {
+            pieces = pieces.push(caption(before.to_owned()));
+        }
+        pieces = pieces.push(text(name).font(theme::SANS_SEMI).size(12.0).wrapping(text::Wrapping::None).color(ui::faded(colour)));
+        if !after.is_empty() {
+            pieces = pieces.push(caption(after.to_owned()));
+        }
+        pieces.into()
+    } else {
+        caption(w.with("title-worn-now", &[("title", name)]))
+    }
 }
 
 pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> Element<'a, Message> {
@@ -566,31 +503,26 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
     };
     let mut ordered = holders.clone();
     ordered.sort_by_key(|at| (earned(&catalog.people[*at]).unwrap_or(i64::MAX), *at));
-    let first = ordered.iter().filter_map(|at| earned(&catalog.people[*at])).min();
     let server = catalog.held.get(code).copied().unwrap_or(0).max(holders.len() as u32);
     let everyone = catalog.players.max(catalog.people.len() as u32).max(1);
     let share = server as f32 / everyone as f32;
-    let (first_place, last_place, of) = rarity_place(catalog, code);
 
     let emblem = stack![
         Canvas::new(Dial { share, colour: tinted(tint, 1.0), track: blend(tint, 0.3), disc: Color { a: k, ..theme::SLAB_SOLID }, band: 6.0 }).width(RING).height(RING),
         container(glyph(Icon::Trophy, 48.0, tint)).width(RING).height(RING).center(RING),
     ];
-    let ticks = Canvas::new(RarityStrip { first: first_place, last: last_place, of, tint, alpha: k }).width(Length::Fill).height(12.0);
-    let place = if first_place == last_place { format!("#{first_place}") } else { format!("#{first_place}–{last_place}") };
     let left = column![
         emblem,
         container(ui::label(w.t(title.rarity.key()), tint)).padding(Padding::ZERO.top(6.0)),
-        text(title.name(w.lang()).to_owned()).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)).align_x(iced::Center),
+        text(title.name(w.lang()).to_owned()).font(theme::SANS_SEMI).size(26.0).color(ui::faded(tint)).align_x(iced::Center),
         text(title.about(w.lang()).to_owned()).font(theme::SANS).size(14.0).color(ui::faded(MUTED)).align_x(iced::Center),
         ui::grow_tall(),
-        column![mono(format!("{:.0}%", share * 100.0), 22.0, tint, true), text(w.t("title-share-said")).font(theme::SANS).size(12.0).color(ui::faded(MUTED))].spacing(4).width(Length::Fill),
         column![
-            row![caption(w.with("title-rarity-among", &[("n", of.to_string())])), ui::grow(), mono(w.with("title-rarity-place", &[("n", place)]), 13.0, INK, false)].align_y(iced::Center),
-            ticks,
-            row![text(w.t("title-rare-end")).font(theme::SANS).size(11.0).color(ui::faded(FAINT)), ui::grow(), text(w.t("title-common-end")).font(theme::SANS).size(11.0).color(ui::faded(FAINT))],
+            mono(format!("{:.0}%", share * 100.0), 22.0, tint, true),
+            text(w.t("title-share-said")).font(theme::SANS).size(12.0).color(ui::faded(MUTED)).align_x(iced::Center),
         ]
-        .spacing(6)
+        .spacing(4)
+        .align_x(iced::Center)
         .width(Length::Fill),
     ]
     .spacing(10)
@@ -604,8 +536,7 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
 
     let you = catalog.you();
     let yours = you.is_some_and(|you| you.titles.iter().any(|held| held == code));
-    let progress = catalog.locked_title_progress(title);
-    let mut cards: Vec<Element<'a, Message>> = ordered.iter().map(|at| holder_card(ground, *at, &catalog.people[*at], earned(&catalog.people[*at]), first, who == Some(catalog.people[*at].id))).collect();
+    let mut cards: Vec<Element<'a, Message>> = ordered.iter().map(|at| holder_card(ground, *at, &catalog.people[*at], earned(&catalog.people[*at]), who == Some(catalog.people[*at].id))).collect();
     if let (Some(you), false) = (you, yours) {
         cards.push(waiting_card(ground, you));
     }
@@ -628,25 +559,13 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
         edged(scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)),
     ]
     .spacing(10);
-    match (yours, you, progress) {
-        (true, Some(you), _) => {
-            let since = earned(you).map_or(w.t("title-yours"), |at| w.with("title-yours-since", &[("day", w.day(at, ground.now_unix))]));
-            let worn = catalog.shown_title(you).map_or(w.t("title-none-worn"), |worn| w.with("title-worn-now", &[("title", worn.name(w.lang()).to_owned())]));
-            right = right.push(
-                container(row![column![text(since).font(theme::SANS_SEMI).size(14.0).color(ui::faded(INK)), caption(worn)].spacing(3).width(Length::Fill), crate::dossier::wear_button_anywhere(ground, you, title)].spacing(14).align_y(iced::Center))
-                    .padding([14, 16])
-                    .style(move |_| container::Style { background: Some(Background::Color(wash)), border: crate::theme::edge(edge, 1.0, 14.0), ..container::Style::default() }),
-            );
-        }
-        (false, Some(_), Some(value)) => {
-            let head = text(w.t("title-progress")).font(theme::SANS_SEMI).size(14.0).color(ui::faded(INK));
-            right = right.push(
-                container(column![head, title_progress(w, value, title.target, tint)].spacing(10))
-                    .padding([14, 16])
-                    .style(move |_| container::Style { background: Some(Background::Color(blend(tint, 0.05))), border: crate::theme::edge(edge, 1.0, 14.0), ..container::Style::default() }),
-            );
-        }
-        _ => {}
+    if let (true, Some(you)) = (yours, you) {
+        let since = earned(you).map_or(w.t("title-yours"), |at| w.with("title-yours-since", &[("day", w.day(at, ground.now_unix))]));
+        right = right.push(
+            container(row![column![text(since).font(theme::SANS_SEMI).size(14.0).color(ui::faded(INK)), worn_line(ground, you)].spacing(3).width(Length::Fill), crate::dossier::wear_button_anywhere(ground, you, title)].spacing(14).align_y(iced::Center))
+                .padding([14, 16])
+                .style(move |_| container::Style { background: Some(Background::Color(wash)), border: crate::theme::edge(edge, 1.0, 14.0), ..container::Style::default() }),
+        );
     }
     let right = container(right).height(TITLE_HIGH).width(Length::Fill).padding(Padding { top: 14.0, right: 18.0, bottom: 22.0, left: 24.0 });
     container(scrollable(row![left, right]).direction(ui::hidden_bar()).height(Length::Shrink)).into()

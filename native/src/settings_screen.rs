@@ -1065,11 +1065,10 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 None => s.linked_as.clone(),
             };
             let face: Element<'a, Message> = match ground.avatar {
-                Some(handle) => iced::widget::image(handle.clone())
+                Some(handle) => iced::widget::image(crate::crops::circle(handle))
                     .content_fit(iced::ContentFit::Cover)
                     .width(40.0)
                     .height(40.0)
-                    .border_radius(20.0)
                     .opacity(ui::fade())
                     .into(),
                 None => ui::disc(&first_letter(&name), false, 40.0),

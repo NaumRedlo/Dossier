@@ -1000,6 +1000,9 @@ fn dimmed(style: impl Fn(&Theme, button::Status) -> button::Style + 'static, k: 
         made.text_color = Color { a: made.text_color.a * k, ..made.text_color };
         made.background = made.background.map(|background| dim_background(background, k));
         made.border.color = theme::outline(Color { a: made.border.color.a * k, ..made.border.color });
+        if made.border.color.a <= 0.0 {
+            made.border.width = 0.0;
+        }
         made.shadow.color = Color { a: made.shadow.color.a * k, ..made.shadow.color };
         made
     }
@@ -1010,6 +1013,9 @@ fn dimmed_box(style: impl Fn(&Theme) -> container::Style + 'static, k: f32) -> i
         let mut made = style(theme);
         made.background = made.background.map(|background| dim_background(background, k));
         made.border.color = theme::outline(Color { a: made.border.color.a * k, ..made.border.color });
+        if made.border.color.a <= 0.0 {
+            made.border.width = 0.0;
+        }
         made.shadow.color = Color { a: made.shadow.color.a * k, ..made.shadow.color };
         made.text_color = made.text_color.map(|colour| Color { a: colour.a * k, ..colour });
         made
@@ -4925,13 +4931,95 @@ pub fn under_veil<'a, M: 'a>(handle: iced::widget::image::Handle, radius: impl I
     iced::widget::stack![inset_picture_seen(handle, radius, seen), container(shade).padding(PICTURE_SAFE / 2.0).width(Length::Fill).height(Length::Fill)].width(Length::Fill).height(Length::Fill).into()
 }
 
+fn veiled_picture(handle: &iced::widget::image::Handle, tone: Color, stops: (f32, f32, f32), mid_at: f32, across: bool) -> Option<iced::widget::image::Handle> {
+    use iced::widget::image::Handle;
+    type Key = (iced::advanced::image::Id, [u8; 3], [u16; 4], bool);
+    thread_local! { static VEILED: std::cell::RefCell<Vec<(Key, Handle)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    let (top, middle, foot) = stops;
+    let key: Key = (
+        handle.id(),
+        [(tone.r * 255.0).round() as u8, (tone.g * 255.0).round() as u8, (tone.b * 255.0).round() as u8],
+        [(top * 1000.0).round() as u16, (middle * 1000.0).round() as u16, (foot * 1000.0).round() as u16, (mid_at * 1000.0).round() as u16],
+        across,
+    );
+    VEILED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, picture)) = cache.iter().find(|(old, _)| *old == key) {
+            return Some(picture.clone());
+        }
+        let source = match handle {
+            Handle::Rgba { width, height, pixels, .. } => ::image::RgbaImage::from_raw(*width, *height, pixels.to_vec()),
+            Handle::Bytes(_, bytes) => ::image::load_from_memory(bytes).ok().map(|image| image.to_rgba8()),
+            Handle::Path(_, path) => ::image::open(path).ok().map(|image| image.to_rgba8()),
+        }
+        .filter(|image| image.width() > 0 && image.height() > 0)?;
+        let (width, height) = source.dimensions();
+        let mut pixels = ::image::RgbaImage::new(width, height);
+        let tail = (1.0 - mid_at).max(0.001);
+        let lut: [f32; 256] = std::array::from_fn(|v| to_light(v as f32 / 255.0));
+        let tone_lin = [to_light(tone.r), to_light(tone.g), to_light(tone.b)];
+        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+            let t = if across { (x as f32 + 0.5) / width as f32 } else { (y as f32 + 0.5) / height as f32 };
+            let shade = if t <= mid_at {
+                top + (middle - top) * (t / mid_at.max(0.001))
+            } else {
+                middle + (foot - middle) * ((t - mid_at) / tail)
+            }
+            .clamp(0.0, 1.0);
+            let art = source.get_pixel(x, y).0;
+            let mix_ch = |ch: usize| -> u8 {
+                let lin = lut[usize::from(art[ch])] * (1.0 - shade) + tone_lin[ch] * shade;
+                (from_light(lin).clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            *pixel = ::image::Rgba([mix_ch(0), mix_ch(1), mix_ch(2), art[3]]);
+        }
+        let picture = Handle::from_rgba(width, height, pixels.into_raw());
+        if cache.len() >= 64 {
+            cache.remove(0);
+        }
+        cache.push((key, picture.clone()));
+        Some(picture)
+    })
+}
+
 pub fn veiled<'a, M: 'a>(handle: iced::widget::image::Handle, radius: f32, tone: Color, top: f32, middle: f32, foot: f32) -> Element<'a, M> {
+    if let Some(picture) = veiled_picture(&handle, tone, (top, middle, foot), 0.45, false) {
+        return iced::widget::image(picture)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(iced::ContentFit::Cover)
+            .border_radius(radius)
+            .opacity(fade())
+            .into();
+    }
     let k = fade();
     let veil = iced::Background::Gradient(iced::Gradient::Linear(
         iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
             .add_stop(0.0, Color { a: top * k, ..tone })
             .add_stop(0.45, Color { a: middle * k, ..tone })
             .add_stop(1.0, Color { a: foot * k, ..tone }),
+    ));
+    under_veil(handle, radius, 1.0, veil)
+}
+
+pub fn veiled_across<'a, M: 'a>(handle: iced::widget::image::Handle, radius: f32, tone: Color, stops: (f32, f32, f32), across: bool) -> Element<'a, M> {
+    if let Some(picture) = veiled_picture(&handle, tone, stops, 0.5, across) {
+        return iced::widget::image(picture)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(iced::ContentFit::Cover)
+            .border_radius(radius)
+            .opacity(fade())
+            .into();
+    }
+    let k = fade();
+    let angle = if across { std::f32::consts::FRAC_PI_2 } else { std::f32::consts::PI };
+    let (first, middle, last) = stops;
+    let veil = iced::Background::Gradient(iced::Gradient::Linear(
+        iced::gradient::Linear::new(iced::Radians(angle))
+            .add_stop(0.0, Color { a: first * k, ..tone })
+            .add_stop(0.5, Color { a: middle * k, ..tone })
+            .add_stop(1.0, Color { a: last * k, ..tone }),
     ));
     under_veil(handle, radius, 1.0, veil)
 }

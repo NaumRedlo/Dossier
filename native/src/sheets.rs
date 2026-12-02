@@ -51,7 +51,7 @@ const TRACK: Color = Color::from_rgb(0.122, 0.09, 0.098);
 fn well(k: f32, radius: f32) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.26 * k))),
-        border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k)), width: 1.0, radius: radius.into() },
+        border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k), 1.0, radius),
         ..container::Style::default()
     }
 }
@@ -97,7 +97,7 @@ fn chip<'a>(words: String, colour: Color) -> Element<'a, Message> {
     let edge = tinted(colour, 0.55);
     container(mono(words, 11.0, colour, false))
         .padding([1, 7])
-        .style(move |_| container::Style { border: Border { color: crate::theme::outline(edge), width: 1.0, radius: 6.0.into() }, ..container::Style::default() })
+        .style(move |_| container::Style { border: crate::theme::edge(edge, 1.0, 6.0), ..container::Style::default() })
         .into()
 }
 
@@ -146,7 +146,7 @@ fn line_style(edge: Color, fill: Option<Color>, wide: f32, radius: f32) -> impl 
     move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let wash = fill.or(lit.then_some(Color::from_rgba(1.0, 1.0, 1.0, 0.04)));
-        button::Style { background: wash.map(Background::Color), text_color: INK, border: Border { color: crate::theme::outline(edge), width: wide, radius: radius.into() }, shadow: Shadow::default(), snap: true }
+        button::Style { background: wash.map(Background::Color), text_color: INK, border: crate::theme::edge(edge, wide, radius), shadow: Shadow::default(), snap: true }
     }
 }
 
@@ -429,7 +429,7 @@ pub(crate) fn score<'a>(ground: &Ground<'a>, scored: &'a Scored) -> Element<'a, 
         body = body.push(container(ui::primary(w.t("score-open-map"), Some(Message::Open(format!("https://osu.ppy.sh/b/{beatmap}"))))).padding(Padding::ZERO.top(6.0)));
     }
     let rolled = scrollable(container(body).padding(Padding { top: 0.0, right: SIDE, bottom: 22.0, left: SIDE })).direction(ui::hidden_bar()).height(Length::Shrink);
-    container(column![top, rolled]).padding(1).width(Length::Fill).into()
+    container(column![top, rolled]).width(Length::Fill).into()
 }
 
 struct Dial {
@@ -538,7 +538,7 @@ fn waiting_card<'a>(ground: &Ground<'a>, you: &'a Person) -> Element<'a, Message
         .into()
 }
 
-pub(crate) fn title_progress<'a>(w: &Words, current: u32, target: u32) -> Element<'a, Message> {
+pub(crate) fn title_progress<'a>(w: &Words, current: u32, target: u32, colour: Color) -> Element<'a, Message> {
     let capped = current.min(target);
     let remaining = match target.saturating_sub(capped) {
         0 => w.t("title-progress-pending"),
@@ -548,7 +548,7 @@ pub(crate) fn title_progress<'a>(w: &Words, current: u32, target: u32) -> Elemen
     column![
         row![mono(w.of(u64::from(capped), u64::from(target)), 13.0, INK, false),
             ui::grow(), caption(remaining)].spacing(8).align_y(iced::Center),
-        bar(&[(share, ACCENT)], 6.0),
+        bar(&[(share, colour)], 6.0),
     ].spacing(6).width(Length::Fill).into()
 }
 
@@ -598,7 +598,7 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
     let (wash, edge) = (blend(tint, 0.09), blend(tint, 0.3));
     let left = container(left).width(TITLE_LEFT).height(TITLE_HIGH).padding(Padding { top: 30.0, right: 24.0, bottom: 24.0, left: 24.0 }).style(move |_| container::Style {
         background: Some(Background::Color(wash)),
-        border: Border { color: crate::theme::outline(edge), width: 1.0, radius: iced::border::Radius { top_left: 15.0, top_right: 0.0, bottom_right: 0.0, bottom_left: 15.0 } },
+        border: crate::theme::edge(edge, 1.0, iced::border::Radius { top_left: 16.0, top_right: 0.0, bottom_right: 0.0, bottom_left: 16.0 }),
         ..container::Style::default()
     });
 
@@ -609,7 +609,7 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
     if let (Some(you), false) = (you, yours) {
         cards.push(waiting_card(ground, you));
     }
-    let waiting: Vec<&Person> = catalog.people.iter().filter(|person| ground.title_scope.takes(person) && !person.you && !person.titles.iter().any(|held| held == code)).collect();
+    let waiting: Vec<&Person> = catalog.people.iter().filter(|person| !person.you && !person.titles.iter().any(|held| held == code)).collect();
     let mut list = column![screen::grid(cards, 3, 10.0)].spacing(14);
     if !waiting.is_empty() {
         let mut faces = row![].spacing(4).align_y(iced::Center);
@@ -620,11 +620,11 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
             container(row![faces, text(w.count("players", waiting.len() as u64)).font(theme::SANS_SEMI).size(13.0).color(ui::faded(INK)), caption(w.t("title-others-wait"))].spacing(12).align_y(iced::Center))
                 .padding([10, 14])
                 .width(Length::Fill)
-                .style(move |_| container::Style { border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.07 * k)), width: 1.0, radius: 12.0.into() }, ..container::Style::default() }),
+                .style(move |_| container::Style { border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.07 * k), 1.0, 12.0), ..container::Style::default() }),
         );
     }
     let mut right = column![
-        row![ui::section(w.t(if ground.title_scope == screen::TitleScope::Server { "title-holders-server" } else { "title-holders" })), ui::grow(), close()].align_y(iced::Center),
+        row![ui::section(w.t("title-holders-server")), ui::grow(), close()].align_y(iced::Center),
         edged(scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)),
     ]
     .spacing(10);
@@ -635,21 +635,21 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
             right = right.push(
                 container(row![column![text(since).font(theme::SANS_SEMI).size(14.0).color(ui::faded(INK)), caption(worn)].spacing(3).width(Length::Fill), crate::dossier::wear_button_anywhere(ground, you, title)].spacing(14).align_y(iced::Center))
                     .padding([14, 16])
-                    .style(move |_| container::Style { background: Some(Background::Color(wash)), border: Border { color: crate::theme::outline(edge), width: 1.0, radius: 14.0.into() }, ..container::Style::default() }),
+                    .style(move |_| container::Style { background: Some(Background::Color(wash)), border: crate::theme::edge(edge, 1.0, 14.0), ..container::Style::default() }),
             );
         }
         (false, Some(_), Some(value)) => {
             let head = text(w.t("title-progress")).font(theme::SANS_SEMI).size(14.0).color(ui::faded(INK));
             right = right.push(
-                container(column![head, title_progress(w, value, title.target)].spacing(10))
+                container(column![head, title_progress(w, value, title.target, tint)].spacing(10))
                     .padding([14, 16])
-                    .style(move |_| container::Style { border: Border { color: crate::theme::outline(Color::from_rgba(0.353, 0.137, 0.149, k)), width: 1.0, radius: 14.0.into() }, ..container::Style::default() }),
+                    .style(move |_| container::Style { background: Some(Background::Color(blend(tint, 0.05))), border: crate::theme::edge(edge, 1.0, 14.0), ..container::Style::default() }),
             );
         }
         _ => {}
     }
     let right = container(right).height(TITLE_HIGH).width(Length::Fill).padding(Padding { top: 14.0, right: 18.0, bottom: 22.0, left: 24.0 });
-    container(scrollable(row![left, right]).direction(ui::hidden_bar()).height(Length::Shrink)).padding(1).into()
+    container(scrollable(row![left, right]).direction(ui::hidden_bar()).height(Length::Shrink)).into()
 }
 
 #[cfg(test)]

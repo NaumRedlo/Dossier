@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::button::{self, button};
-use iced::widget::{column, container, image, row, scrollable, stack, text, text_input, Space};
-use iced::{Background, Border, Color, Element, Length, Padding, Shadow, Theme};
+use iced::widget::{canvas, column, container, image, row, scrollable, stack, text, text_input, Canvas, Space};
+use iced::{mouse, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow, Theme};
 
 use crate::community::{Board, Catalog, Friend, Friends, Person, Rarity, Title};
 use crate::glyphs::{glyph, Icon};
@@ -73,29 +73,49 @@ impl PeopleFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TitleScope {
+pub enum TitleFilter {
     #[default]
-    Chat,
-    Server,
+    All,
+    Progress,
+    Earned,
+    Locked,
 }
 
-impl TitleScope {
-    pub const ALL: [TitleScope; 2] = [TitleScope::Chat, TitleScope::Server];
+impl TitleFilter {
+    pub const ALL: [TitleFilter; 4] = [TitleFilter::All, TitleFilter::Progress, TitleFilter::Earned, TitleFilter::Locked];
 
     pub fn key(self) -> &'static str {
         match self {
-            TitleScope::Chat => "titles-scope-chat",
-            TitleScope::Server => "titles-scope-server",
+            TitleFilter::All => "titles-filter-all",
+            TitleFilter::Progress => "titles-filter-progress",
+            TitleFilter::Earned => "titles-filter-earned",
+            TitleFilter::Locked => "titles-filter-locked",
         }
     }
+}
 
-    pub fn takes(self, person: &Person) -> bool {
-        self == TitleScope::Server || !person.outside
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TitleSort {
+    #[default]
+    Rarity,
+    Progress,
+    Holders,
+}
+
+impl TitleSort {
+    pub const ALL: [TitleSort; 3] = [TitleSort::Rarity, TitleSort::Progress, TitleSort::Holders];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            TitleSort::Rarity => "titles-sort-rarity",
+            TitleSort::Progress => "titles-sort-progress",
+            TitleSort::Holders => "titles-sort-holders",
+        }
     }
 }
 
 pub(crate) fn scoped_holders(ground: &Ground<'_>, code: &str) -> Vec<usize> {
-    ground.catalog.holders(code).into_iter().filter(|at| ground.title_scope.takes(&ground.catalog.people[*at])).collect()
+    ground.catalog.holders(code)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -256,7 +276,9 @@ pub enum Message {
     PeopleScrolled(f32),
     PeopleSearch(String),
     PeopleFilter(PeopleFilter),
-    TitleScope(TitleScope),
+    TitleFilter(TitleFilter),
+    TitleSort(TitleSort),
+    TitleOrders(bool),
     PeopleOrder(PeopleOrder),
     PeopleOrders(bool),
     Toggle(String),
@@ -366,7 +388,9 @@ pub struct Ground<'a> {
     pub people_from: PeopleFrom,
     pub people_query: &'a str,
     pub people_filter: PeopleFilter,
-    pub title_scope: TitleScope,
+    pub title_filter: TitleFilter,
+    pub title_sort: TitleSort,
+    pub title_orders_open: bool,
     pub people_order: PeopleOrder,
     pub people_orders_open: bool,
     pub standing: Standing,
@@ -481,10 +505,7 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     if let Some(banner) = notice_banner(ground) {
         page = page.push(banner);
     }
-    let mut layers: Vec<Element<'a, Message>> = vec![page.push(body).into()];
-    if let Some(reading) = ground.reading.filter(|_| ground.read_k > 0.001 && !ground.read_above) {
-        layers.push(reader(ground, reading));
-    }
+    let layers: Vec<Element<'a, Message>> = vec![page.push(body).into()];
     ui::tapped(iced::widget::Stack::with_children(layers).width(Length::Fill).height(Length::Fill), Message::Tap)
 }
 
@@ -553,7 +574,7 @@ fn notice_banner<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
 }
 
 pub(crate) fn reading_above<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
-    ground.reading.filter(|_| ground.read_above && ground.read_k > 0.001).map(|reading| reader(ground, reading))
+    ground.reading.filter(|_| ground.read_k > 0.001).map(|reading| reader(ground, reading))
 }
 
 fn rolled<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
@@ -579,7 +600,7 @@ pub(crate) fn video_tile<'a>(ground: &Ground<'a>, video: &news::Video, wide: boo
     let mark: Element<'a, Message> = if loading { ui::turning(circle * 0.6) } else { crate::glyphs::glyph(icon, circle * inset, Color::WHITE) };
     let play = container(mark).width(circle).height(circle).center(circle).style(move |_| container::Style {
         background: Some(Background::Color(Color::from_rgba(0.047, 0.027, 0.035, 0.6 * k))),
-        border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.2 * k)), width: 1.0, radius: (circle / 2.0).into() },
+        border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.2 * k), 1.0, circle / 2.0),
         ..container::Style::default()
     });
     let said = if loading || video.src.is_none() {
@@ -651,14 +672,27 @@ pub(crate) fn with_mark<'a>(ground: &Ground<'a>, person: &Person, name: impl Int
     }
 }
 
+pub(crate) fn title_colour_for(ground: &Ground<'_>, person: &Person, title: &Title) -> Color {
+    worn_of(ground, person)
+        .and_then(|worn| worn.title_tint.map(|rank| crate::badge::title_colour(Some(rank), worn.title_stage.max(worn.stage).max(1))))
+        .unwrap_or_else(|| title.rarity.colour())
+}
+
 pub(crate) fn title_line<'a>(ground: &Ground<'a>, person: &Person, size: f32) -> Element<'a, Message> {
+    if let Some(title) = ground.catalog.shown_title(person) {
+        let tinted = worn_of(ground, person).is_some_and(|worn| worn.title_tint.is_some());
+        let colour = title_colour_for(ground, person, title);
+        return text(title.name(ground.words.lang()).to_owned())
+            .font(if tinted { theme::SANS_SEMI } else { theme::SANS })
+            .size(size)
+            .wrapping(text::Wrapping::None)
+            .color(ui::faded(colour))
+            .into();
+    }
     if let Some((worn, title)) = worn_of(ground, person).and_then(|worn| worn.title.as_ref().filter(|title| !title.name.is_empty()).map(|title| (worn, title))) {
-        return text(title.name.clone()).font(theme::SANS_SEMI).size(size).wrapping(text::Wrapping::None).color(ui::faded(crate::badge::title_colour(title.rank, worn.stage))).into();
+        return text(crate::billing::tier_name(&title.name, ground.words)).font(theme::SANS_SEMI).size(size).wrapping(text::Wrapping::None).color(ui::faded(crate::badge::title_colour(title.rank, worn.stage))).into();
     }
-    match ground.catalog.shown_title(person) {
-        Some(title) => text(title.name(ground.words.lang()).to_owned()).font(theme::SANS).size(size).wrapping(text::Wrapping::None).color(ui::faded(title.rarity.colour())).into(),
-        None => text(ground.words.t("no-title")).font(theme::SANS).size(size).wrapping(text::Wrapping::None).color(ui::faded(FAINT)).into(),
-    }
+    text(ground.words.t("no-title")).font(theme::SANS).size(size).wrapping(text::Wrapping::None).color(ui::faded(FAINT)).into()
 }
 
 pub(crate) fn pp_of(words: &Words, pp: u32) -> String {
@@ -850,7 +884,7 @@ pub(crate) fn flag<'a>(ground: &Ground<'a>, code: &str, high: f32) -> Element<'a
             .center_y(high)
             .style(move |_| container::Style {
                 background: Some(Background::Color(Color::from_rgba(0.055, 0.02, 0.03, 0.92 * k))),
-                border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.1 * k)), width: 1.0, radius: radius.into() },
+                border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.1 * k), 1.0, radius),
                 shadow,
                 ..container::Style::default()
             })
@@ -911,9 +945,9 @@ pub(crate) fn line_of(ground: &Ground<'_>, map: usize) -> String {
     ground.catalog.maps.get(map).map(|map| map.line.clone()).unwrap_or_default()
 }
 
-pub(crate) fn title_chip<'a>(title: &Title, lang: crate::lang::Lang) -> Element<'a, Message> {
-    let colour = title.rarity.colour();
-    container(text(title.name(lang).to_owned()).font(theme::SANS_SEMI).size(12.5).color(ui::faded(colour)))
+pub(crate) fn title_chip_for<'a>(ground: &Ground<'a>, person: &Person, title: &Title) -> Element<'a, Message> {
+    let colour = title_colour_for(ground, person, title);
+    container(text(title.name(ground.words.lang()).to_owned()).font(theme::SANS_SEMI).size(12.5).color(ui::faded(colour)))
         .padding([2, 0])
         .into()
 }
@@ -1039,13 +1073,15 @@ fn blocks<'a>(list: &[news::Block], skip_image: Option<&str>, size: f32, picture
 fn reader<'a>(ground: &Ground<'a>, reading: &'a Reading) -> Element<'a, Message> {
     let w = ground.words;
     let k = ground.read_k;
+    let mut look = stage_look();
+    look.veil = Color::TRANSPARENT;
     if let Reading::Score(_) | Reading::Title { .. } = reading {
         let sheet = ui::fading(sheet_seen(k), || match reading {
             Reading::Score(scored) => crate::sheets::score(ground, scored),
             Reading::Title { code, who } => crate::sheets::title(ground, code, *who),
             _ => Space::new().into(),
         });
-        return crate::unfold::unfold(sheet, None, panel_from(ground), k, Message::Unread).wide(crate::sheets::WIDE).room(STAGE_ROOM).look(stage_look()).fit().into();
+        return crate::unfold::unfold(sheet, None, panel_from(ground), k, Message::Unread).wide(crate::sheets::WIDE).room(STAGE_ROOM).look(look).fit().into();
     }
     let after = ui::fading(sheet_seen(k), || -> Element<'a, Message> {
         let picture = |url: &str| -> Element<'a, Message> {
@@ -1123,7 +1159,7 @@ fn reader<'a>(ground: &Ground<'a>, reading: &'a Reading) -> Element<'a, Message>
         let body = crate::glide::brim(body).on(theme::SLAB_SOLID).both().high(22.0);
         container(column![head, body].spacing(16)).padding([22, 26]).width(Length::Fill).into()
     });
-    crate::unfold::unfold(after, None, panel_from(ground), k, Message::Unread).wide(READ_WIDE).room(STAGE_ROOM).look(stage_look()).fit().into()
+    crate::unfold::unfold(after, None, panel_from(ground), k, Message::Unread).wide(READ_WIDE).room(STAGE_ROOM).look(look).fit().into()
 }
 
 const PERSON_FACE: f32 = 58.0;
@@ -1422,7 +1458,7 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
     let cover = one.cover();
     let back = {
         let shown = ground.picture_shown(cover);
-        ui::fading(shown.max(0.001), || backdrop_under(ground.pictures.get(cover), PERSON_HIGH, 14.0, avatar_colour(one.name()), true, (0.93, 0.88, 0.95)))
+        ui::fading(shown.max(0.001), || backdrop_under(ground.pictures.get(cover), PERSON_HIGH, 18.0, avatar_colour(one.name()), true, (0.93, 0.88, 0.95)))
     };
     let card = button(stack![back, container(inside).padding([14, 22]).height(PERSON_HIGH).center_y(PERSON_HIGH)])
         .padding(0)
@@ -1432,7 +1468,7 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
             button::Style {
                 background: Some(Background::Color({ let glass = if lit { theme::workspace::TILE_HOVER } else { theme::workspace::PANEL }; Color { a: glass.a * k, ..glass } })),
                 text_color: INK,
-                border: Border { color: crate::theme::outline({ let edge = if lit { theme::GLASS_EDGE_LIT } else { theme::GLASS_EDGE }; Color { a: edge.a * k, ..edge } }), width: 1.0, radius: 18.0.into() },
+                border: crate::theme::edge({ let edge = if lit { theme::GLASS_EDGE_LIT } else { theme::GLASS_EDGE }; Color { a: edge.a * k, ..edge } }, 1.0, 18.0),
                 shadow: Shadow::default(),
                 snap: true,
             }
@@ -1534,14 +1570,7 @@ pub(crate) fn backdrop_under<'a>(handle: Option<&image::Handle>, high: f32, radi
             .into();
     };
     let ground = Color::from_rgb(0.047, 0.027, 0.035);
-    let (first, middle, last) = stops;
-    let veil = Background::Gradient(iced::Gradient::Linear(
-        iced::gradient::Linear::new(iced::Radians(angle))
-            .add_stop(0.0, Color { a: first * k, ..ground })
-            .add_stop(0.5, Color { a: middle * k, ..ground })
-            .add_stop(1.0, Color { a: last * k, ..ground }),
-    ));
-    container(ui::under_veil(handle.clone(), radius, 1.0, veil)).width(Length::Fill).height(high).into()
+    container(ui::veiled_across(handle.clone(), radius, ground, stops, across)).width(Length::Fill).height(high).into()
 }
 
 pub(crate) fn medal(place: usize) -> Option<Color> {
@@ -1679,7 +1708,7 @@ pub(crate) fn row_style(you: bool, frame: Option<Color>) -> impl Fn(&Theme, butt
         button::Style {
             background: Some(Background::Color(Color::from_rgba(0.055, 0.025, 0.033, 0.96))),
             text_color: INK,
-            border: Border { color: crate::theme::outline(Color { a: strength, ..edge }), width: if you { 1.5 } else { 1.0 }, radius: 14.0.into() },
+            border: crate::theme::edge(Color { a: strength, ..edge }, if you { 1.5 } else { 1.0 }, 14.0),
             shadow: match (frame.or(you.then_some(ACCENT)), lit) {
                 (Some(glow), true) => Shadow { color: Color { a: 0.1, ..glow }, offset: iced::Vector::ZERO, blur_radius: 14.0 },
                 (Some(glow), false) if frame.is_some() => Shadow { color: Color { a: 0.045, ..glow }, offset: iced::Vector::ZERO, blur_radius: 10.0 },
@@ -1783,7 +1812,7 @@ pub(crate) fn segmented<'a>(parts: Vec<(String, bool, Message)>) -> Element<'a, 
         .padding(4)
         .style(move |_| container::Style {
             background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * k))),
-            border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k)), width: 1.0, radius: 13.0.into() },
+            border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k), 1.0, 13.0),
             ..container::Style::default()
         })
         .into()
@@ -1813,7 +1842,7 @@ pub(crate) fn segmented_compact<'a>(parts: Vec<(String, bool, Message)>) -> Elem
         .padding(4)
         .style(move |_| container::Style {
             background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * k))),
-            border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k)), width: 1.0, radius: 13.0.into() },
+            border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k), 1.0, 13.0),
             ..container::Style::default()
         })
         .into()
@@ -1975,49 +2004,317 @@ fn faces<'a>(ground: &Ground<'a>, holders: &[usize]) -> Element<'a, Message> {
     shown.into()
 }
 
+struct TitleEdgeGlow {
+    share: f32,
+    colour: Color,
+    earned: bool,
+    alpha: f32,
+}
+
+impl canvas::Program<Message> for TitleEdgeGlow {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let a = self.alpha;
+        if a <= 0.001 || (self.share <= 0.0 && !self.earned) {
+            return vec![frame.into_geometry()];
+        }
+        let w = bounds.width;
+        let h = bounds.height;
+        if w <= 2.0 || h <= 2.0 {
+            return vec![frame.into_geometry()];
+        }
+        let c = self.colour;
+        let r = theme::CARD_RADIUS.min(w * 0.5).min(h * 0.5);
+        let share = if self.earned { 1.0 } else { self.share.clamp(0.0, 1.0) };
+        let fill_w = (w * share).max(8.0).min(w);
+
+        // Exact bottom boundary of the card's rounded rectangle (radius = r)
+        let y_bot = |x: f32| -> f32 {
+            if x < r {
+                let dx = r - x;
+                (h - r) + (r * r - dx * dx).max(0.0).sqrt()
+            } else if x > w - r {
+                let dx = x - (w - r);
+                (h - r) + (r * r - dx * dx).max(0.0).sqrt()
+            } else {
+                h
+            }
+        };
+
+        let sample_xs = |end: f32| -> Vec<f32> {
+            let mut xs = Vec::with_capacity(48);
+            let left_end = r.min(end);
+            let left_steps = 14usize;
+            for i in 0..=left_steps {
+                let t = i as f32 / left_steps as f32;
+                let x = r * (1.0 - (t * std::f32::consts::FRAC_PI_2).cos());
+                if x <= left_end {
+                    xs.push(x);
+                }
+            }
+            if end > r {
+                let flat_end = (w - r).min(end);
+                if flat_end > left_end {
+                    xs.push(flat_end);
+                }
+            }
+            if end > w - r {
+                let right_steps = 14usize;
+                for i in 1..=right_steps {
+                    let t = i as f32 / right_steps as f32;
+                    let x = (w - r) + r * (t * std::f32::consts::FRAC_PI_2).sin();
+                    if x <= end {
+                        xs.push(x);
+                    }
+                }
+            }
+            if xs.last().copied().unwrap_or(-1.0) < end - 0.01 {
+                xs.push(end);
+            }
+            xs
+        };
+
+        let ribbon = |end: f32, thick: f32| -> canvas::Path {
+            let xs = sample_xs(end);
+            canvas::Path::new(|p| {
+                if let Some(&first) = xs.first() {
+                    p.move_to(Point::new(first, y_bot(first)));
+                    for &x in xs.iter().skip(1) {
+                        p.line_to(Point::new(x, y_bot(x)));
+                    }
+                    for &x in xs.iter().rev() {
+                        let inner_y = (y_bot(x) - thick).max(h - r);
+                        p.line_to(Point::new(x, inner_y));
+                    }
+                    p.close();
+                }
+            })
+        };
+
+        let line_h = if self.earned { 2.0 } else { 2.5 };
+
+        if !self.earned && share < 1.0 {
+            frame.fill(&ribbon(w, line_h), Color { a: 0.10 * a, ..c });
+        }
+
+        // Single continuous edge-to-edge upward glow clipped to the card's rounded bottom silhouette
+        let glow_h = if self.earned { 10.0 } else { 15.0 };
+        let glow_top = (h - glow_h).max(0.0);
+        let xs = sample_xs(fill_w);
+        let glow = canvas::Path::new(|p| {
+            if let Some(&first) = xs.first() {
+                let top_left_y = glow_top.min(y_bot(first));
+                p.move_to(Point::new(first, top_left_y));
+                p.line_to(Point::new(fill_w, glow_top.min(y_bot(fill_w))));
+                for &x in xs.iter().rev() {
+                    p.line_to(Point::new(x, y_bot(x)));
+                }
+                p.close();
+            }
+        });
+        let peak = if self.earned { 0.12 } else { 0.23 };
+        let mid = if self.earned { 0.045 } else { 0.085 };
+        let grad = canvas::gradient::Linear::new(Point::new(0.0, h), Point::new(0.0, glow_top))
+            .add_stop(0.0, Color { a: peak * a, ..c })
+            .add_stop(0.45, Color { a: mid * a, ..c })
+            .add_stop(1.0, Color { a: 0.0, ..c });
+        frame.fill(&glow, grad);
+
+        // Luminous edge-to-edge bottom ribbon hugging the rounded corners
+        let tip = if self.earned { c } else { ui::mix(c, Color::WHITE, 0.22) };
+        let bar_grad = canvas::gradient::Linear::new(Point::new(0.0, h), Point::new(fill_w, h))
+            .add_stop(0.0, Color { a: (if self.earned { 0.36 } else { 0.70 }) * a, ..c })
+            .add_stop(1.0, Color { a: (if self.earned { 0.48 } else { 0.94 }) * a, ..tip });
+        frame.fill(&ribbon(fill_w, line_h), bar_grad);
+
+        vec![frame.into_geometry()]
+    }
+}
+
+fn title_earned(ground: &Ground<'_>, title: &Title) -> bool {
+    ground.catalog.you().is_some_and(|you| you.titles.iter().any(|code| code == &title.code))
+}
+
+fn title_share(ground: &Ground<'_>, title: &Title) -> f32 {
+    if title_earned(ground, title) {
+        return 1.0;
+    }
+    ground
+        .catalog
+        .locked_title_progress(title)
+        .filter(|current| *current > 0 && title.target > 0)
+        .map_or(0.0, |current| (current as f32 / title.target as f32).clamp(0.0, 1.0))
+}
+
 fn title_card<'a>(ground: &Ground<'a>, title: &Title) -> Element<'a, Message> {
     let w = ground.words;
     let holders = scoped_holders(ground, &title.code);
-    let colour = if holders.is_empty() { FAINT } else { title.rarity.colour() };
+    let earned = title_earned(ground, title);
+    let progress_share = if earned {
+        0.0
+    } else {
+        ground
+            .catalog
+            .locked_title_progress(title)
+            .filter(|current| *current > 0 && title.target > 0)
+            .map_or(0.0, |current| (current as f32 / title.target as f32).clamp(0.0, 1.0))
+    };
+    let rarity_colour = title.rarity.colour();
+    let colour = if holders.is_empty() && !earned && progress_share <= 0.0 { FAINT } else { rarity_colour };
     let name = title.name(w.lang()).to_owned();
     let about = title.about(w.lang()).to_owned();
     let mut foot = row![faces(ground, &holders), ui::grow()].align_y(iced::Center);
-    if let Some(you) = ground.catalog.people.iter().find(|p| p.you) {
+    if let Some(you) = ground.catalog.you() {
         foot = foot.push(crate::dossier::wear_button(ground, you, title));
     }
-    let mut content = column![
-        text(name).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(colour)),
-        text(about).font(theme::SANS).size(12.0).color(ui::faded(MUTED)),
-    ].spacing(7);
-    if let Some(current) = ground.catalog.locked_title_progress(title) {
-        content = content.push(crate::sheets::title_progress(w, current, title.target));
-    }
-    let card = container(content.push(foot))
-    .padding([16, 18])
-    .width(Length::Fill)
-    .style(ui::box_faded(theme::workspace::panel));
+    let content = container(
+        column![
+            text(name).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(colour)),
+            text(about).font(theme::SANS).size(12.0).color(ui::faded(MUTED)),
+            foot,
+        ]
+        .spacing(7),
+    )
+    .padding(Padding { top: 16.0, right: 18.0, bottom: 18.0, left: 18.0 })
+    .width(Length::Fill);
+
+    let body: Element<'a, Message> = if earned || progress_share > 0.0 {
+        let glow = Canvas::new(TitleEdgeGlow {
+            share: if earned { 1.0 } else { progress_share },
+            colour: rarity_colour,
+            earned,
+            alpha: ui::fade(),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+        stack![content, glow].into()
+    } else {
+        content.into()
+    };
+
+    let card = container(body)
+        .width(Length::Fill)
+        .clip(true)
+        .style(ui::box_faded(theme::workspace::panel));
     let pressed = button(card).padding(0).width(Length::Fill).style(|_, _| button::Style { background: None, text_color: INK, border: Border::default(), shadow: Shadow::default(), snap: true });
     ui::hover(pressed.on_press(Message::Read(Reading::Title { code: title.code.clone(), who: None })), ui::Glow::tile(16.0))
 }
 
 fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let w = ground.words;
-    let scopes = segmented_compact(TitleScope::ALL.iter().map(|scope| (w.t(scope.key()), ground.title_scope == *scope, Message::TitleScope(*scope))).collect());
-    let mut list = column![row![scopes]].spacing(22).width(Length::Fill);
-    let mut shown = 0;
-    let t = ground.section_t;
-    for rarity in Rarity::ALL {
-        let defs: Vec<&Title> = ground.catalog.titles.iter().filter(|title| title.rarity == rarity).collect();
-        if defs.is_empty() {
-            continue;
+    let filters = segmented_compact(
+        TitleFilter::ALL
+            .iter()
+            .map(|filter| (w.t(filter.key()), ground.title_filter == *filter, Message::TitleFilter(*filter)))
+            .collect(),
+    );
+    let order_button = button(
+        row![
+            text(w.t("people-order")).font(theme::SANS).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(FAINT)),
+            text(w.t(ground.title_sort.key())).font(theme::SANS_SEMI).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(INK)),
+            glyph(Icon::Chevron, 14.0, MUTED),
+        ]
+        .spacing(8)
+        .align_y(iced::Center),
+    )
+    .padding([10, 14])
+    .style(ui::button_faded(ui::calm(theme::row(ground.title_orders_open))))
+    .on_press(Message::TitleOrders(!ground.title_orders_open));
+    let orders = ground.title_orders_open.then(|| -> Element<'a, Message> {
+        let list = column(TitleSort::ALL.iter().map(|order| {
+            let on = ground.title_sort == *order;
+            button(text(w.t(order.key())).font(theme::SANS_SEMI).size(14.0).color(ui::faded(if on { INK } else { MUTED })))
+                .padding([9, 14])
+                .width(Length::Fill)
+                .style(ui::button_faded(theme::row(on)))
+                .on_press(Message::TitleSort(*order))
+                .into()
+        }))
+        .spacing(2);
+        container(list).padding(6).width(240).style(ui::box_faded(theme::slab)).into()
+    });
+    let order_button = ui::under_leaning(order_button, orders, Message::TitleOrders(false), ui::Lean::Right, 6.0);
+
+    let bar = row![filters, ui::grow(), order_button].spacing(12).align_y(iced::Center);
+    let mut list = column![bar].spacing(22).width(Length::Fill);
+
+    let admits = |title: &Title| -> bool {
+        let earned = title_earned(ground, title);
+        match ground.title_filter {
+            TitleFilter::All => true,
+            TitleFilter::Progress => !earned && title_share(ground, title) > 0.0,
+            TitleFilter::Earned => earned,
+            TitleFilter::Locked => !earned,
         }
-        let at = shown;
-        shown += 1;
-        list = list.push(ui::appearing(ui::appear(t, at * 2), || {
-            let head = text(w.t(rarity.key())).font(theme::SANS_SEMI).size(theme::BODY).color(ui::faded(rarity.colour()));
+    };
+
+    let t = ground.section_t.min(ground.shift_t);
+    let cols = columns_for(ground, 360.0);
+
+    if ground.title_sort == TitleSort::Rarity && ground.title_filter != TitleFilter::Progress {
+        let mut shown = 0;
+        for rarity in Rarity::ALL {
+            let defs: Vec<&Title> = ground.catalog.titles.iter().filter(|title| title.rarity == rarity && admits(title)).collect();
+            if defs.is_empty() {
+                continue;
+            }
+            let at = shown;
+            shown += 1;
+            list = list.push(ui::appearing(ui::appear(t, at * 2), || {
+                let head = text(w.t(rarity.key())).font(theme::SANS_SEMI).size(theme::BODY).color(ui::faded(rarity.colour()));
+                let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title)).collect();
+                column![head, grid(cards, cols, GRID_GAP)].spacing(10).into()
+            }));
+        }
+        if shown == 0 {
+            list = list.push(empty(w.t("titles-empty-filter")));
+        }
+    } else {
+        let mut defs: Vec<&Title> = ground.catalog.titles.iter().filter(|title| admits(title)).collect();
+        match ground.title_sort {
+            TitleSort::Progress | TitleSort::Rarity => {
+                defs.sort_by(|a, b| {
+                    let ea = title_earned(ground, a);
+                    let eb = title_earned(ground, b);
+                    let sa = title_share(ground, a);
+                    let sb = title_share(ground, b);
+                    // Active in-progress titles first (highest completion %), then earned, then unstarted by rarity
+                    let bucket = |earned: bool, share: f32| -> u8 {
+                        if !earned && share > 0.0 { 0 } else if earned { 1 } else { 2 }
+                    };
+                    bucket(ea, sa)
+                        .cmp(&bucket(eb, sb))
+                        .then_with(|| sb.total_cmp(&sa))
+                        .then_with(|| a.rarity.cmp(&b.rarity))
+                        .then_with(|| a.code.cmp(&b.code))
+                });
+            }
+            TitleSort::Holders => {
+                let held_count = |title: &Title| -> u32 {
+                    ground
+                        .catalog
+                        .held
+                        .get(&title.code)
+                        .copied()
+                        .unwrap_or(0)
+                        .max(scoped_holders(ground, &title.code).len() as u32)
+                };
+                defs.sort_by(|a, b| {
+                    held_count(a)
+                        .cmp(&held_count(b))
+                        .then_with(|| b.rarity.cmp(&a.rarity))
+                        .then_with(|| a.code.cmp(&b.code))
+                });
+            }
+        }
+        if defs.is_empty() {
+            list = list.push(empty(w.t("titles-empty-filter")));
+        } else {
             let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title)).collect();
-            column![head, grid(cards, columns_for(ground, 360.0), GRID_GAP)].spacing(10).into()
-        }));
+            list = list.push(ui::appearing(ui::appear(t, 0), || grid(cards, cols, GRID_GAP)));
+        }
     }
     spread(list.into())
 }

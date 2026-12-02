@@ -67,6 +67,21 @@ fn series(ground: &Ground<'_>, whose: &Whose<'_>, metric: Metric, span: u32) -> 
         let history = if metric == Metric::Rank { &card.rank_history } else { &card.country_rank_history };
         let count = history.len() as i64;
         let mut points: Vec<_> = history.iter().enumerate().map(|(at, value)| (now - (count - 1 - at as i64) * DAY, *value)).filter(|(at, value)| *at >= since && value.is_finite() && *value > 0.0).collect();
+        if points.is_empty() {
+            let weeks = whose.me.map(|me| me.history.as_slice()).unwrap_or_default();
+            points = weeks
+                .iter()
+                .filter(|week| week.at >= since && week.at <= now)
+                .filter_map(|week| {
+                    let rank = if metric == Metric::Rank { week.rank } else { week.country_rank };
+                    (rank > 0).then(|| (week.at, f64::from(rank)))
+                })
+                .collect();
+            if metric == Metric::Rank && card.global_rank.is_finite() && card.global_rank > 0.0 && !points.is_empty() {
+                if points.last().is_some_and(|(at, _)| at.div_euclid(DAY) == now.div_euclid(DAY)) { points.pop(); }
+                points.push((now, card.global_rank));
+            }
+        }
         if metric == Metric::CountryRank {
             if points.is_empty() {
                 points = card.country_rank_samples.iter().copied().filter(|(at, rank)| *at >= since && *at <= now && rank.is_finite() && *rank > 0.0).collect();
@@ -513,7 +528,18 @@ fn outline(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: Some(Background::Color(if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
         text_color: INK,
-        border: Border { color: crate::theme::outline(Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.36 } else { 0.18 })), width: 1.0, radius: 10.0.into() },
+        border: crate::theme::edge(Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.36 } else { 0.18 }), 1.0, 10.0),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn place_tile(_: &Theme, status: button::Status) -> button::Style {
+    let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if lit { Color::from_rgba(1.0, 1.0, 1.0, 0.03) } else { Color::TRANSPARENT })),
+        text_color: INK,
+        border: Border { radius: 10.0.into(), ..Border::default() },
         shadow: Shadow::default(),
         snap: true,
     }
@@ -613,7 +639,13 @@ pub fn backdropped<'a>(cover: Option<&iced::widget::image::Handle>, wide: f32, r
     let Some(picture) = cover.and_then(|cover| backdrop_picture(cover, wide, round)) else {
         return page;
     };
-    stack![ui::inset_picture(picture, round), page].into()
+    let back = iced::widget::image(picture)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .content_fit(iced::ContentFit::Cover)
+        .border_radius(round)
+        .opacity(ui::fade());
+    stack![back, page].into()
 }
 
 fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> {
@@ -633,7 +665,7 @@ fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> 
         heading = heading.push(text(card.handle.clone()).font(theme::SANS).size(14.0).color(ui::faded(Color::from_rgb(0.737, 0.588, 0.596))));
     }
     let worn: Element<'a, Message> = match ground.catalog.shown_title(you) {
-        Some(title) => screen::title_chip(title, w.lang()),
+        Some(title) => screen::title_chip_for(ground, you, title),
         None => text(w.t("no-title")).font(theme::SANS).size(12.5).color(ui::faded(FAINT)).into(),
     };
     heading = heading.push(worn);
@@ -762,7 +794,7 @@ fn places<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mes
             )
             .padding([10, 12])
             .width(Length::FillPortion(1))
-            .style(ui::button_faded(ui::calm(outline)))
+            .style(ui::button_faded(ui::calm(place_tile)))
             .on_press(Message::Board(board)),
             ui::Glow::tile(10.0),
         ));
@@ -787,7 +819,7 @@ fn metric_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         button::Style {
             background: Some(Background::Color(if on { Color::from_rgba(0.886, 0.282, 0.282, 0.1) } else if lit { theme::workspace::TILE_HOVER } else { theme::workspace::TILE })),
             text_color: INK,
-            border: Border { color: crate::theme::outline(if on { Color::from_rgba(0.886, 0.282, 0.282, 0.55) } else { Color::TRANSPARENT }), width: 1.0, radius: 12.0.into() },
+            border: crate::theme::edge(if on { Color::from_rgba(0.886, 0.282, 0.282, 0.55) } else { Color::TRANSPARENT }, 1.0, 12.0),
             shadow: if on { Shadow { color: Color::from_rgba(0.886, 0.282, 0.282, 0.07), offset: Vector::ZERO, blur_radius: 8.0 } } else { Shadow::default() },
             snap: true,
         }
@@ -1046,7 +1078,7 @@ pub(crate) fn star_pill<'a, M: 'a>(label: String, stars: f32, size: f32) -> Elem
     let scale = size / 15.0;
     container(row![glyph(Icon::Star, 12.0 * scale, ink), text(label).font(theme::STAR_RATING).size(size).color(ui::faded(ink))].spacing(5.0 * scale).align_y(iced::Center))
         .padding([4.0 * scale, 8.0 * scale])
-        .style({ let fill = ui::faded(colour); move |_| container::Style { background: Some(Background::Color(fill)), border: Border { color: crate::theme::outline(fill), width: 1.0, radius: 30.0.into() }, ..container::Style::default() } }).into()
+        .style({ let fill = ui::faded(colour); move |_| container::Style { background: Some(Background::Color(fill)), border: crate::theme::edge(fill, 1.0, 30.0), ..container::Style::default() } }).into()
 }
 
 fn badge_pill<'a>(inside: Element<'a, Message>, fill: Color) -> Element<'a, Message> {
@@ -1185,7 +1217,7 @@ fn grades<'a>(ground: &Ground<'a>, card: &wire::Card) -> Element<'a, Message> {
             .center_x(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Color(if on { Color { a: 0.1 * k, ..colour } } else { Color::from_rgba(0.0, 0.0, 0.0, 0.18 * k) })),
-                border: Border { color: crate::theme::outline(if on { Color { a: 0.5 * k, ..colour } } else { Color::from_rgba(1.0, 1.0, 1.0, 0.012 * k) }), width: 1.0, radius: 10.0.into() },
+                border: crate::theme::edge(if on { Color { a: 0.5 * k, ..colour } } else { Color::from_rgba(1.0, 1.0, 1.0, 0.012 * k) }, 1.0, 10.0),
                 shadow: if on { Shadow { color: Color { a: 0.3 * k, ..colour }, offset: Vector::ZERO, blur_radius: 14.0 } } else { Shadow::default() },
                 ..container::Style::default()
             })
@@ -1207,7 +1239,7 @@ fn chip_style(colour: Color, held: bool, on: bool) -> impl Fn(&Theme, button::St
         button::Style {
             background: Some(Background::Color(if held { Color { a: if lit { 0.2 } else { 0.1 }, ..colour } } else { Color::TRANSPARENT })),
             text_color: if held { colour } else { FAINT },
-            border: Border { color: crate::theme::outline(Color { a: if lit { 0.9 } else if held { 0.4 } else { 0.25 }, ..colour }), width: 1.0, radius: 8.0.into() },
+            border: crate::theme::edge(Color { a: if lit { 0.9 } else if held { 0.4 } else { 0.25 }, ..colour }, 1.0, 8.0),
             shadow: if on { Shadow { color: Color { a: 0.35, ..colour }, offset: Vector::ZERO, blur_radius: 12.0 } } else { Shadow::default() },
             snap: true,
         }
@@ -1259,7 +1291,7 @@ fn titles<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> {
         .center_x(Length::Fill)
         .style(move |_| container::Style {
             background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.18 * k))),
-            border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.012 * k)), width: 1.0, radius: 10.0.into() },
+            border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.012 * k), 1.0, 10.0),
             ..container::Style::default()
         });
         tiles = tiles.push(container(ui::tip(tile, w.t(rarity.key()))).width(Length::FillPortion(1)));

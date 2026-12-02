@@ -568,8 +568,25 @@ pub fn period(plan: &Plan, words: &Words) -> String {
     })
 }
 
+pub fn tier_name(raw: &str, words: &Words) -> String {
+    let trimmed = raw.trim();
+    let key = match trimmed.to_lowercase().as_str() {
+        "сторонник" | "supporter" => Some("billing-tier-supporter"),
+        "делегат" | "delegate" => Some("billing-tier-delegate"),
+        "комиссар" | "commissar" => Some("billing-tier-commissar"),
+        "советник" | "counselor" | "councilor" | "advisor" => Some("billing-tier-counselor"),
+        "член президиума" | "presidium member" => Some("billing-tier-presidium"),
+        _ => None,
+    };
+    key.map_or_else(|| trimmed.to_owned(), |k| words.t(k))
+}
+
 pub fn plan_name(plan: &Plan) -> String {
     [&plan.name, &plan.title].into_iter().find(|name| !name.trim().is_empty()).cloned().unwrap_or_default()
+}
+
+pub fn plan_name_for(plan: &Plan, words: &Words) -> String {
+    tier_name(&plan_name(plan), words)
 }
 
 fn unix_of(value: &Option<String>) -> Option<i64> {
@@ -591,7 +608,7 @@ pub fn line(state: &State, words: &Words, now: i64) -> (String, Tone) {
             None => (words.t("billing-title"), Tone::Quiet),
         };
     };
-    let name = plan_name(&held.plan);
+    let name = plan_name_for(&held.plan, words);
     let date = until(held, words, now);
     match held.state.as_str() {
         "active" if held.access => (if date.is_empty() { name } else { words.with("billing-line-active", &[("name", name), ("date", date)]) }, Tone::Good),
@@ -633,7 +650,7 @@ fn segments<'a>(items: Vec<(String, bool, Message)>) -> Element<'a, Message> {
     }
     container(inside)
         .padding(4)
-        .style(move |_| container::Style { background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * k))), border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.1 * k)), width: 1.0, radius: 10.0.into() }, ..container::Style::default() })
+        .style(move |_| container::Style { background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * k))), border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.1 * k), 1.0, 10.0), ..container::Style::default() })
         .into()
 }
 
@@ -712,7 +729,7 @@ pub fn outlined<'a, M: Clone + 'a>(label: String, press: Option<M>) -> Element<'
             button::Style {
                 background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, if lit { 0.08 } else { 0.0 }))),
                 text_color: if matches!(status, button::Status::Disabled) { FAINT } else { INK },
-                border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.09)), width: 1.0, radius: 8.0.into() },
+                border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.09), 1.0, 8.0),
                 shadow: iced::Shadow::default(),
                 snap: true,
             }
@@ -737,7 +754,7 @@ pub fn wide(state: &State, signed_in: bool) -> bool {
 
 fn head<'a>(state: &State, held: &'a Subscription, words: &'a Words) -> Element<'a, Message> {
     let (said, ink, fill) = badge(held, words);
-    let mut line = row![crate::badge::mark(Some(state.rank_of(&held.plan)), state.stage(), 26.0), text(plan_name(&held.plan)).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)), pill(said, ink, fill), ui::grow()].spacing(12).align_y(iced::Center);
+    let mut line = row![crate::badge::mark(Some(state.rank_of(&held.plan)), state.stage(), 26.0), text(plan_name_for(&held.plan, words)).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)), pill(said, ink, fill), ui::grow()].spacing(12).align_y(iced::Center);
     if held.access {
         line = line.push(text(price(&held.plan, words)).font(theme::SANS_SEMI).size(17.0).color(ui::faded(INK))).push(text(period(&held.plan, words)).font(theme::SANS).size(14.0).color(ui::faded(MUTED)));
     }
@@ -798,7 +815,7 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64) 
             body = body.push(row![dot, text(words.t(if held.state == "pending" { "billing-waiting" } else { "billing-unsure" })).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)), ui::grow(), text(price(&held.plan, words)).font(theme::MONO_BOLD).size(16.0).color(ui::faded(INK)), text(period(&held.plan, words)).font(theme::SANS).size(14.0).color(ui::faded(MUTED))].spacing(12).align_y(iced::Center));
             body = body.push(told(words.t(if held.state == "pending" { "billing-waiting-how" } else { "billing-unsure-how" })));
             if let Some(old) = state.subscription().filter(|old| old.access) {
-                body = body.push(text(words.with("billing-change-keeps", &[("name", plan_name(&old.plan))])).font(theme::SANS).size(14.0).color(ui::faded(MUTED)));
+                body = body.push(text(words.with("billing-change-keeps", &[("name", plan_name_for(&old.plan, words))])).font(theme::SANS).size(14.0).color(ui::faded(MUTED)));
             }
             let mut foot = row![].spacing(8).align_y(iced::Center);
             if held.state == "pending" && held.payment_url.is_some() {
@@ -828,7 +845,7 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64) 
                     }
                     let mut cards = row![].spacing(12);
                     for (tier, name) in state.tiers() {
-                        cards = cards.push(tier_card(state, &tier, name, words));
+                        cards = cards.push(tier_card(state, &tier, tier_name(&name, words), words));
                     }
                     body = body.push(cards);
                     let field = text_input(&words.t("billing-email-hint"), &state.email)
@@ -1161,6 +1178,25 @@ mod tests {
         state.update(Message::Worn(Ok(Badge { stage: 3, ..badge.clone() })), Instant::now());
         assert_eq!(state.badge().map(|badge| (badge.stage, badge.show_badge)), Some((3, true)), "the server has the last word");
         assert_eq!(state.update(Message::Worn(Err("offline".into())), Instant::now()), vec![Effect::Status]);
+    }
+
+    #[test]
+    fn tier_names_follow_the_chosen_language() {
+        let ru = Words::new(crate::lang::Lang::Ru);
+        let en = Words::new(crate::lang::Lang::En);
+        for (russian, english) in [
+            ("Сторонник", "Supporter"),
+            ("Делегат", "Delegate"),
+            ("Комиссар", "Commissar"),
+            ("Советник", "Counselor"),
+            ("Член Президиума", "Presidium Member"),
+        ] {
+            assert_eq!(tier_name(russian, &en), english);
+            assert_eq!(tier_name(english, &ru), russian);
+            assert_eq!(tier_name(russian, &ru), russian);
+            assert_eq!(tier_name(english, &en), english);
+        }
+        assert_eq!(tier_name("Custom Tier", &en), "Custom Tier");
     }
 
 }

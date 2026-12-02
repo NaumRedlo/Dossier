@@ -756,7 +756,9 @@ pub struct Main {
     feed_rows: usize,
     people_was: HashMap<String, usize>,
     people_moved_at: Instant,
-    pub title_scope: crate::community_screen::TitleScope,
+    pub title_filter: crate::community_screen::TitleFilter,
+    pub title_sort: crate::community_screen::TitleSort,
+    pub title_orders_open: bool,
     pub people_order: crate::community_screen::PeopleOrder,
     pub people_orders_open: bool,
     pub community_standing: crate::community_screen::Standing,
@@ -1087,7 +1089,9 @@ impl Main {
             feed_rows: crate::chronicle::FEED_PAGE,
             people_was: HashMap::new(),
             people_moved_at: Instant::now() - Duration::from_secs(3600),
-            title_scope: crate::community_screen::TitleScope::Chat,
+            title_filter: crate::community_screen::TitleFilter::All,
+            title_sort: crate::community_screen::TitleSort::Rarity,
+            title_orders_open: false,
             people_order: crate::community_screen::PeopleOrder::Pp,
             people_orders_open: false,
             community_standing: crate::community_screen::Standing::General,
@@ -3989,11 +3993,22 @@ impl Main {
                         self.people_offset = 0.0;
                         return iced::widget::operation::scroll_to(iced::widget::Id::new("community-people"), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(0.0) });
                     }
-                    C::TitleScope(scope) => {
-                        if scope != self.title_scope {
+                    C::TitleFilter(filter) => {
+                        if filter != self.title_filter {
                             self.shift_at = now;
                         }
-                        self.title_scope = scope;
+                        self.title_filter = filter;
+                        self.title_orders_open = false;
+                    }
+                    C::TitleSort(sort) => {
+                        if sort != self.title_sort {
+                            self.shift_at = now;
+                        }
+                        self.title_sort = sort;
+                        self.title_orders_open = false;
+                    }
+                    C::TitleOrders(open) => {
+                        self.title_orders_open = open;
                     }
                     C::PeopleOrder(order) => {
                         self.remember_people_places();
@@ -4269,9 +4284,14 @@ impl Main {
                     C::Span(span) => self.dossier_span = span,
                     C::GradeHover(hover) => self.grade_hover = hover,
                     C::Wear(code) => {
-                        let chat = self.community.as_ref().and_then(|catalog| catalog.chat);
-                        if let Some(me) = self.community.as_mut().and_then(|catalog| catalog.people.iter_mut().find(|p| p.you)) {
-                            me.title = code.clone();
+                        let chat = self.community_chat().or_else(|| self.community.as_ref().and_then(|catalog| catalog.chat));
+                        if let Some(catalog) = self.community.as_mut() {
+                            if let Some(me) = catalog.people.iter_mut().find(|p| p.you) {
+                                me.title = code.clone();
+                            }
+                            if let Some(me) = catalog.me.as_mut() {
+                                me.person.title = code.clone();
+                            }
                         }
                         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
                         return ui::in_thread(move || Message::Worn(crate::bot::wear_title(&server, &token, &name, chat, code.as_deref()).map_err(|e| e.to_string())));
@@ -4615,7 +4635,7 @@ impl Main {
                 }
                 let newest = previous.as_ref().filter(|previous| !previous.staged).and_then(|previous| previous.live.last().map(|play| play.at));
                 let newer = newest.map_or(0, |newest| fresh.live.iter().filter(|play| play.at > newest).count());
-                self.live_shown = fresh.live.len() - newer.min(fresh.live.len());
+                self.live_shown = if newer <= 3 { fresh.live.len() } else { fresh.live.len() - newer.min(fresh.live.len()) };
                 self.community_person = selected.and_then(|id| fresh.people.iter().position(|person| person.id == id));
                 self.community = Some(fresh);
                 self.sync_dossiers();
@@ -6601,6 +6621,17 @@ impl Main {
         ui::in_thread(move || Message::MapBoard(beatmap, fresh, crate::bot::map_board(&server, &token, &name, chat, beatmap, fresh).map_err(|e| e.to_string())))
     }
 
+    pub(super) fn community_task_live(&mut self) -> Task<Message> {
+        if self.settings.token.is_empty() {
+            return Task::none();
+        }
+        let now = Instant::now();
+        if self.community_asked.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(3)) {
+            return Task::none();
+        }
+        self.community_task(true)
+    }
+
     fn community_task(&mut self, force: bool) -> Task<Message> {
         if self.settings.token.is_empty() {
             self.community_fetch = crate::community_screen::Fetch::Staged;
@@ -6616,7 +6647,7 @@ impl Main {
         }
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
         let chat = self.community_chat();
-        ui::in_thread(move || Message::CommunityArrived(crate::bot::community(&server, &token, &name, chat)))
+        ui::in_thread(move || Message::CommunityArrived(crate::bot::community_scoped(&server, &token, &name, chat, true)))
     }
 
     fn friends_task(&mut self, force: bool) -> Task<Message> {
@@ -6966,7 +6997,9 @@ impl Main {
             people_offset: self.people_offset,
             people_was: &self.people_was,
             people_move_t: self.now.saturating_duration_since(self.people_moved_at).as_secs_f32().min(60.0),
-            title_scope: self.title_scope,
+            title_filter: self.title_filter,
+            title_sort: self.title_sort,
+            title_orders_open: self.title_orders_open,
             people_order: self.people_order,
             people_orders_open: self.people_orders_open,
             standing: self.community_standing,
@@ -6989,16 +7022,26 @@ impl Main {
         let catalog = self.community.as_ref()?;
         let ground = self.community_ground(catalog, person_only);
         if person_only {
-            let at = ground.person.filter(|at| *at < catalog.people.len() && ground.person_k > 0.001)?;
-            let panel = crate::community_screen::profile_panel(&ground, at).map(Message::Community);
-            let panel: Element<'_, Message> = ui::scaled(panel, COMMUNITY_SCALE).into();
-            let shield = iced::widget::opaque(mouse_area(ui::veil(Color::from_rgba(0.027, 0.012, 0.016, 0.88 * ground.person_k)))
-                .on_press(Message::Community(crate::community_screen::Message::Person(None))).interaction(iced::mouse::Interaction::Idle));
-            let page = column![Space::new().height(theme::CONTROL_HEIGHT + 26.0), panel].width(Length::Fill).height(Length::Fill);
-            let mut layers: Vec<Element<'_, Message>> = vec![shield.into(), page.into()];
+            let mut layers: Vec<Element<'_, Message>> = Vec::new();
+            if let Some(at) = ground.person.filter(|at| *at < catalog.people.len() && ground.person_k > 0.001) {
+                let panel = crate::community_screen::profile_panel(&ground, at).map(Message::Community);
+                let panel: Element<'_, Message> = ui::scaled(panel, COMMUNITY_SCALE).into();
+                let shield = iced::widget::opaque(mouse_area(ui::veil(Color::from_rgba(0.027, 0.012, 0.016, 0.88 * ground.person_k)))
+                    .on_press(Message::Community(crate::community_screen::Message::Person(None))).interaction(iced::mouse::Interaction::Idle));
+                let page = column![Space::new().height(theme::CONTROL_HEIGHT + 26.0), panel].width(Length::Fill).height(Length::Fill);
+                layers.push(shield.into());
+                layers.push(page.into());
+            }
             if let Some(sheet) = crate::community_screen::reading_above(&ground) {
+                let veil = iced::widget::opaque(mouse_area(ui::veil(Color::from_rgba(0.027, 0.012, 0.016, 0.88 * ground.read_k)))
+                    .on_press(Message::Community(crate::community_screen::Message::Unread)).interaction(iced::mouse::Interaction::Idle));
                 let sheet: Element<'_, Message> = ui::scaled(sheet.map(Message::Community), COMMUNITY_SCALE).into();
-                layers.push(column![Space::new().height(theme::CONTROL_HEIGHT + 26.0), sheet].width(Length::Fill).height(Length::Fill).into());
+                let page = column![Space::new().height(theme::CONTROL_HEIGHT + 26.0), sheet].width(Length::Fill).height(Length::Fill);
+                layers.push(veil.into());
+                layers.push(page.into());
+            }
+            if layers.is_empty() {
+                return None;
             }
             return Some(iced::widget::Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into());
         }

@@ -56,7 +56,7 @@ impl Main {
                 button::Style {
                     background: Some(iced::Background::Color(if open { Color { a: 0.3, ..ACCENT } } else if flash > 0.001 { Color { a: 0.06 + 0.44 * flash, ..ACCENT } } else if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
                     text_color: INK,
-                    border: iced::Border { color: crate::theme::outline(if open || busy || flash > 0.001 { Color { a: if open { 0.7 } else if busy { 0.3 + 0.6 * beat } else { 0.12 + 0.7 * flash }, ..if open || busy { ACCENT } else { ui::mix(Color::WHITE, ACCENT, flash.min(1.0)) } } } else { Color::from_rgba(1.0, 1.0, 1.0, 0.07) }), width: 1.0, radius: (CIRCLE_SIDE / 2.0).into() },
+                    border: crate::theme::edge(if open || busy || flash > 0.001 { Color { a: if open { 0.7 } else if busy { 0.3 + 0.6 * beat } else { 0.12 + 0.7 * flash }, ..if open || busy { ACCENT } else { ui::mix(Color::WHITE, ACCENT, flash.min(1.0)) } } } else { Color::from_rgba(1.0, 1.0, 1.0, 0.07) }, 1.0, CIRCLE_SIDE / 2.0),
                     shadow: iced::Shadow::default(),
                     snap: true,
                 }
@@ -199,7 +199,7 @@ impl Main {
                     container(text(notice.note.clone()).font(theme::MONO).size(14.0).color(ui::faded(INK)))
                         .padding([12, 14])
                         .width(Length::Fill)
-                        .style(move |_| container::Style { background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * fade))), border: iced::Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.08 * fade)), width: 1.0, radius: 10.0.into() }, ..container::Style::default() }),
+                        .style(move |_| container::Style { background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * fade))), border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.08 * fade), 1.0, 10.0), ..container::Style::default() }),
                 );
             }
             let mut bottom = row![ui::mono_small(format!("{}  {}", w.day(notice.at, self.now_unix), w.clock(notice.at)), FAINT), ui::grow()].spacing(8).align_y(iced::Center);
@@ -333,7 +333,7 @@ impl Main {
             .width(width).max_height(TOAST_MAX_H).style(ui::box_faded(move |theme| match (floating, bad) {
                 (true, _) => theme::notification(hovered)(theme),
                 (false, true) => container::Style { background: Some(iced::Background::Color(Color { a: 0.14, ..ACCENT })), border: iced::Border { color: crate::theme::outline(Color { a: 0.4, ..ACCENT }), width: 1.0, radius: 12.0.into() }, ..container::Style::default() },
-                (false, false) => container::Style { background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.24))), border: iced::Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.05)), width: 1.0, radius: 12.0.into() }, ..container::Style::default() },
+                (false, false) => container::Style { background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.24))), border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.05), 1.0, 12.0), ..container::Style::default() },
             })).clip(true);
         card.id(iced::widget::Id::new(if toast.is_some() { "toast-card" } else { "notice-card" })).into()
     }

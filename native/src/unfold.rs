@@ -68,10 +68,11 @@ pub fn between(from: Rectangle, to: Rectangle, k: f32) -> Rectangle {
     Rectangle { x: mix(from.x, to.x, k), y: mix(from.y, to.y, k), width: mix(from.width, to.width, k), height: mix(from.height, to.height, k) }
 }
 
+pub const RESTING_SCALE: f32 = 0.94;
+
 pub fn resting(card: Rectangle) -> Rectangle {
-    let scale = 0.96;
-    let width = card.width * scale;
-    let height = card.height * scale;
+    let width = card.width * RESTING_SCALE;
+    let height = card.height * RESTING_SCALE;
     Rectangle { x: card.x + (card.width - width) / 2.0, y: card.y + (card.height - height) / 2.0, width, height }
 }
 
@@ -171,7 +172,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
             if shell.is_event_captured() {
                 return;
             }
-            let shown = between(self.start(card), card, self.k);
+            let shown = between(resting(card), card, self.k);
             if let mouse::Event::ButtonPressed(mouse::Button::Left) = mouse_event {
                 if cursor.position().is_some_and(|at| bounds.contains(at) && !shown.contains(at)) {
                     shell.publish(self.on_close.clone());
@@ -209,40 +210,40 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
             return;
         };
         let card = place.bounds();
-        let start = self.start(card);
         let k = self.k;
-        let shown = between(start, card, k);
-        let radius = mix(crate::theme::CARD_RADIUS, self.look.radius, k);
+        if k <= 0.001 {
+            return;
+        }
         let veil = Color { a: self.look.veil.a * k, ..self.look.veil };
-        let body = (k / 0.35).clamp(0.0, 1.0);
-        let body = body * body * (3.0 - 2.0 * body);
         renderer.fill_quad(renderer::Quad { bounds, ..renderer::Quad::default() }, Background::Color(veil));
-        renderer.fill_quad(
-            renderer::Quad {
-                bounds: shown,
-                border: crate::theme::edge(Color { a: self.look.line.a * body, ..self.look.line }, 1.0, radius),
-                shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.55 * k), offset: Vector::new(0.0, 24.0 * k), blur_radius: 60.0 * k },
-                snap: true,
-            },
-            Background::Color(Color { a: self.look.fill.a * body, ..self.look.fill }),
-        );
         let inside = if self.settled() { cursor } else { mouse::Cursor::Unavailable };
-        renderer.with_layer(shown, |renderer| {
-            if let (Some(before), Some(state), Some(spot)) = (self.children.get(1), tree.children.get(1), places.next()) {
-                let by = Vector::new(shown.x - spot.bounds().x, shown.y - spot.bounds().y);
-                let seen = Rectangle { x: shown.x - by.x, y: shown.y - by.y, ..shown };
-                renderer.with_translation(by, |renderer| {
-                    before.as_widget().draw(state, renderer, theme, style, spot, mouse::Cursor::Unavailable, &seen);
-                });
-            }
-            if let (Some(after), Some(state)) = (self.children.first(), tree.children.first()) {
-                let by = Vector::new(shown.x - card.x, shown.y - card.y);
-                let seen = Rectangle { x: card.x, y: card.y, width: shown.width, height: shown.height };
-                renderer.with_translation(by, |renderer| {
-                    after.as_widget().draw(state, renderer, theme, style, place, inside, &seen);
-                });
-            }
-        });
+        let draw_card = |renderer: &mut Renderer| {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: card,
+                    border: crate::theme::edge(Color { a: self.look.line.a * k, ..self.look.line }, 1.0, self.look.radius),
+                    shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.55 * k), offset: Vector::new(0.0, 24.0 * k), blur_radius: 60.0 * k },
+                    snap: true,
+                },
+                Background::Color(Color { a: self.look.fill.a * k, ..self.look.fill }),
+            );
+            renderer.with_layer(card, |renderer| {
+                if let (Some(after), Some(state)) = (self.children.first(), tree.children.first()) {
+                    after.as_widget().draw(state, renderer, theme, style, place, inside, &card);
+                }
+            });
+        };
+        if self.settled() {
+            draw_card(renderer);
+        } else {
+            let scale = mix(RESTING_SCALE, 1.0, k);
+            let cx = card.x + card.width * 0.5;
+            let cy = card.y + card.height * 0.5;
+            let transform = iced::Transformation::translate(cx, cy)
+                * iced::Transformation::scale(scale)
+                * iced::Transformation::translate(-cx, -cy);
+            renderer.with_transformation(transform, draw_card);
+        }
     }
 
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: iced::Vector) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {

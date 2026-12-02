@@ -1985,7 +1985,7 @@ fn people_list_virtualizes_offscreen_cards_and_pictures() {
     assert!(!seen_mid.contains("https://assets.ppy.sh/user-profile-covers/virt-0.jpg"), "scrolled-away top row must not stay drawn");
     assert!(seen_mid.iter().any(|url| url.contains("virt-200") || url.contains("virt-190")), "scrolled-into-view rows are drawn");
 
-    let _ = main.update(super::Message::Community(C::PeopleFilter(PeopleFilter::Online)));
+    let _ = main.update(super::Message::Community(C::PeopleFilter(PeopleFilter::Dossier)));
     assert_eq!(main.people_offset, 0.0, "changing filter resets people scroll offset");
 }
 

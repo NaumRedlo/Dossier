@@ -1390,7 +1390,6 @@ people-filter-all = Everyone
 people-filter-chat = From the chat
 people-filter-friends = From friends
 people-filter-dossier = From Dossier
-people-filter-online = Online
 people-order = Order
 people-order-pp = by PP
 people-order-name = by name

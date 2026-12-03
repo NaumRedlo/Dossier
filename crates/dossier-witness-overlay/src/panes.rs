@@ -5,6 +5,7 @@ use dossier_hud::hold::{Chord, Keys};
 use dossier_hud::Sprite;
 
 const POPUP: u32 = 0x8000_0000;
+const STATIC_NOTIFY: u32 = 0x0100;
 const LAYERED: u32 = 0x0008_0000;
 const TRANSPARENT: u32 = 0x0000_0020;
 const TOPMOST: u32 = 0x0000_0008;
@@ -33,7 +34,10 @@ const PREVIEW_RATE_KEY: i32 = 0x55;
 const BIGGER: [i32; 2] = [0xBB, 0x6B];
 const SMALLER: [i32; 2] = [0xBD, 0x6D];
 const LEFT_BUTTON: i32 = 0x01;
-const RIGHT_BUTTON: i32 = 0x02;
+const LEFT_DOWN: u32 = 0x0201;
+const LEFT_DOUBLE_CLICK: u32 = 0x0203;
+const RIGHT_DOWN: u32 = 0x0204;
+const RIGHT_DOUBLE_CLICK: u32 = 0x0206;
 const EX_STYLE: i32 = -20;
 const NO_SIZE_NO_ORDER_NO_ACTIVATE: u32 = 0x0001 | 0x0004 | 0x0010;
 const KEPT_IN_SIGHT: i32 = 48;
@@ -78,6 +82,7 @@ struct Posted {
     second: isize,
     time: u32,
     point: Point,
+    private: u32,
 }
 
 #[repr(C)]
@@ -225,7 +230,9 @@ impl Pane {
     fn new(screen: isize) -> Option<Pane> {
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let title: Vec<u16> = "Dossier Witness\0".encode_utf16().collect();
-        let window = unsafe { CreateWindowExW(LAYERED | TRANSPARENT | TOPMOST | NO_ACTIVATE | TOOL_WINDOW, class.as_ptr(), title.as_ptr(), POPUP, 0, 0, 1, 1, 0, 0, 0, std::ptr::null()) };
+        // STATIC returns HTTRANSPARENT unless SS_NOTIFY is set. Click-through
+        // outside edit mode is still controlled by WS_EX_TRANSPARENT.
+        let window = unsafe { CreateWindowExW(LAYERED | TRANSPARENT | TOPMOST | NO_ACTIVATE | TOOL_WINDOW, class.as_ptr(), title.as_ptr(), POPUP | STATIC_NOTIFY, 0, 0, 1, 1, 0, 0, 0, std::ptr::null()) };
         if window == 0 {
             return None;
         }
@@ -326,11 +333,16 @@ impl Drop for Pane {
 pub struct Panes {
     screen: isize,
     held: HashMap<&'static str, Pane>,
-    order: Vec<&'static str>,
     offsets: HashMap<String, (i32, i32)>,
     grabbing: bool,
     drag: Option<(&'static str, (i32, i32))>,
-    pressed: (bool, bool),
+    presses: Vec<Press>,
+}
+
+struct Press {
+    window: isize,
+    at: (i32, i32),
+    left: bool,
 }
 
 /// What the mouse did to the plates in one look: whether any was moved, and which one, if any, had its cross pressed.
@@ -376,12 +388,11 @@ impl Panes {
         // SAFETY: a null HWND requests the screen DC. The overlay uses and releases it on this thread.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let screen = unsafe { GetDC(0) };
-        Panes { screen, held: HashMap::new(), order: Vec::new(), offsets: load_layout(), grabbing: false, drag: None, pressed: (false, false) }
+        Panes { screen, held: HashMap::new(), offsets: load_layout(), grabbing: false, drag: None, presses: Vec::new() }
     }
 
     pub fn show(&mut self, origin: (i32, i32), sprites: &[Sprite]) -> usize {
         self.held.retain(|key, _| sprites.iter().any(|sprite| sprite.key == *key));
-        self.order.clear();
         let mut drawn = 0;
         for sprite in sprites {
             if !self.held.contains_key(sprite.key) {
@@ -396,7 +407,6 @@ impl Panes {
             pane.cross = sprite.cross;
             let (dx, dy) = self.offsets.get(sprite.key).copied().unwrap_or_default();
             if pane.show(self.screen, (pane.base.0 + dx, pane.base.1 + dy), sprite) {
-                self.order.push(sprite.key);
                 drawn += 1;
             }
         }
@@ -433,28 +443,30 @@ impl Panes {
             if self.drag.take().is_some() {
                 self.save_layout();
             }
-            self.pressed = (false, false);
+            self.presses.clear();
             return Touched::default();
         }
-        let Some(at) = cursor() else { return Touched::default() };
-        let (left, right) = (key_down(LEFT_BUTTON), key_down(RIGHT_BUTTON));
-        let (was_left, was_right) = std::mem::replace(&mut self.pressed, (left, right));
-        let under = self.order.iter().rev().find_map(|key| self.held.get(key).filter(|pane| pane.holds(at)).map(|pane| (*key, pane.at)));
         let mut changed = false;
         let mut closed = None;
-        if right && !was_right {
-            if let Some((key, _)) = under {
-                changed = self.offsets.remove(key).is_some();
-                if changed {
-                    self.save_layout();
-                }
+        for press in self.presses.drain(..) {
+            let Some((&key, pane)) = self.held.iter().find(|(_, pane)| pane.window == press.window && pane.holds(press.at)) else {
+                continue;
+            };
+            if !press.left {
+                changed |= self.offsets.remove(key).is_some();
+            } else if pane.crossed(press.at) {
+                closed = Some(key);
+                self.drag = None;
+                break;
+            } else {
+                self.drag = Some((key, (press.at.0 - pane.at.0, press.at.1 - pane.at.1)));
             }
         }
-        if left && !was_left {
-            closed = self.order.iter().rev().find_map(|key| self.held.get(key).filter(|pane| pane.crossed(at)).map(|_| *key));
-            self.drag = under.filter(|_| closed.is_none()).map(|(key, pane_at)| (key, (at.0 - pane_at.0, at.1 - pane_at.1)));
+        if changed {
+            self.save_layout();
         }
-        if left {
+        if key_down(LEFT_BUTTON) {
+            let Some(at) = cursor() else { return Touched { moved: changed, closed } };
             if let Some((key, grip)) = self.drag {
                 if let Some(pane) = self.held.get_mut(key) {
                     let (ax, ay, wide, high) = area;
@@ -490,9 +502,16 @@ impl Panes {
         raised
     }
 
-    pub fn pump(&self) {
+    pub fn pump(&mut self) {
         let mut posted = Posted::default();
         while unsafe { PeekMessageW(&mut posted, 0, 0, 0, REMOVE) } != 0 {
+            if self.grabbing && matches!(posted.message, LEFT_DOWN | LEFT_DOUBLE_CLICK | RIGHT_DOWN | RIGHT_DOUBLE_CLICK) {
+                self.presses.push(Press {
+                    window: posted.window,
+                    at: (posted.point.x, posted.point.y),
+                    left: matches!(posted.message, LEFT_DOWN | LEFT_DOUBLE_CLICK),
+                });
+            }
             unsafe {
                 TranslateMessage(&posted);
                 DispatchMessageW(&posted);
@@ -505,5 +524,31 @@ impl Drop for Panes {
     fn drop(&mut self) {
         self.held.clear();
         unsafe { ReleaseDC(0, self.screen) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageW(window: isize, message: u32, first: usize, second: isize) -> isize;
+    }
+
+    #[test]
+    fn a_plate_accepts_client_hits_in_edit_mode_without_activating() {
+        let panes = Panes::new();
+        let pane = Pane::new(panes.screen).expect("a Windows overlay pane");
+        let style = || unsafe { GetWindowLongPtrW(pane.window, EX_STYLE) } as u32;
+        assert_ne!(style() & TRANSPARENT, 0);
+        pane.grabbable(true);
+        assert_eq!(style() & TRANSPARENT, 0);
+        assert_ne!(style() & NO_ACTIVATE, 0);
+        const WM_NCHITTEST: u32 = 0x0084;
+        const HTCLIENT: isize = 1;
+        assert_eq!(unsafe { SendMessageW(pane.window, WM_NCHITTEST, 0, 0) }, HTCLIENT);
+        pane.grabbable(false);
+        assert_ne!(style() & TRANSPARENT, 0);
     }
 }

@@ -301,7 +301,11 @@ fn resolve(
                 crate::Client::Lazer => Flattening::Lazer,
             };
             let path = SliderPath::flattened(slider.curve_type, &points, Some(slider.length), how);
-            let slides = slider.slides.clamp(1, dossier_beatmap::MAX_SLIDER_SLIDES);
+            let slides = if client == crate::Client::Lazer && path.length() == 0.0 {
+                1
+            } else {
+                slider.slides.clamp(1, dossier_beatmap::MAX_SLIDER_SLIDES)
+            };
             let (slide_duration_ms, tick_times_ms, turn_times_ms) =
                 time_slider(beatmap, difficulty, obj.time_ms, &path, slides, slider.length, client);
             (
@@ -365,6 +369,9 @@ fn time_slider(
     }
     let slide = slide.min(MAX_OBJECT_DURATION_MS / f64::from(slides));
     let evenly: Vec<f64> = (1..=slides).map(|turn| f64::from(turn) * slide).collect();
+    if !beatmap.timing.slider_ticks_at(time_ms) {
+        return (slide, Vec::new(), evenly);
+    }
 
     let follows = !stable || beatmap.format_version >= TICKS_FOLLOW_VELOCITY_FROM_VERSION;
     let apart = if follows { scoring / f64::from(multiplier) } else { scoring };
@@ -437,6 +444,23 @@ fn time_slider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_nan_disables_ticks_without_shortening_the_slider() {
+        let map = Beatmap::parse(
+            "osu file format v14\n\
+             [Difficulty]\nSliderMultiplier:1\nSliderTickRate:1\n\
+             [TimingPoints]\n0,500,4,2,0,100,1,0\n500,NaN,4,2,0,100,0,0\n3000,-100,4,2,0,100,0,0\n\
+             [HitObjects]\n64,192,1000,2,0,L|264:192,1,200\n64,192,3000,2,0,L|264:192,1,200\n",
+        )
+        .unwrap();
+        let timeline = Timeline::build(&map, Mods::default());
+        let first = &timeline.objects[0];
+        let second = &timeline.objects[1];
+        assert_eq!(first.end_ms, 2000.0);
+        assert!(first.tick_times().is_empty());
+        assert_eq!(second.tick_times(), vec![3500.0]);
+    }
 
     #[test]
     fn mania_hold_objects_do_not_panic_in_standard_timeline() {

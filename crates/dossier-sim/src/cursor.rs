@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
 use dossier_beatmap::Point;
 use dossier_replay::{Keys, ReplayFrame};
 
@@ -10,6 +13,7 @@ pub struct Cursor {
 #[derive(Debug)]
 pub struct CursorTrack {
     frames: Vec<ReplayFrame>,
+    frame_times: OnceLock<HashSet<i64>>,
     buttons: Vec<Buttons>,
     travelled: Vec<f64>,
     hint: std::sync::atomic::AtomicUsize,
@@ -51,7 +55,13 @@ impl Clone for CursorTrack {
 }
 
 impl CursorTrack {
-    pub fn new(frames: Vec<ReplayFrame>) -> Self {
+    pub fn new(mut frames: Vec<ReplayFrame>) -> Self {
+        // Some stable exports append empty frames at time zero after gameplay ends.
+        if let Some(last) = frames.iter().rposition(|f| f.time_ms != 0 || f.x != 0.0 || f.y != 0.0 || f.keys.0 != 0) {
+            if frames[last].time_ms > 0 {
+                frames.truncate(last + 1);
+            }
+        }
         let buttons = Self::button_states(&frames);
         let mut travelled = Vec::with_capacity(frames.len());
         let mut walked = 0.0f64;
@@ -64,6 +74,7 @@ impl CursorTrack {
         }
         Self {
             frames,
+            frame_times: OnceLock::new(),
             buttons,
             travelled,
             hint: std::sync::atomic::AtomicUsize::new(0),
@@ -214,6 +225,12 @@ impl CursorTrack {
 
     pub fn frames(&self) -> &[ReplayFrame] {
         &self.frames
+    }
+
+    pub(crate) fn has_frame_at(&self, time_ms: i64) -> bool {
+        self.frame_times
+            .get_or_init(|| self.frames.iter().map(|frame| frame.time_ms).collect())
+            .contains(&time_ms)
     }
 
     pub fn span_ms(&self) -> Option<(f64, f64)> {

@@ -354,6 +354,28 @@ CircleSize:5
 }
 
 #[test]
+fn quitting_before_the_first_hit_window_keeps_the_counters_at_zero() {
+    let map = beatmap(TIMED_MAP);
+    let replay = replay_with(vec![frame(0, 256.0, 192.0, 0), frame(200, 200.0, 100.0, 0)], 0);
+    let state = GameState::new(&map, &replay);
+    assert_eq!(state.span_ms().1, 200.0);
+    assert_eq!(state.update(5000.0).score.unwrap().counts.count_miss, 0);
+    assert_eq!(state.verify(&replay).unwrap().judged, 0);
+}
+
+#[test]
+fn zero_padding_after_gameplay_preserves_the_last_input_time() {
+    let cursor = dossier_sim::CursorTrack::new(vec![
+        frame(0, 0.0, 0.0, 0),
+        frame(1000, 128.0, 64.0, Keys::K1),
+        frame(0, 0.0, 0.0, 0),
+        frame(0, 0.0, 0.0, 0),
+    ]);
+    assert_eq!(cursor.span_ms(), Some((0.0, 1000.0)));
+    assert_eq!(cursor.frames().len(), 2);
+}
+
+#[test]
 fn a_play_that_ended_early_ends_the_render_span_with_it() {
     let (map, replay) = a_play_that_died_halfway();
     let state = GameState::new(&map, &replay);

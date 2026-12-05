@@ -1350,6 +1350,32 @@ ApproachRate:5
 ";
 
 #[test]
+fn replay_hud_is_hidden_from_the_first_frame_of_a_break() {
+    let map = beatmap(BREAK_MAP);
+    let replay = replay_over(vec![dossier_replay::ReplayFrame {
+        time_ms: 2000,
+        x: 100.0,
+        y: 100.0,
+        keys: dossier_replay::Keys(dossier_replay::Keys::K1),
+    }]);
+    let state = GameState::new(&map, &replay);
+    let scene = Scene::new(&state, Skin::default().with_font(font()));
+    let bare = Scene::new(&state, Skin::default().with_font(font())).bare();
+    let layout = Layout::new(640, 480);
+
+    for time in [3000.0, 6000.0, 9000.0] {
+        assert_eq!(
+            scene.frame(time, &layout).data(),
+            bare.frame(time, &layout).data(),
+            "{time} ms"
+        );
+    }
+    for time in [2999.0, 9001.0] {
+        assert!(corner_ink(&scene.frame(time, &layout), true, false) > 0, "{time} ms");
+    }
+}
+
+#[test]
 fn a_break_puts_arrows_up_before_the_map_resumes() {
     let map = beatmap(BREAK_MAP);
     assert_eq!(map.breaks, vec![(3000.0, 9000.0)], "the break parsed");

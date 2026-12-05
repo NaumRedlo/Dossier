@@ -46,6 +46,7 @@ struct Lane {
 #[derive(Debug, Clone)]
 pub struct Timeline {
     lanes: Vec<Lane>,
+    breaks: Vec<(f64, f64)>,
 }
 impl Timeline {
     pub fn new(map: &Beatmap) -> Result<Self, Error> {
@@ -95,7 +96,15 @@ impl Timeline {
                 lane.ends.push(end);
             }
         }
-        Ok(Self { lanes })
+        Ok(Self {
+            lanes,
+            breaks: map.breaks.clone(),
+        })
+    }
+    pub fn in_break(&self, time_ms: f64) -> bool {
+        self.breaks
+            .iter()
+            .any(|&(from, to)| time_ms >= from && time_ms <= to)
     }
     pub fn columns(&self) -> u8 {
         self.lanes.len() as u8

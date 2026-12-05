@@ -325,7 +325,7 @@ impl<'a> Mania<'a> {
         }
 
         self.draw_feedback(pixmap, time, left + field / 2.0, s);
-        if !self.bare {
+        if !self.bare && !self.playback.timeline.in_break(time) {
             self.draw_panel(pixmap, time, left + field + 60.0 * s, s);
             self.draw_header(pixmap, time, left - 96.0 * s, s);
         }

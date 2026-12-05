@@ -190,6 +190,30 @@ fn rounded(x: f32, y: f32, wide: f32, high: f32, radius: f32) -> Option<tiny_ski
 }
 
 impl Canvas {
+    pub fn avatar(&mut self, x: f32, y: f32, side: f32, rgba: &[u8]) {
+        let edge = crate::PROFILE_AVATAR_SIDE;
+        if rgba.len() != (edge * edge * 4) as usize {
+            return;
+        }
+        let Some(mut photo) = Pixmap::new(edge, edge) else { return };
+        for (out, pixel) in photo.pixels_mut().iter_mut().zip(rgba.chunks_exact(4)) {
+            *out = tiny_skia::ColorU8::from_rgba(pixel[0], pixel[1], pixel[2], pixel[3]).premultiply();
+        }
+        let size = (side * self.scale).round().max(1.0) as u32;
+        let Some(mut round) = Pixmap::new(size, size) else { return };
+        let ratio = size as f32 / edge as f32;
+        let sampled = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
+        round.draw_pixmap(0, 0, photo.as_ref(), &sampled, Transform::from_scale(ratio, ratio), None);
+        let radius = size as f32 / 2.0;
+        let Some(circle) = PathBuilder::from_circle(radius, radius, radius) else { return };
+        let Some(mut mask) = tiny_skia::Mask::new(size, size) else { return };
+        mask.fill_path(&circle, FillRule::Winding, true, Transform::identity());
+        round.apply_mask(&mask);
+        let paint = PixmapPaint { opacity: self.alpha, ..PixmapPaint::default() };
+        self.pixmap.draw_pixmap((x * self.scale).round() as i32, (y * self.scale).round() as i32,
+            round.as_ref(), &paint, Transform::identity(), None);
+    }
+
     pub fn new(wide: f32, high: f32, scale: f32) -> Option<Canvas> {
         let pixmap = Pixmap::new(
             (wide * scale).ceil().max(1.0) as u32,

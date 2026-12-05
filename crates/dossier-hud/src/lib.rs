@@ -109,6 +109,8 @@ pub struct Notice {
 #[serde(default)]
 pub struct Profile {
     pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub avatar: Vec<u8>,
     pub pp: f64,
     pub rank: u64,
     pub country: String,
@@ -117,6 +119,8 @@ pub struct Profile {
     pub plays: u64,
     pub level: f64,
 }
+
+pub const PROFILE_AVATAR_SIDE: u32 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -724,6 +728,22 @@ pub fn compose(frame: &mut [u8], viewport: Viewport, sprites: &[Sprite]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_profile_avatar_fits_the_initial_badge_and_draws_inside_a_circle() {
+        let mut profile = Profile { name: "Player".into(), ..Profile::default() };
+        let initial = plates::profile(&profile, Lang::En);
+        profile.avatar = [12, 144, 217, 255].repeat(PROFILE_AVATAR_SIDE.pow(2) as usize);
+        let photo = plates::profile(&profile, Lang::En);
+        assert_eq!(photo.measure(), initial.measure());
+        let mut canvas = draw::Canvas::new(36.0, 36.0, 1.0).unwrap();
+        canvas.avatar(0.0, 0.0, 36.0, &profile.avatar);
+        assert_eq!(canvas.pixmap.pixel(0, 0).unwrap().alpha(), 0);
+        assert_eq!(canvas.pixmap.pixel(18, 18).unwrap().blue(), 217);
+        assert!(serde_json::to_vec(&profile).unwrap().len() < dossier_overlay::MAX_FRAME_BYTES);
+        profile.avatar.truncate(1);
+        assert_eq!(plates::profile(&profile, Lang::En), initial);
+    }
     use std::time::Duration;
 
     fn frame(name: &str) -> (View, Context) {

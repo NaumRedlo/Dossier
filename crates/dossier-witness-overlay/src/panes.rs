@@ -232,6 +232,8 @@ impl Pane {
         let title: Vec<u16> = "Dossier Witness\0".encode_utf16().collect();
         // STATIC returns HTTRANSPARENT unless SS_NOTIFY is set. Click-through
         // outside edit mode is still controlled by WS_EX_TRANSPARENT.
+        // SAFETY: class and title are NUL-terminated UTF-16 buffers kept alive for the call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let window = unsafe { CreateWindowExW(LAYERED | TRANSPARENT | TOPMOST | NO_ACTIVATE | TOOL_WINDOW, class.as_ptr(), title.as_ptr(), POPUP | STATIC_NOTIFY, 0, 0, 1, 1, 0, 0, 0, std::ptr::null()) };
         if window == 0 {
             return None;
@@ -282,10 +284,14 @@ impl Pane {
         done != 0
     }
 
-    fn grabbable(&self, on: bool) {
+    fn extended_style(&self) -> isize {
         // SAFETY: this Pane owns the window, and EX_STYLE selects its extended style.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let style = unsafe { GetWindowLongPtrW(self.window, EX_STYLE) };
+        unsafe { GetWindowLongPtrW(self.window, EX_STYLE) }
+    }
+
+    fn grabbable(&self, on: bool) {
+        let style = self.extended_style();
         let wanted = if on { style & !(TRANSPARENT as isize) } else { style | TRANSPARENT as isize };
         if wanted != style {
             // SAFETY: the window is still owned by this Pane and only WS_EX_TRANSPARENT changes.
@@ -540,7 +546,7 @@ mod tests {
     fn a_plate_accepts_client_hits_in_edit_mode_without_activating() {
         let panes = Panes::new();
         let pane = Pane::new(panes.screen).expect("a Windows overlay pane");
-        let style = || unsafe { GetWindowLongPtrW(pane.window, EX_STYLE) } as u32;
+        let style = || pane.extended_style() as u32;
         assert_ne!(style() & TRANSPARENT, 0);
         pane.grabbable(true);
         assert_eq!(style() & TRANSPARENT, 0);

@@ -5,6 +5,19 @@ fn map(body: &str) -> String {
 }
 
 #[test]
+fn legacy_coordinates_are_truncated_and_only_object_starts_are_clamped() {
+    for (version, start_x, control_x) in [(14, 1.0, -3.0), (128, 1.75, -3.75)] {
+        let text = format!("osu file format v{version}\n[HitObjects]\n1.75,530,1000,2,0,L|-3.75:540,1,30");
+        let map = Beatmap::parse(&text).unwrap();
+        let object = &map.objects[0];
+        let ObjectKind::Slider(slider) = &object.kind else { panic!("expected slider") };
+        assert_eq!((object.pos.x, object.pos.y), (start_x, 512.0));
+        assert_eq!(slider.points[0], object.pos);
+        assert_eq!((slider.points[1].x, slider.points[1].y), (control_x, 540.0));
+    }
+}
+
+#[test]
 fn reads_metadata_and_difficulty() {
     let text = map("
 [General]

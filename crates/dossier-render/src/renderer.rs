@@ -239,7 +239,6 @@ const GLINT_ALPHA: f32 = 0.5;
 
 const AFTERLIFE_MS: f64 = PARTICLE_LIFE_MS_IN_LAZER;
 
-const BREAK_HUD_FADE_MS: f64 = 400.0;
 
 const COMBO_POP_MS: f64 = 300.0;
 const COMBO_POP_FROM: f32 = 1.56;
@@ -807,7 +806,9 @@ impl<'a> Scene<'a> {
                 .expect("a frame with a zero dimension was requested");
 
             self.draw_field(&mut field, frozen, layout, layout);
-            self.draw_overlay(&mut overlay, frozen, layout);
+            if !self.state.in_break(time_ms) {
+                self.draw_overlay(&mut overlay, frozen, layout);
+            }
 
             let presence = 1.0 - clear;
             self.compose_fail(pixmap, &field, &overlay, progress, presence, layout);
@@ -982,13 +983,16 @@ impl<'a> Scene<'a> {
     }
 
     fn draw_overlay(&self, pixmap: &mut Pixmap, time_ms: f64, layout: &Layout) {
+        if self.state.in_break(time_ms) {
+            return;
+        }
         if self.bare {
             self.draw_danger(pixmap, time_ms, layout);
             return;
         }
         self.draw_hud(pixmap, time_ms, layout);
         self.draw_danger(pixmap, time_ms, layout);
-        self.draw_keys(pixmap, time_ms, layout, self.hud_presence(time_ms));
+        self.draw_keys(pixmap, time_ms, layout, 1.0);
         self.draw_leaderboard(pixmap, time_ms, layout);
         self.draw_signature(pixmap, time_ms, layout);
     }

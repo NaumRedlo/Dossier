@@ -204,7 +204,7 @@ impl Beatmap {
                             limit: MAX_HIT_OBJECTS,
                         });
                     }
-                    map.objects.push(parse_hit_object(line, line_no)?);
+                    map.objects.push(parse_hit_object(line, line_no, map.format_version)?);
                 }
                 _ => {}
             }
@@ -284,15 +284,16 @@ fn parse_timing_point(line: &str, line_no: usize, timing: &mut Timing) -> Result
 
     let time: f64 = parts[0].parse().map_err(|_| bad())?;
     let beat_length: f64 = parts[1].parse().map_err(|_| bad())?;
-    if !time.is_finite() || !beat_length.is_finite() {
-        return Err(bad());
-    }
     let meter: u32 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
 
     let uninherited = parts
         .get(6)
         .and_then(|s| s.parse::<i32>().ok())
         .map_or(beat_length > 0.0, |v| v != 0);
+    let disables_ticks = beat_length.is_nan() && parts.get(6) == Some(&"0");
+    if !time.is_finite() || (!beat_length.is_finite() && !disables_ticks) {
+        return Err(bad());
+    }
     let kiai = parts
         .get(7)
         .and_then(|s| s.parse::<i32>().ok())
@@ -331,13 +332,14 @@ fn parse_timing_point(line: &str, line_no: usize, timing: &mut Timing) -> Result
             time_ms: time,
             velocity,
             beat_multiplier,
+            generate_ticks: !disables_ticks,
             kiai,
         });
     }
     Ok(())
 }
 
-fn parse_hit_object(line: &str, line_no: usize) -> Result<HitObject> {
+fn parse_hit_object(line: &str, line_no: usize, format_version: u32) -> Result<HitObject> {
     let bad = || BeatmapError::BadHitObject {
         line: line_no,
         text: line.to_owned(),
@@ -347,12 +349,17 @@ fn parse_hit_object(line: &str, line_no: usize) -> Result<HitObject> {
         return Err(bad());
     }
 
-    let pos = Point {
-        x: parts[0].parse().map_err(|_| bad())?,
-        y: parts[1].parse().map_err(|_| bad())?,
+    let coordinate = |raw: &str| -> Result<f64> {
+        let value: f32 = raw.parse().map_err(|_| bad())?;
+        if !value.is_finite() {
+            return Err(bad());
+        }
+        Ok(f64::from(value.clamp(0.0, 512.0)))
     };
+    let pos = Point { x: coordinate(parts[0])?, y: coordinate(parts[1])? }
+        .at_format_precision(format_version);
     let time_ms: f64 = parts[2].parse().map_err(|_| bad())?;
-    if !pos.x.is_finite() || !pos.y.is_finite() || !time_ms.is_finite() {
+    if !time_ms.is_finite() {
         return Err(bad());
     }
     let type_field: u32 = parts[3].parse().map_err(|_| bad())?;
@@ -370,7 +377,8 @@ fn parse_hit_object(line: &str, line_no: usize) -> Result<HitObject> {
     let kind = if type_field & type_bits::SLIDER != 0 {
         let spec = parts.get(5).ok_or_else(bad)?;
         let (curve_type, mut points) =
-            parse_curve(spec, MAX_SLIDER_CONTROL_POINTS.saturating_sub(1)).ok_or_else(bad)?;
+            parse_curve(spec, MAX_SLIDER_CONTROL_POINTS.saturating_sub(1), format_version)
+                .ok_or_else(bad)?;
         points.insert(0, pos);
         let slides = parts
             .get(6)

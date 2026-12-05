@@ -62,6 +62,7 @@ pub struct VelocityPoint {
 
     pub velocity: f64,
     pub beat_multiplier: f32,
+    pub generate_ticks: bool,
     pub kiai: bool,
 }
 
@@ -106,6 +107,17 @@ impl Timing {
     }
 
     pub fn slider_beat_at(&self, time_ms: f64) -> Option<(f64, f32)> {
+        let (red, green) = self.slider_points_at(time_ms)?;
+        Some((red.beat_length, green.map_or(1.0, |green| green.beat_multiplier)))
+    }
+
+    pub fn slider_ticks_at(&self, time_ms: f64) -> bool {
+        self.slider_points_at(time_ms)
+            .and_then(|(_, green)| green)
+            .is_none_or(|green| green.generate_ticks)
+    }
+
+    fn slider_points_at(&self, time_ms: f64) -> Option<(&TimingPoint, Option<&VelocityPoint>)> {
         let reached = |at: f64| at.trunc() <= time_ms;
         let red = self.uninherited.partition_point(|p| reached(p.time_ms)).checked_sub(1);
         let red = self.uninherited.get(red.unwrap_or(0))?;
@@ -115,7 +127,7 @@ impl Timing {
             .checked_sub(1)
             .map(|at| &self.inherited[at])
             .filter(|green| green.time_ms.trunc() >= red.time_ms.trunc());
-        Some((red.beat_length, green.map_or(1.0, |green| green.beat_multiplier)))
+        Some((red, green))
     }
 
     pub fn bpm_at(&self, time_ms: f64) -> f64 {

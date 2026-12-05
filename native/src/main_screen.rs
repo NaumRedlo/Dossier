@@ -220,6 +220,7 @@ pub enum Message {
     WitnessDelivered(crate::witness_delivery::Delivery, Result<(), Refused>),
     OverlaySent(Result<dossier_hud::Sent, String>),
     OverlayPlaces(String, Vec<dossier_hud::Place>),
+    OverlayAvatar(String, Instant, Option<Vec<u8>>),
     WitnessDeliveryTick,
     HistoryTold(crate::history::Sent),
     ToastHover(u64, bool),
@@ -747,6 +748,7 @@ pub struct Main {
     pub last_kept: Option<crate::witness::Kept>,
     pub overlay_send: Option<String>,
     pub overlay_map: String,
+    overlay_avatar: Option<(String, Instant, Option<Vec<u8>>)>,
     pub sittings: crate::witness::Sittings,
     pub witness_delivery: crate::witness_delivery::Queue,
     pub history_running: bool,
@@ -1080,6 +1082,7 @@ impl Main {
             last_kept: None,
             overlay_send: None,
             overlay_map: String::new(),
+            overlay_avatar: None,
             sittings: crate::witness::Sittings::default(),
             witness_delivery: crate::witness_delivery::Queue::own(),
             history_running: false,
@@ -1204,13 +1207,39 @@ impl Main {
         }
     }
 
+    fn overlay_profile_card(&self) -> Option<crate::community::wire::Card> {
+        self.osu_card.clone().or_else(crate::osu_profile::load)
+            .filter(|card| !card.username.trim().is_empty())
+            .or_else(|| self.community_card.clone().or_else(crate::community::wire::load_card))
+    }
+
     fn overlay_profile(&self) -> Option<dossier_hud::Profile> {
-        let osu = self.osu_card.clone().or_else(crate::osu_profile::load);
-        if let Some(profile) = crate::witness::overlay_profile(osu.as_ref(), None) {
-            return Some(profile);
+        let card = self.overlay_profile_card()?;
+        let mut profile = crate::witness::overlay_profile(Some(&card), None)?;
+        if let Some((url, _, Some(pixels))) = &self.overlay_avatar {
+            if crate::witness::overlay_avatar_url(&card).as_ref() == Some(url) {
+                profile.avatar.clone_from(pixels);
+            }
         }
-        let community = self.community_card.clone().or_else(crate::community::wire::load_card);
-        crate::witness::overlay_profile(None, community.as_ref())
+        Some(profile)
+    }
+
+    fn overlay_avatar_task(&mut self) -> Task<Message> {
+        if self.gallery || self.witness_control.is_none() || !self.settings.witness_overlay || !self.settings.overlay_profile {
+            return Task::none();
+        }
+        let Some(url) = self.overlay_profile_card().as_ref().and_then(crate::witness::overlay_avatar_url) else { return Task::none() };
+        let now = Instant::now();
+        if self.overlay_avatar.as_ref().is_some_and(|(loaded, asked, pixels)| {
+            loaded == &url && (pixels.is_some() || now.saturating_duration_since(*asked) < Duration::from_secs(60))
+        }) {
+            return Task::none();
+        }
+        self.overlay_avatar = Some((url.clone(), now, None));
+        ui::in_thread(move || {
+            let pixels = crate::witness::overlay_avatar(&url);
+            Message::OverlayAvatar(url, now, pixels)
+        })
     }
 
     fn overlay_dressed(&self) {
@@ -1252,7 +1281,7 @@ impl Main {
         self.witness.untold = untold || self.witness_delivery.broken();
         let player = self.community.as_ref().and_then(|catalog| catalog.people.iter().find(|person| person.you)).map(|you| you.name.clone()).unwrap_or_default();
         let watching = ui::streamed(move |push| crate::witness::run(control, player, &mut |event| push(Message::Witness(event))));
-        Task::batch([watching, self.history_task(false)])
+        Task::batch([watching, self.history_task(false), self.overlay_avatar_task()])
     }
 
     fn stable_root(&self) -> Option<std::path::PathBuf> {
@@ -1390,15 +1419,17 @@ impl Main {
             self.overlay_dressed();
             return Task::none();
         }
+        if matches!(event, Event::Attached { .. }) && !self.gallery && self.settings.witness_overlay {
+            if !self.settings.token.is_empty() {
+                self.overlay_noticed();
+            }
+            return self.overlay_avatar_task();
+        }
         if self.gallery || self.settings.token.is_empty() || !self.settings.witness_overlay {
             return Task::none();
         }
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
         match event {
-            Event::Attached { .. } => {
-                self.overlay_noticed();
-                Task::none()
-            }
             Event::Kept(kept) => {
                 self.last_kept = Some(kept.clone());
                 self.overlay_noticed();
@@ -4519,6 +4550,13 @@ impl Main {
                 }
                 Task::none()
             }
+            Message::OverlayAvatar(url, asked, pixels) => {
+                if self.overlay_avatar.as_ref().is_some_and(|(pending, at, _)| pending == &url && *at == asked) {
+                    self.overlay_avatar = Some((url, asked, pixels));
+                    self.overlay_dressed();
+                }
+                Task::none()
+            }
             Message::Sharing(message) => self.sharing_update(message),
             Message::FarmTick => self.farm_task(),
             Message::FarmHeard(farm) => {
@@ -4546,11 +4584,12 @@ impl Main {
                 crate::osu_profile::save(&card);
                 self.desk.supporter = card.is_supporter;
                 self.osu_card = Some(card);
+                self.overlay_dressed();
                 self.remerge();
                 self.dress_staged_you();
                 let pictures = self.community_pictures_task();
                 let pools = self.pools_work(Vec::new());
-                Task::batch([pictures, pools, self.share_task()])
+                Task::batch([pictures, pools, self.share_task(), self.overlay_avatar_task()])
             }
             Message::OsuProfile(Err(_)) => Task::none(),
             Message::PersonCard(name, said) => {
@@ -4734,7 +4773,7 @@ impl Main {
                 self.overlay_dressed();
                 self.remerge();
                 let pictures = self.community_pictures_task();
-                Task::batch([pictures, self.pools_work(Vec::new())])
+                Task::batch([pictures, self.pools_work(Vec::new()), self.overlay_avatar_task()])
             }
             Message::CardArrived(Err(_)) => Task::none(),
             Message::Flag(code, bytes) => {
@@ -7363,7 +7402,7 @@ impl Main {
                 self.settings.witness_overlay = on;
                 keep(&self.settings);
                 self.witness_shown();
-                Task::none()
+                self.overlay_avatar_task()
             }
             P::VideoBoardChat(on) => {
                 self.remember_mark("video-board-chat", on);
@@ -7425,7 +7464,7 @@ impl Main {
                 *shown = on;
                 keep(&self.settings);
                 self.overlay_dressed();
-                Task::none()
+                self.overlay_avatar_task()
             }
             P::AutoScale(on) => {
                 self.remember_mark("auto-scale", on);

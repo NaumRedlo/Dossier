@@ -216,25 +216,48 @@ impl GameState {
         let timeline = Timeline::for_client(beatmap, mods, tuning, Ruleset::of_replay(replay).client());
         let cursor = CursorTrack::new(replay.frames.clone());
 
-        let judge = Judge::run(&timeline, &cursor, Ruleset::of_replay(replay));
-        let mut health = dossier_replay::life_points(&replay.life_bar);
-        let played = objects_played(replay, timeline.objects.len());
         let ruleset = Ruleset::of_replay(replay);
-
+        let mut judge = Judge::run(&timeline, &cursor, ruleset);
+        let mut health = dossier_replay::life_points(&replay.life_bar);
+        let quit_before_play = cursor.span_ms().and_then(|(start, end)| {
+            let first = timeline.objects.first()?;
+            (end > start
+                && end < first.start_ms - timeline.difficulty.hit_window_50()
+                && replay.hits.total_hits() == 0
+                && replay.max_combo == 0
+                && replay.score == 0)
+                .then_some(end)
+        });
+        let played = if quit_before_play.is_some() {
+            0
+        } else {
+            objects_played(replay, timeline.objects.len())
+        };
         let recorded_multiplier = replay.score_info.as_ref().and_then(|info| {
             info.total_score_without_mods
                 .filter(|before| *before > 0)
                 .map(|before| f64::from(replay.score) / before as f64)
         });
-        let score = crate::ScoreTrack::build_for(
-            &judge,
-            beatmap,
-            mods,
-            replay.lazer_mods(),
-            recorded_multiplier,
-            played,
-            ruleset,
-        );
+        let score_track = |judge: &Judge| {
+            crate::ScoreTrack::build_for(
+                judge, beatmap, mods, replay.lazer_mods(), recorded_multiplier, played, ruleset,
+            )
+        };
+        let mut score = score_track(&judge);
+        if replay.score > 0
+            && replay.mode == dossier_replay::GameMode::Standard
+            && ruleset.slider_runs_on_whole_ms()
+            && !ruleset.relax
+            && !mods.contains(dossier_replay::bits::AUTOPILOT | dossier_replay::bits::SCORE_V2)
+            && mods == replay.mods
+            && tuning == crate::Tuning::of_replay(replay)
+            && played > 0
+            && (played < timeline.objects.len() || cursor.span_ms()
+                .zip(timeline.objects.last()).is_some_and(|((_, end), last)| end >= last.end_ms))
+            && judge.resolve_uncertain_slider_parts(&timeline, &cursor, beatmap, replay, ruleset, &score, played)
+        {
+            score = score_track(&judge);
+        }
 
         let modelled = crate::HealthTrack::build(
             &judge,
@@ -244,7 +267,8 @@ impl GameState {
             mods,
             ruleset,
         );
-        let ending = play_end(&judge, played, timeline.objects.len(), modelled.failed_at());
+        let ending = quit_before_play.map(|time_ms| PlayEnd { time_ms, score: ScoreState::default() })
+            .or_else(|| play_end(&judge, played, timeline.objects.len(), modelled.failed_at()));
 
         if let Some(end) = ending {
             health.retain(|&(at, _)| at < end.time_ms);
@@ -342,6 +366,17 @@ impl GameState {
 
         let presses = judge.clicks();
         let radius_px = self.timeline.difficulty.circle_radius();
+        let mut missed: Vec<_> = judge
+            .events()
+            .iter()
+            .filter(|event| event.part.counts_for_accuracy() && event.result.is_miss())
+            .map(|event| event.object_index)
+            .collect();
+        missed.sort_unstable();
+        let missed: Vec<_> = missed
+            .into_iter()
+            .map(|index| (index, &self.timeline.objects[index]))
+            .collect();
 
         judge
             .trace()
@@ -371,18 +406,14 @@ impl GameState {
                     nearly: object
                         .is_none()
                         .then(|| {
-                            self.timeline
-                                .objects
+                            let start = missed.partition_point(|(_, object)| {
+                                entry.time_ms - object.start_ms > NEAR_PRESS_WINDOW_MS
+                            });
+                            missed[start..]
                                 .iter()
-                                .enumerate()
-                                .filter(|(index, _)| {
-                                    judge
-                                        .events_for(*index)
-                                        .find(|e| e.part.counts_for_accuracy())
-                                        .is_some_and(|e| e.result == Judgement::Miss)
-                                })
-                                .filter(|(_, o)| {
-                                    (entry.time_ms - o.start_ms).abs() <= NEAR_PRESS_WINDOW_MS
+                                .copied()
+                                .take_while(|(_, o)| {
+                                    o.start_ms - entry.time_ms <= NEAR_PRESS_WINDOW_MS
                                 })
                                 .min_by(|(_, a), (_, b)| {
                                     (entry.time_ms - a.start_ms)

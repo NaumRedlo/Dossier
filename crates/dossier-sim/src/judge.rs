@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::f64::consts::{PI, TAU};
 
 use dossier_beatmap::Point;
@@ -7,6 +6,8 @@ use dossier_replay::{HitCounts, Keys, ReplayFrame};
 use crate::cursor::{CursorTrack, Side};
 use crate::ruleset::Ruleset;
 use crate::timeline::{TimedKind, TimedObject, Timeline};
+
+mod recorded_score;
 
 pub const FOLLOW_CIRCLE_SCALE: f64 = 2.4;
 
@@ -18,6 +19,7 @@ const FRAME_WAIT_SHARE: f64 = 0.98;
 const UPDATE_WAIT_SHARE: f64 = 0.9;
 const LONGEST_WAIT_FOR_A_FRAME_MS: f64 = 10.0;
 const FRAME_PERIOD_MS: f64 = 17.0;
+const TAIL_FRAME_TOLERANCE_MS: f64 = 2.0;
 
 const CLICK_KEYS: u8 = Keys::M1 | Keys::M2 | Keys::K1 | Keys::K2;
 
@@ -226,7 +228,7 @@ impl Judge {
             shakes,
             trace,
             clicks,
-        } = judge_heads(timeline, cursor, ruleset, window.is_some());
+        } = judge_heads(timeline, cursor, ruleset, window);
         let mut events = Vec::new();
         for (index, object) in timeline.objects.iter().enumerate() {
             build_events(
@@ -371,12 +373,12 @@ fn accrue(state: &mut ScoreState, event: &Event, missed_slider_breaks_combo: boo
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Head {
-    Hit { time_ms: f64, error_ms: f64 },
+    Hit { press: Press, error_ms: f64 },
 
     Missed { at_ms: Option<f64> },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Press {
     pub time_ms: f64,
     pub pos: Point,
@@ -483,7 +485,7 @@ pub(crate) fn presses(frames: &[ReplayFrame]) -> Vec<Press> {
     out
 }
 
-fn judge_heads(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset, marked: bool) -> Heads {
+fn judge_heads(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset, frame_period: Option<f64>) -> Heads {
     let objects = &timeline.objects;
     let mut heads = vec![Head::Missed { at_ms: None }; objects.len()];
     let mut judged = vec![false; objects.len()];
@@ -505,7 +507,7 @@ fn judge_heads(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset, mark
             window,
             radius,
             ruleset.client() == crate::ruleset::Client::Lazer,
-            marked,
+            frame_period.is_some(),
         )
     });
     let clicks = made.unwrap_or_else(|| presses(cursor.frames()));
@@ -514,8 +516,15 @@ fn judge_heads(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset, mark
             if object.start_ms - preempt > press.time_ms {
                 break;
             }
-            let gone = match press.frame {
-                Some(frame) if marked && !object.is_spinner() && !object.is_slider() => {
+            let gone = match (press.frame, frame_period) {
+                (Some(frame), Some(period)) if object.is_slider() => {
+                    let before = frame + usize::from(press.after_the_sweep);
+                    let closes = object.end_ms.trunc().min(object.start_ms + window + 1.0);
+                    // Stable handles the click before closing the slider on this update.
+                    press.time_ms > closes + period || before.checked_sub(1)
+                        .is_some_and(|i| cursor.frames()[i].time_ms as f64 >= closes)
+                }
+                (Some(frame), Some(_)) if !object.is_spinner() => {
                     written_off_before(cursor.frames(), frame + usize::from(press.after_the_sweep), object.start_ms + window)
                 }
                 _ => past_it(object, press.time_ms, window, ruleset),
@@ -568,6 +577,7 @@ fn judge_heads(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset, mark
             continue;
         }
 
+        let target_in_window = press.time_ms >= objects[target].start_ms - window;
         let swallowed = ruleset.slider_swallows_notes_beneath()
             && objects
                 .iter()
@@ -575,6 +585,8 @@ fn judge_heads(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset, mark
                 .take(target.saturating_sub(first_live))
                 .any(|object| {
                     object.is_slider()
+                        && !(ruleset.client() == crate::Client::Stable && judged[object.index]
+                            && press.time_ms >= object.start_ms && target_in_window)
                         && object.start_ms - preempt <= press.time_ms
                         && object.end_ms > press.time_ms
                         && press.pos.distance_to(object.pos) <= radius
@@ -673,7 +685,7 @@ fn judge_heads(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset, mark
         });
         heads[target] = if error_ms > -window {
             Head::Hit {
-                time_ms: press.time_ms,
+                press: *press,
                 error_ms,
             }
         } else {
@@ -720,8 +732,10 @@ fn written_off_before(frames: &[ReplayFrame], press: usize, window_closes_ms: f6
 }
 
 fn past_it(object: &TimedObject, time_ms: f64, window_50: f64, ruleset: Ruleset) -> bool {
-    if object.is_spinner() || (object.is_slider() && ruleset.slider_runs_on_whole_ms()) {
+    if object.is_spinner() {
         time_ms > object.end_ms
+    } else if object.is_slider() && ruleset.slider_runs_on_whole_ms() {
+        time_ms > object.end_ms || time_ms - 1.0 > object.start_ms + window_50
     } else {
         time_ms - 1.0 > object.start_ms + window_50
     }
@@ -743,8 +757,8 @@ fn build_events(
     match &object.kind {
         TimedKind::Circle => {
             let (time_ms, result, error_ms) = match head {
-                Head::Hit { time_ms, error_ms } => (
-                    time_ms,
+                Head::Hit { press, error_ms } => (
+                    press.time_ms,
                     window_judgement(error_ms, difficulty),
                     Some(error_ms),
                 ),
@@ -835,10 +849,10 @@ fn build_slider_events(
 
     let closes = object.start_ms + difficulty.hit_window_50();
     let (head_time, head_error) = match head {
-        Head::Hit { time_ms, .. } if time_ms > closes && ruleset.slider_runs_on_whole_ms() => {
+        Head::Hit { press, .. } if press.time_ms > closes && ruleset.slider_runs_on_whole_ms() => {
             (swept_at(cursor, closes, window, ruleset), None)
         }
-        Head::Hit { time_ms, error_ms } => (time_ms, Some(error_ms)),
+        Head::Hit { press, error_ms } => (press.time_ms, Some(error_ms)),
 
         Head::Missed { at_ms } => (
             at_ms.unwrap_or_else(|| swept_at(cursor, closes, window, ruleset)),
@@ -855,12 +869,15 @@ fn build_slider_events(
         head_time
     };
     let head_hit = match head {
+        Head::Hit { error_ms, .. } if ruleset.slider_runs_on_whole_ms() => {
+            !window_judgement(error_ms, difficulty).is_miss()
+        }
         Head::Hit { error_ms, .. } => error_ms.abs() <= difficulty.hit_window_50(),
         Head::Missed { .. } => false,
     };
 
-    let head_time_for_tracking = match head {
-        Head::Hit { time_ms, .. } if head_hit => Some(time_ms),
+    let head_press = match head {
+        Head::Hit { press, .. } if head_hit => Some(press),
         _ => None,
     };
 
@@ -878,14 +895,14 @@ fn build_slider_events(
     let mut parts_hit = u32::from(head_hit);
 
     let (parts, early) = slider_parts(object, ruleset);
-    let tracked = match window {
+    let mut tracked = match window {
         Some(window) => track_slider_on_frames(
             cursor,
             object,
             difficulty,
             &parts,
             &early,
-            head_time_for_tracking,
+            head_press,
             ruleset,
             window,
         ),
@@ -894,10 +911,24 @@ fn build_slider_events(
             object,
             difficulty,
             &parts,
-            head_time_for_tracking,
+            head_press,
             ruleset,
         ),
     };
+
+    if window.is_some() && !head_hit {
+        if let Some((time_ms, Part::SliderTail, hit)) = tracked.last_mut() {
+            // After a missed head, check for a regrab through the same
+            // scoring frame window used by the recorded-frame pass.
+            let frame_time = *time_ms as i64;
+            let has_tail_frame = cursor.has_frame_at(frame_time)
+                || (early.last().copied().unwrap_or(false) && cursor.has_frame_at(frame_time - 1));
+            if !*hit && has_tail_frame {
+                let path_tracking = track_slider(cursor, object, difficulty, &parts, head_press, ruleset);
+                *hit = path_tracking.last().is_some_and(|part| part.2);
+            }
+        }
+    }
 
     for (time_ms, part, hit) in tracked {
         parts_total += 1;
@@ -921,18 +952,30 @@ fn build_slider_events(
         });
     }
 
-    let result = if ruleset.slider_verdict_from_head() {
+    let head_only_slider = ruleset.slider_runs_on_whole_ms()
+        && !ruleset.slider_verdict_from_head()
+        && matches!(&object.kind, TimedKind::Slider { path, .. } if path.length() == 0.0);
+    let result = if head_only_slider {
+        // The unjudged repeats still count toward the grade on a zero-length slider.
+        match object.kind {
+            TimedKind::Slider { slides, .. } if slides > 1 => {
+                slider_judgement(u32::from(head_hit), slides + 1)
+            }
+            _ => Judgement::from_flag(head_hit),
+        }
+    } else if ruleset.slider_verdict_from_head() {
         let from_head = match head {
             Head::Hit { error_ms, .. } => window_judgement(error_ms, difficulty),
             Head::Missed { .. } => Judgement::Miss,
         };
         if ruleset.slider_verdict_also_needs_its_pieces() {
-            let took_head = matches!(head, Head::Hit { .. });
-            let pieces = score_v2_pieces(parts_hit + u32::from(took_head), parts_total + 1);
-            if took_head {
+            let pieces = slider_judgement(parts_hit, parts_total);
+            if head_hit {
                 score_v2_slider(pieces, from_head)
+            } else if pieces.is_miss() {
+                Judgement::Miss
             } else {
-                pieces
+                Judgement::Meh
             }
         } else {
             from_head
@@ -942,11 +985,13 @@ fn build_slider_events(
     };
 
     let verdict_at = match head {
-        Head::Hit { time_ms, .. } if ruleset.slider_verdict_from_head()
-            && !ruleset.slider_verdict_also_needs_its_pieces() => time_ms,
+        Head::Hit { press, .. } if ruleset.slider_verdict_from_head()
+            && !ruleset.slider_verdict_also_needs_its_pieces() => press.time_ms,
         _ => object.end_ms,
     };
-    let verdict_scored_at = if ruleset.slider_runs_on_whole_ms() {
+    let verdict_scored_at = if head_only_slider {
+        head_unseen
+    } else if ruleset.slider_runs_on_whole_ms() {
         after_the_rest_of_its_update(cursor, swept_at(cursor, object.end_ms.trunc() - 1.0, window, ruleset))
     } else {
         verdict_at
@@ -960,18 +1005,6 @@ fn build_slider_events(
         error_ms: None,
         combo_after: 0,
     });
-}
-
-fn score_v2_pieces(hit: u32, total: u32) -> Judgement {
-    if total == 0 || hit == total {
-        Judgement::Great
-    } else if hit * 2 > total {
-        Judgement::Ok
-    } else if hit > 0 {
-        Judgement::Meh
-    } else {
-        Judgement::Miss
-    }
 }
 
 fn score_v2_slider(from_pieces: Judgement, from_head: Judgement) -> Judgement {
@@ -1026,13 +1059,20 @@ pub fn tail_check_ms(object: &TimedObject) -> f64 {
 }
 
 fn slider_parts(object: &TimedObject, ruleset: Ruleset) -> (Vec<(f64, Part)>, Vec<bool>) {
+    // Stable includes zero-length repeats in theoretical max combo but never judges them.
+    let repeats = if ruleset.slider_runs_on_whole_ms()
+        && matches!(&object.kind, TimedKind::Slider { path, .. } if path.length() == 0.0)
+    {
+        Vec::new()
+    } else {
+        object.repeat_times()
+    };
     let mut parts: Vec<(f64, Part)> = object
         .tick_times()
         .into_iter()
         .map(|t| (t, Part::SliderTick))
         .chain(
-            object
-                .repeat_times()
+            repeats
                 .into_iter()
                 .map(|t| (t, Part::SliderRepeat)),
         )
@@ -1066,6 +1106,14 @@ fn frame_marks(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset) -> O
     }
     let frames = cursor.frames();
     let mut waits = Vec::new();
+    let period_ms = FRAME_PERIOD_MS * timeline.rate();
+    let near_ms = 2.0 * timeline.rate();
+    let frame_delay = |from: f64| {
+        let next = frames.partition_point(|frame| (frame.time_ms as f64) < from);
+        frames.get(next).map_or(f64::INFINITY, |frame| frame.time_ms as f64 - from)
+    };
+    let mut near_piece = 0usize;
+    let mut near_control = 0usize;
     for object in &timeline.objects {
         if !matches!(object.kind, TimedKind::Slider { .. }) {
             continue;
@@ -1077,8 +1125,10 @@ fn frame_marks(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset) -> O
                 continue;
             }
             let from = if early.get(at).copied().unwrap_or(false) { time_ms - 1.0 } else { time_ms };
-            let next = frames.partition_point(|frame| (frame.time_ms as f64) < from);
-            waits.push(frames.get(next).map_or(f64::INFINITY, |frame| (frame.time_ms as f64 - time_ms).max(0.0)));
+            let delay = frame_delay(from);
+            near_piece += usize::from(delay <= near_ms);
+            near_control += usize::from(frame_delay(from + period_ms / 2.0) <= near_ms);
+            waits.push((delay - (time_ms - from)).max(0.0));
         }
     }
     if waits.len() < FEWEST_PIECES_TO_READ_FRAMES {
@@ -1086,8 +1136,11 @@ fn frame_marks(timeline: &Timeline, cursor: &CursorTrack, ruleset: Ruleset) -> O
     }
     waits.sort_by(f64::total_cmp);
     let within = |share: f64| waits[((waits.len() as f64 * share) as usize).min(waits.len() - 1)];
-    (within(FRAME_WAIT_SHARE) <= LONGEST_WAIT_FOR_A_FRAME_MS * timeline.rate()).then_some(Marks {
-        period_ms: FRAME_PERIOD_MS * timeline.rate(),
+    // Compare scoring instants with nearby off-beat instants to distinguish forced frames
+    // from a recording that simply has many frames everywhere.
+    let score_aligned = near_piece.saturating_sub(near_control) > waits.len() / 2;
+    (score_aligned || within(FRAME_WAIT_SHARE) <= LONGEST_WAIT_FOR_A_FRAME_MS * timeline.rate()).then_some(Marks {
+        period_ms,
         noticed_within_ms: within(UPDATE_WAIT_SHARE),
     })
 }
@@ -1099,7 +1152,7 @@ fn track_slider_on_frames(
     difficulty: &dossier_beatmap::Difficulty,
     parts: &[(f64, Part)],
     early: &[bool],
-    head_hit_ms: Option<f64>,
+    head_press: Option<Press>,
     ruleset: Ruleset,
     window: f64,
 ) -> Vec<(f64, Part, bool)> {
@@ -1117,8 +1170,15 @@ fn track_slider_on_frames(
     let from = frames.partition_point(|frame| (frame.time_ms as f64) < object.start_ms);
     for (index, frame) in frames.iter().enumerate().skip(from) {
         let now = frame.time_ms as f64;
+        let previous = index.checked_sub(1).map(|i| frames[i].time_ms as f64);
         while let Some(&(time_ms, part)) = parts.get(judged) {
-            if now <= time_ms + window {
+            // A delayed update can still observe an uninterrupted hold across one scoring point.
+            let held_across_point = sliding
+                && previous.is_some_and(|at| {
+                    at < time_ms && (judged == 0 || parts[judged - 1].0 <= at)
+                })
+                && parts.get(judged + 1).is_none_or(|next| next.0 > now);
+            if now <= time_ms + window || held_across_point {
                 break;
             }
             out.push((time_ms, part, false));
@@ -1128,10 +1188,11 @@ fn track_slider_on_frames(
             break;
         }
 
-        if let Some(at) = head_hit_ms {
-            if !head_seeded && now >= at {
+        if let Some(press) = head_press {
+            if !head_seeded && press.frame.map_or(now >= press.time_ms, |at| index >= at) {
                 head_seeded = true;
-                if let Some(b) = cursor.buttons_at(at) {
+                if let Some(b) = press.frame.and_then(|at| cursor.buttons_on(at))
+                    .or_else(|| cursor.buttons_at(press.time_ms)) {
                     down_button = if b.left_edge {
                         Side::LEFT
                     } else if b.right_edge {
@@ -1168,10 +1229,10 @@ fn track_slider_on_frames(
             }
             None => ruleset.relax,
         };
-        let tracking = object.ball_on_whole_ms(now).is_some_and(|ball| {
-            let at = dossier_beatmap::Point { x: f64::from(frame.x), y: f64::from(frame.y) };
-            acceptable && at.distance_to(ball) < if sliding { follow } else { radius }
-        });
+        let ball_time = if now <= object.end_ms + window { now.min(object.end_ms) } else { now };
+        let at = Point { x: f64::from(frame.x), y: f64::from(frame.y) };
+        let tracking = acceptable && object.ball_on_whole_ms(ball_time)
+            .is_some_and(|ball| at.distance_to(ball) < if sliding { follow } else { radius });
         if tracking && !sliding {
             sliding = true;
             slide_start = now;
@@ -1182,7 +1243,17 @@ fn track_slider_on_frames(
             if now < due {
                 break;
             }
-            out.push((time_ms, part, tracking && slide_start <= time_ms));
+            let mut hit = tracking && slide_start <= time_ms;
+            if hit && part == Part::SliderTail
+                && now > time_ms + TAIL_FRAME_TOLERANCE_MS * window / FRAME_PERIOD_MS
+                && previous.is_some_and(|at| now - at <= window)
+            {
+                // A periodic frame can arrive after the check and place the cursor
+                // in range of the new ball position after the tail was missed.
+                hit = object.ball_on_whole_ms(time_ms)
+                    .is_some_and(|ball| at.distance_to(ball) < follow);
+            }
+            out.push((time_ms, part, hit));
             judged += 1;
         }
 
@@ -1277,7 +1348,7 @@ fn track_slider(
     object: &TimedObject,
     difficulty: &dossier_beatmap::Difficulty,
     parts: &[(f64, Part)],
-    head_hit_ms: Option<f64>,
+    head_press: Option<Press>,
     ruleset: Ruleset,
 ) -> Vec<(f64, Part, bool)> {
     let tail_window = ruleset.slider_is_scored_by_its_head();
@@ -1290,19 +1361,17 @@ fn track_slider(
     let mut sliding = false;
     let mut down_button = Side::NONE;
     let mut head_seeded = false;
-    let head_press_ms = head_hit_ms;
+    let head_press_ms = head_press.map(|press| press.time_ms);
     let mut slide_start = f64::INFINITY;
     let mut judged = 0usize;
     let mut out = Vec::with_capacity(parts.len());
-
-    let frames: HashSet<i64> = cursor.frames().iter().map(|f| f.time_ms).collect();
 
     let mut tail_pending: Option<f64> = None;
     let mut tail_hit = false;
     let mut tail_scored_at = None;
 
     let swept_past = forgiving
-        && head_hit_ms.is_some_and(|at| {
+        && head_press_ms.is_some_and(|at| {
             match (object.ball_at(at), cursor.sample(at)) {
                 (Some(ball), Some(sample)) => sample.pos.distance_to(ball) <= follow,
                 _ => false,
@@ -1326,12 +1395,13 @@ fn track_slider(
     instants.sort_by(f64::total_cmp);
 
     for now in instants {
-        let head_landing = tail_window && !head_seeded && head_hit_ms.is_some_and(|at| now >= at);
+        let head_landing = tail_window && !head_seeded && head_press_ms.is_some_and(|at| now >= at);
 
-        if let Some(at) = head_press_ms {
-            if !head_seeded && now >= at {
+        if let Some(press) = head_press {
+            if !head_seeded && now >= press.time_ms {
                 head_seeded = true;
-                if let Some(b) = cursor.buttons_at(at) {
+                if let Some(b) = press.frame.and_then(|at| cursor.buttons_on(at))
+                    .or_else(|| cursor.buttons_at(press.time_ms)) {
                     down_button = if b.left_edge {
                         Side::LEFT
                     } else if b.right_edge {
@@ -1386,8 +1456,7 @@ fn track_slider(
             _ => false,
         };
 
-        let on_a_frame = now.fract() == 0.0 && frames.contains(&(now as i64));
-        if allowable && !sliding && (on_a_frame || !whole_ms) {
+        if allowable && !sliding && (!whole_ms || (now.fract() == 0.0 && cursor.has_frame_at(now as i64))) {
             sliding = true;
             slide_start = now;
         }

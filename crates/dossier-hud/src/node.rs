@@ -68,6 +68,10 @@ pub enum Node {
         colour: Rgba,
         sign: String,
     },
+    Avatar {
+        side: f32,
+        rgba: Vec<u8>,
+    },
     Disc {
         side: f32,
         colour: Rgba,
@@ -223,6 +227,7 @@ impl Node {
             | Node::Logo { side, .. }
             | Node::Tick { side, .. }
             | Node::Badge { side, .. }
+            | Node::Avatar { side, .. }
             | Node::Disc { side, .. }
             | Node::Star { side, .. } => (*side, *side),
             Node::Track { .. } => (0.0, 10.0),
@@ -383,6 +388,7 @@ impl Node {
                     canvas.line(&drawn_points, 1.9 * unit, [0.06, 0.09, 0.05, 1.0]);
                 }
             }
+            Node::Avatar { side, rgba } => canvas.avatar(x, y, *side, rgba),
             Node::Badge {
                 side,
                 radius,

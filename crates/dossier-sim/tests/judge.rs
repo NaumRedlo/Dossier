@@ -387,6 +387,222 @@ fn lazer_can_hit_a_short_slider_head_after_the_path_has_ended() {
 }
 
 #[test]
+fn stable_slider_head_accepts_input_on_its_closing_update() {
+    let mut chart = SHORT_SLIDER.replace("L|140:0,1,140", "L|14:0,1,14");
+    for i in 0..24 {
+        chart.push_str(&format!("0,0,{},2,0,L|14:0,1,14\n", 2000 + i * 200));
+    }
+    let map = beatmap(&chart);
+    for (prior_frame, expected) in [(1049, Judgement::Great), (1050, Judgement::Miss)] {
+        let mut frames = vec![frame(prior_frame, 0.0, 0.0, 0), frame(1055, 0.0, 0.0, Keys::K1)];
+        frames.push(frame(1100, 0.0, 0.0, 0));
+        for i in 0..24 {
+            let start = 2000 + i * 200;
+            frames.push(frame(start, 0.0, 0.0, Keys::K1));
+            if i != 12 {
+                frames.push(frame(start + 25, 0.0, 0.0, Keys::K1));
+            }
+            frames.push(frame(start + 60, 0.0, 0.0, 0));
+        }
+        let state = GameState::new(&map, &replay_with(frames, 0));
+        let head = state.judge().unwrap().events().iter()
+            .find(|e| e.object_index == 0 && e.part == Part::SliderHead).unwrap();
+        assert_eq!(head.result, expected, "previous frame at {prior_frame}");
+    }
+}
+
+#[test]
+fn a_delayed_tail_frame_checks_whether_the_player_kept_holding() {
+    let mut chart = SHORT_SLIDER.to_owned();
+    for i in 0..60 {
+        chart.push_str(&format!("0,0,{},2,0,L|14:0,1,14\n", 2000 + i * 200));
+    }
+    let map = beatmap(&chart);
+    for (held, expected) in [(true, Judgement::Great), (false, Judgement::Miss)] {
+        let mut frames = frames_over(900, 1440, |t| (ball_x(t, 1000.0, 500.0), 0.0), |t| t >= 1000);
+        frames.push(frame(1485, 136.0, 0.0, if held { Keys::K1 } else { 0 }));
+        frames.extend(frames_over(1520, 14000, |_| (0.0, 0.0), |t| t % 200 < 100));
+        let state = GameState::new(&map, &replay_with(frames, 0));
+        let tail = state.judge().unwrap().events().iter()
+            .find(|e| e.object_index == 0 && e.part == Part::SliderTail).unwrap();
+        assert_eq!(tail.result, expected);
+    }
+}
+
+#[test]
+fn a_later_ball_position_cannot_rescue_a_missed_stable_tail() {
+    let mut chart = SHORT_SLIDER.to_owned();
+    for i in 0..60 {
+        chart.push_str(&format!("0,0,{},2,0,L|14:0,1,14\n", 2000 + i * 200));
+    }
+    let map = beatmap(&chart);
+    for (x, expected) in [(209.0, Judgement::Miss), (200.0, Judgement::Great)] {
+        let mut frames = frames_over(900, 1460, |t| (ball_x(t, 1000.0, 500.0), 0.0), |t| t >= 1000);
+        frames.push(frame(1475, x, 0.0, Keys::K1));
+        frames.extend(frames_over(1520, 14000, |_| (0.0, 0.0), |t| t % 200 < 100));
+        let state = GameState::new(&map, &replay_with(frames, 0));
+        let tail = state.judge().unwrap().events().iter()
+            .find(|e| e.object_index == 0 && e.part == Part::SliderTail).unwrap();
+        assert_eq!(tail.result, expected);
+    }
+}
+
+#[test]
+fn a_tail_on_its_scoring_frame_counts_after_a_missed_head() {
+    let mut chart = SHORT_SLIDER.to_owned();
+    for i in 0..60 {
+        chart.push_str(&format!("0,0,{},2,0,L|14:0,1,14\n", 2000 + i * 200));
+    }
+    let map = beatmap(&chart);
+    for (regrab, expected) in [(1464, Judgement::Great), (1466, Judgement::Miss)] {
+        let mut frames = vec![frame(900, 0.0, 0.0, 0), frame(1463, 130.0, 0.0, 0)];
+        frames.push(frame(regrab, 130.0, 0.0, Keys::K1));
+        frames.extend(frames_over(1520, 14000, |_| (0.0, 0.0), |t| t % 200 < 100));
+        let state = GameState::new(&map, &replay_with(frames, 0));
+        let events = state.judge().unwrap().events();
+        let piece = |part| events.iter().find(|e| e.object_index == 0 && e.part == part).unwrap();
+        assert_eq!(piece(Part::SliderHead).result, Judgement::Miss);
+        assert_eq!(piece(Part::SliderTail).result, expected);
+    }
+}
+
+#[test]
+fn stable_slider_head_excludes_the_exact_fifty_window_boundary() {
+    let map = beatmap(SHORT_SLIDER);
+    for (time, expected) in [(1149, Judgement::Great), (1150, Judgement::Miss)] {
+        let replay = replay_with(click(time, 0.0, 0.0), 0);
+        let state = GameState::new(&map, &replay);
+        let head = state.judge().unwrap().events().iter()
+            .find(|e| e.part == Part::SliderHead).unwrap();
+        assert_eq!(head.result, expected);
+    }
+}
+
+#[test]
+fn score_v2_still_awards_fifty_for_a_tail_after_a_late_head() {
+    let map = beatmap(SHORT_SLIDER);
+    let mut frames = vec![frame(1149, 0.0, 0.0, 0), frame(1150, 0.0, 0.0, Keys::K1)];
+    frames.extend(frames_over(1160, 1600, |t| (ball_x(t, 1000.0, 500.0), 0.0), |_| true));
+    let replay = replay_with(frames, dossier_replay::bits::SCORE_V2);
+    let counts = judged(&map, &replay);
+    assert_eq!((counts.count_50, counts.count_miss), (1, 0));
+}
+
+#[test]
+fn stable_score_and_combo_can_resolve_a_tail_between_frames() {
+    let mut chart = SHORT_SLIDER.to_owned();
+    for i in 0..24 {
+        chart.push_str(&format!("0,0,{},2,0,L|14:0,1,14\n", 2000 + i * 200));
+    }
+    let map = beatmap(&chart);
+    let input = |held_at_tail| {
+        let mut frames = frames_over(900, 1460, |t| (ball_x(t, 1000.0, 500.0), 0.0), |t| t >= 1000);
+        frames.push(frame(1470, 132.0, 0.0, if held_at_tail { Keys::K1 } else { 0 }));
+        frames.push(frame(1510, 140.0, 0.0, 0));
+        for i in 0..24 {
+            let start = 2000 + i * 200;
+            frames.push(frame(start, 0.0, 0.0, Keys::K1));
+            frames.push(frame(start + 25, 7.0, 0.0, Keys::K1));
+            frames.push(frame(start + 60, 14.0, 0.0, 0));
+        }
+        replay_with(frames, 0)
+    };
+    let reference = GameState::new(&map, &input(false));
+    let mut replay = input(true);
+    let tail = |state: &GameState| {
+        state.judge().unwrap().events().iter()
+            .find(|e| e.object_index == 0 && e.part == Part::SliderTail).unwrap().result
+    };
+    assert_eq!(tail(&GameState::new(&map, &replay)), Judgement::Great);
+    assert_eq!(tail(&reference), Judgement::Miss);
+
+    replay.score = reference.score_track().unwrap().total() as i32;
+    replay.max_combo = reference.judge().unwrap().final_state().max_combo as u16;
+    let resolved = GameState::new(&map, &replay);
+    assert_eq!(tail(&resolved), Judgement::Miss);
+    assert_eq!(resolved.score_track().unwrap().total(), replay.score as u64);
+
+    // A routine held-key sample lands exactly on the 1464 ms scoring check.
+    let mut periodic = replay.clone();
+    periodic.frames.retain(|frame| !(1441..=1470).contains(&frame.time_ms));
+    let next = periodic.frames.partition_point(|frame| frame.time_ms < 1447);
+    periodic.frames.splice(next..next, [
+        frame(1447, 125.0, 0.0, Keys::K1),
+        frame(1464, 130.0, 0.0, Keys::K1),
+    ]);
+    assert_eq!(tail(&GameState::new(&map, &periodic)), Judgement::Miss);
+    periodic.hits.count_geki = 1;
+    assert_eq!(tail(&GameState::new(&map, &periodic)), Judgement::Great);
+    periodic.hits.count_geki = 0;
+    periodic.max_combo += 1;
+    assert_eq!(tail(&GameState::new(&map, &periodic)), Judgement::Great);
+
+    replay.max_combo += 1;
+    assert_eq!(tail(&GameState::new(&map, &replay)), Judgement::Great);
+
+    let map = beatmap(&chart.replace("0,0,2000,2,", "0,0,2000,6,"));
+    let with_combo_break = |held| {
+        let mut replay = input(held);
+        for sample in &mut replay.frames {
+            if (2000..2060).contains(&sample.time_ms) {
+                sample.keys = Keys(0);
+            }
+        }
+        replay
+    };
+    let reference = GameState::new(&map, &with_combo_break(false));
+    let mut recorded = with_combo_break(true);
+    recorded.max_combo = reference.judge().unwrap().final_state().max_combo as u16;
+    recorded.score = reference.score_track().unwrap().total() as i32 + 1;
+    assert_eq!(tail(&GameState::new(&map, &recorded)), Judgement::Great);
+    recorded.hits.count_katu = 1;
+    assert_eq!(tail(&GameState::new(&map, &recorded)), Judgement::Miss);
+}
+
+#[test]
+fn stable_score_can_resolve_two_tails_before_a_replay_ends_early() {
+    let mut chart = SHORT_SLIDER.to_owned();
+    chart.push_str("0,0,1800,2,0,L|140:0,1,140\n");
+    for i in 0..24 {
+        chart.push_str(&format!("0,0,{},2,0,L|14:0,1,14\n", 3000 + i * 200));
+    }
+    chart.push_str("320,240,9000,1,0\n");
+    let map = beatmap(&chart);
+    let input = |held_at_tail| {
+        let mut frames = frames_over(900, 1460, |t| (ball_x(t, 1000.0, 500.0), 0.0), |t| t >= 1000);
+        frames.push(frame(1470, 132.0, 0.0, if held_at_tail { Keys::K1 } else { 0 }));
+        frames.push(frame(1510, 140.0, 0.0, 0));
+        frames.extend(frames_over(1700, 2260, |t| (ball_x(t, 1800.0, 500.0), 0.0), |t| t >= 1800));
+        frames.push(frame(2270, 132.0, 0.0, if held_at_tail { Keys::K1 } else { 0 }));
+        frames.push(frame(2310, 140.0, 0.0, 0));
+        for i in 0..24 {
+            let start = 3000 + i * 200;
+            frames.push(frame(start, 0.0, 0.0, Keys::K1));
+            frames.push(frame(start + 25, 7.0, 0.0, Keys::K1));
+            frames.push(frame(start + 60, 14.0, 0.0, 0));
+        }
+        let mut replay = replay_with(frames, 0);
+        replay.hits.count_300 = 26;
+        replay
+    };
+    let reference = GameState::new(&map, &input(false));
+    let mut replay = input(true);
+    let tails = |state: &GameState| {
+        state.judge().unwrap().events().iter()
+            .filter(|e| e.object_index < 2 && e.part == Part::SliderTail)
+            .map(|e| e.result).collect::<Vec<_>>()
+    };
+    assert_eq!(tails(&GameState::new(&map, &replay)), [Judgement::Great; 2]);
+    assert_eq!(tails(&reference), [Judgement::Miss; 2]);
+
+    replay.score = reference.score_track().unwrap().total() as i32;
+    replay.max_combo = reference.judge().unwrap().state_up_to_object(26).max_combo as u16;
+    let resolved = GameState::new(&map, &replay);
+    assert_eq!(tails(&resolved), [Judgement::Miss; 2]);
+    assert_eq!(resolved.score_track().unwrap().total(), replay.score as u64);
+}
+
+#[test]
 fn lazer_can_resume_tracking_between_recorded_frames() {
     let map = beatmap(SHORT_SLIDER);
     let frames = frames_over(
@@ -576,10 +792,38 @@ fn a_missed_head_still_lets_the_body_score() {
 }
 
 #[test]
+fn a_stable_slider_without_a_path_awards_300_for_the_head() {
+    let map = beatmap(&SHORT_SLIDER.replace("L|140:0", "L"));
+    let replay = replay_with(frames_over(900, 1600, |_| (0.0, 0.0), |t| t == 990), 0);
+    let state = GameState::new(&map, &replay);
+    let judge = state.judge().unwrap();
+    assert_eq!(judge.state_at(989.0).counts.count_300, 0);
+    assert_eq!(judge.final_state().counts.count_300, 1);
+    assert_eq!(judge.final_state().max_combo, 1);
+}
+
+#[test]
 fn a_slider_nobody_touched_is_a_miss() {
     let map = beatmap(SHORT_SLIDER);
     let frames = frames_over(900, 1600, |_| (300.0, 300.0), |_| false);
     assert_eq!(judged(&map, &replay_with(frames, 0)).count_miss, 1);
+}
+
+#[test]
+fn repeats_on_a_zero_length_slider_never_generate_judgements() {
+    let map = beatmap(&SHORT_SLIDER.replace("L|140:0,1,140", "B,2560,-1"));
+    let mut replay = replay_with(frames_over(900, 1600, |_| (0.0, 0.0), |t| t >= 990), 0);
+    for (version, theoretical_combo, grade) in [
+        (20260924, 2561, Judgement::Meh),
+        (30000016, 2, Judgement::Great),
+    ] {
+        replay.game_version = version;
+        let state = GameState::new(&map, &replay);
+        assert_eq!(state.max_possible_combo(), theoretical_combo);
+        let events = state.judge().unwrap().events();
+        assert!(events.iter().all(|e| e.part != Part::SliderRepeat));
+        assert_eq!(events.iter().find(|e| e.part == Part::Slider).unwrap().result, grade);
+    }
 }
 
 #[test]
@@ -1247,7 +1491,7 @@ fn once_the_stacks_front_is_judged_the_click_reaches_the_note_behind() {
 }
 
 #[test]
-fn a_note_under_a_travelling_slider_never_sees_the_click() {
+fn a_stable_circle_under_a_travelling_slider_accepts_a_second_press() {
     let map = beatmap(
         "
 [General]
@@ -1274,7 +1518,7 @@ SliderMultiplier:1.4
 
     assert_eq!(
         judge.trace()[1].verdict,
-        Verdict::Ignored { object: 1 },
+        Verdict::Landed { object: 1 },
         "{:?}",
         judge.trace()
     );
@@ -2671,13 +2915,13 @@ SliderTickRate:1
 }
 
 #[test]
-fn score_v2_wants_more_than_half_the_pieces_for_a_hundred() {
-    let map = beatmap(&SHORT_SLIDER.replace("L|140:0,1,140", "L|280:0,1,280"));
+fn score_v2_counts_the_slider_head_once_toward_half_the_pieces() {
+    let map = beatmap(&SHORT_SLIDER.replace("L|140:0,1,140", "L|420:0,1,420"));
     let verdict = |hold_until: i64| {
         let frames = frames_over(
             900,
-            2200,
-            |t| (2.0 * ball_x(t, 1000.0, 1000.0), 0.0),
+            2600,
+            |t| (3.0 * ball_x(t, 1000.0, 1500.0), 0.0),
             |t| (1000..hold_until).contains(&t),
         );
         let replay = replay_with(frames, dossier_replay::bits::SCORE_V2);
@@ -2685,7 +2929,7 @@ fn score_v2_wants_more_than_half_the_pieces_for_a_hundred() {
         let judge = state.judge().expect("judged");
         judge.events().iter().find(|e| e.part == Part::Slider).expect("a verdict").result
     };
-    assert_eq!(verdict(1200), Judgement::Meh, "the head and one of three pieces are half, not more than half");
+    assert_eq!(verdict(1200), Judgement::Meh);
     assert_eq!(verdict(1600), Judgement::Ok);
-    assert_eq!(verdict(2100), Judgement::Great);
+    assert_eq!(verdict(2600), Judgement::Great);
 }

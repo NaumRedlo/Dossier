@@ -843,7 +843,18 @@ impl Control {
 
     fn tell_overlay(&self) {
         let Some(packet) = self.packet() else { return };
-        let Ok(line) = serde_json::to_string(&dossier_hud::context::Line::of(packet)) else { return };
+        let mut context = dossier_hud::context::Line::of(packet);
+        let Ok(mut line) = serde_json::to_string(&context) else { return };
+        if line.len() >= dossier_hud::context::MAX_FRAME_BYTES {
+            if let Some(profile) = &mut context.packet.profile {
+                profile.avatar.clear();
+            }
+            let Ok(without_avatar) = serde_json::to_string(&context) else { return };
+            if without_avatar.len() >= dossier_hud::context::MAX_FRAME_BYTES {
+                return;
+            }
+            line = without_avatar;
+        }
         if let Some(shown) = self.shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref().filter(|shown| shown.ready.load(Ordering::SeqCst)) {
             let _ = shown.frames.try_send(line);
         }
@@ -1073,6 +1084,20 @@ pub fn run(control: Arc<Control>, player: String, push: &mut dyn FnMut(Event) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_overlay_uses_the_osu_avatar_url_or_the_players_osu_id() {
+        let mut card = crate::community::wire::Card {
+            osu_id: 123.0,
+            avatar_url: "https://a.ppy.sh/123?1.jpeg".into(),
+            ..Default::default()
+        };
+        assert_eq!(overlay_avatar_url(&card).as_deref(), Some("https://a.ppy.sh/123?1.jpeg"));
+        card.avatar_url = "https://example.com/avatar.png".into();
+        assert_eq!(overlay_avatar_url(&card).as_deref(), Some("https://a.ppy.sh/123"));
+        card.osu_id = 0.0;
+        assert_eq!(overlay_avatar_url(&card), None);
+    }
 
     #[test]
     fn wine_loader_accepts_winello_and_prefers_an_existing_wineloader() {
@@ -1553,6 +1578,7 @@ pub fn overlay_profile(osu: Option<&crate::community::wire::Card>, community: Op
     let card = osu.filter(|card| !card.username.trim().is_empty()).or(community.filter(|card| !card.username.trim().is_empty()))?;
     Some(dossier_hud::Profile {
         name: card.username.clone(),
+        avatar: Vec::new(),
         pp: card.pp,
         rank: card.global_rank.max(0.0) as u64,
         country: card.country.clone(),
@@ -1561,4 +1587,27 @@ pub fn overlay_profile(osu: Option<&crate::community::wire::Card>, community: Op
         plays: card.play_count.max(0.0) as u64,
         level: card.level,
     })
+}
+
+pub fn overlay_avatar_url(card: &crate::community::wire::Card) -> Option<String> {
+    if let Ok(url) = reqwest::Url::parse(&card.avatar_url) {
+        if url.scheme() == "https" && matches!(url.host_str(), Some("a.ppy.sh" | "assets.ppy.sh"))
+            && url.username().is_empty() && url.password().is_none()
+        {
+            return Some(url.into());
+        }
+    }
+    (card.osu_id.is_finite() && card.osu_id > 0.0 && card.osu_id.fract() == 0.0)
+        .then(|| format!("https://a.ppy.sh/{}", card.osu_id as u64))
+}
+
+pub fn overlay_avatar(url: &str) -> Option<Vec<u8>> {
+    let bytes = crate::news::picture(url)?;
+    let image = image::load_from_memory(&bytes).ok()?;
+    let (width, height) = (image.width(), image.height());
+    let side = width.min(height);
+    let edge = dossier_hud::PROFILE_AVATAR_SIDE;
+    Some(image.crop_imm((width - side) / 2, (height - side) / 2, side, side)
+        .resize_exact(edge, edge, image::imageops::FilterType::Triangle)
+        .into_rgba8().into_raw())
 }

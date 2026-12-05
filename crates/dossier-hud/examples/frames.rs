@@ -17,6 +17,7 @@ fn main() {
     let (_, select, select_context) = frames[1].clone();
     let profile = Profile {
         name: "hmosha".into(),
+        avatar: Vec::new(),
         pp: 10326.5,
         rank: 6546,
         country: "RU".into(),

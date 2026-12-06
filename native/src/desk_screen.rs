@@ -377,6 +377,7 @@ pub enum Message {
     ArchiveTake,
     ArchiveDrop,
     Batch(String, i32),
+    OpenBatchInLabel(String, i32, Option<i64>),
     BatchName(String),
     BatchYear(String),
     RenameBatch,
@@ -1102,6 +1103,25 @@ impl State {
                 self.marks = Some((beatmap, marks));
                 Vec::new()
             }
+            Message::OpenBatchInLabel(name, year, beatmap) => {
+                if self.posting { return Vec::new(); }
+                let tournaments = self.tournaments();
+                if let Some(index) = tournaments.iter().position(|t| t.corpus == "own-v1" && t.year == year && t.stage.as_deref() == Some(name.as_str())) {
+                    self.tournament = Some(index);
+                }
+                self.tab = Tab::Label;
+                self.adding = false;
+                self.picking = false;
+                self.failed = None;
+                self.revisiting = beatmap.and_then(|id| {
+                    self.desk.cells.iter()
+                        .filter(|cell| cell.corpus == "own-v1" && cell.year == year && cell.stage == name)
+                        .find(|cell| cell.maps.iter().any(|map| map.beatmap_id == id))
+                        .map(|cell| (cell.clone(), id))
+                });
+                let sets: Vec<Option<i64>> = self.next_map().map(|(_, map)| map.beatmapset_id).into_iter().collect();
+                self.covered(sets)
+            }
             Message::BatchName(said) => {
                 self.hold_batch();
                 self.batch_name = said;
@@ -1777,8 +1797,18 @@ fn slot_rule(w: &Words, slot: &str) -> Option<String> {
 }
 
 fn with_slot_rule<'a>(w: &Words, slot: &str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    with_slot_rule_key(w, slot, None, content)
+}
+
+fn with_slot_rule_key<'a>(w: &Words, slot: &str, key: Option<String>, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     match slot_rule(w, slot) {
-        Some(rule) => ui::tip(content, rule),
+        Some(rule) => {
+            let tip = crate::tip::Tip::new(content, rule);
+            match key {
+                Some(keys) => tip.keys(keys).into(),
+                None => tip.into(),
+            }
+        }
         None => content.into(),
     }
 }
@@ -2488,9 +2518,17 @@ fn minutes(seconds: u32) -> String {
 }
 
 fn stat_badge<'a>(name: &str, value: String, k: f32) -> Element<'a, Message> {
+    stat_pill(words(name.to_owned(), 11.5 * k, FAINT), value, k)
+}
+
+fn stat_badge_icon<'a>(icon: Icon, value: String, k: f32) -> Element<'a, Message> {
+    stat_pill(glyph(icon, 12.5 * k, FAINT), value, k)
+}
+
+fn stat_pill<'a>(prefix: Element<'a, Message>, value: String, k: f32) -> Element<'a, Message> {
     let fill = ui::faded(Color::from_rgba(0.06, 0.06, 0.08, 0.72));
     let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.12));
-    container(row![words(name.to_owned(), 11.5 * k, FAINT), strong(value, 12.5 * k, INK)].spacing(4).align_y(Alignment::Center))
+    container(row![prefix, strong(value, 12.5 * k, INK)].spacing(5).align_y(Alignment::Center))
         .padding([3.0 * k, 8.0 * k])
         .style(move |_| container::Style {
             background: Some(Background::Color(fill)),
@@ -2500,26 +2538,15 @@ fn stat_badge<'a>(name: &str, value: String, k: f32) -> Element<'a, Message> {
         .into()
 }
 
-fn key_cap<'a>(label: String, active: bool, k: f32) -> Element<'a, Message> {
-    let fill = ui::faded(if active { Color { a: 0.25, ..ACCENT } } else { Color::from_rgba(1.0, 1.0, 1.0, 0.06) });
-    let edge = ui::faded(if active { PICKED } else { Color::from_rgba(1.0, 1.0, 1.0, 0.10) });
-    container(tight(label, 11.0 * k, if active { INK } else { MUTED }))
-        .center_x(20.0 * k)
-        .center_y(20.0 * k)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(fill)),
-            border: Border { color: edge, width: 1.0, radius: 5.0.into() },
-            ..container::Style::default()
-        })
-        .into()
-}
-
 fn duel_slot_button<'a>(w: &Words, state: &'a State, slot: &'static str, number: usize, current: bool, suggested: bool, k: f32) -> Element<'a, Message> {
     let accent = crate::duel_view::slot_colour(slot);
+    let key_colour = if current { MUTED } else { Color { a: 0.36, ..MUTED } };
     let inside = row![
-        key_cap(number.to_string(), current, k),
         tag(slot, k),
-        container(one_line(skill(w, slot), 13.0 * k, if current { INK } else { MUTED }, theme::SANS_SEMI)).width(Length::Fill),
+        container(one_line(skill(w, slot), 13.0 * k, if current { INK } else { MUTED }, theme::SANS_SEMI))
+            .width(Length::Fill)
+            .clip(true),
+        tight(number.to_string(), 11.5 * k, key_colour),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -2546,7 +2573,7 @@ fn duel_slot_button<'a>(w: &Words, state: &'a State, slot: &'static str, number:
             }
         }));
     let made = if state.posting { made } else { made.on_press(Message::MapLabel(slot.to_owned())) };
-    with_slot_rule(w, slot, made)
+    container(with_slot_rule_key(w, slot, Some(number.to_string()), made)).width(Length::FillPortion(1)).into()
 }
 
 fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
@@ -2576,7 +2603,12 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             let title = pick(&map.title, about.map(|found| &found.title));
             let version = pick(&map.version, about.map(|found| &found.version));
             let artist = pick(&map.artist, about.map(|found| &found.artist));
-            let listen = row![container(listen_button(w, state, map.beatmap_id, theme::CONTROL_HEIGHT)).width(Length::Shrink), link_button(w, state, map.beatmap_id, theme::CONTROL_HEIGHT)].spacing(8);
+            let listen_btn = crate::tip::Tip::new(
+                container(listen_button(w, state, map.beatmap_id, theme::CONTROL_HEIGHT)).width(Length::Shrink),
+                w.t("desk-listen"),
+            )
+            .keys("Space");
+            let listen = row![listen_btn, link_button(w, state, map.beatmap_id, theme::CONTROL_HEIGHT)].spacing(8);
             let mut facts = row![].spacing(8).align_y(Alignment::Center);
             if desk::SLOTS.contains(&map.label.as_str()) || RESERVE.contains(&map.label.as_str()) {
                 facts = facts.push(tag(&map.label, k));
@@ -2593,8 +2625,8 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             if let Some(value) = cs { facts = facts.push(stat_badge("CS", w.decimal(f64::from(value), 1), k)); }
             if let Some(value) = ar { facts = facts.push(stat_badge("AR", w.decimal(f64::from(value), 1), k)); }
             if let Some(value) = od { facts = facts.push(stat_badge("OD", w.decimal(f64::from(value), 1), k)); }
-            if let Some(value) = bpm { facts = facts.push(stat_badge("BPM", format!("{value:.0}"), k)); }
-            if let Some(value) = seconds { facts = facts.push(stat_badge("⏱", minutes(value), k)); }
+            if let Some(value) = bpm { facts = facts.push(stat_badge_icon(Icon::Metronome, format!("{value:.0}"), k)); }
+            if let Some(value) = seconds { facts = facts.push(stat_badge_icon(Icon::Clock, minutes(value), k)); }
             let words_block = column![
                 map_heading((!version.is_empty()).then_some(version.as_str()), (!title.is_empty()).then_some(title.as_str()), map.beatmap_id, 26.0 * k),
                 words(artist, 15.0 * k, MUTED),
@@ -2640,15 +2672,9 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
                 body = body.push(strip);
             }
 
-            let duel_head = row![
-                strong(w.t("desk-label-duel-slots"), 13.5 * k, MUTED),
-                Space::new().width(Length::Fill),
-                words(w.t("desk-label-shortcuts"), 12.0 * k, FAINT),
-            ]
-            .align_y(Alignment::Center);
-            let mut duel_grid = column![duel_head].spacing(8);
+            let mut duel_grid = column![strong(w.t("desk-label-duel-slots"), 13.0 * k, MUTED)].spacing(8).width(Length::Fill);
             for (row_idx, chunk) in desk::SLOTS.chunks(3).enumerate() {
-                let mut line = row![].spacing(8);
+                let mut line = row![].spacing(8).width(Length::Fill);
                 for (col_idx, &slot) in chunk.iter().enumerate() {
                     let num = row_idx * 3 + col_idx + 1;
                     let current = map.verified && map.label == slot;
@@ -2666,36 +2692,73 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
                 let made = if state.posting { made } else { made.on_press(Message::MapLabel(slot.to_owned())) };
                 reserve_keys = reserve_keys.push(with_slot_rule(w, slot, occupancy::mark(state, made.into(), current, 8.0, |_| false)));
             }
-            let reserve_block = column![words(w.t("desk-label-reserve-slots"), 12.5 * k, FAINT), reserve_keys.wrap()].spacing(6);
+            let reserve_block = column![words(w.t("desk-label-reserve-slots"), 12.5 * k, FAINT), reserve_keys.wrap()].spacing(6).width(Length::Fill);
             body = body.push(reserve_block);
 
             let revisiting = state.revisiting.is_some();
             let other_on = map.verified && map.label == desk::OTHER;
-            let other_btn = button(
-                container(row![key_cap("0".to_owned(), other_on, k), strong(w.t("desk-fits-none"), 13.5 * k, INK)].spacing(8).align_y(Alignment::Center))
-                    .padding([8.0 * k, 14.0 * k]),
+            let other_btn = crate::tip::Tip::new(
+                button(container(strong(w.t("desk-fits-none"), 13.5 * k, INK)).padding([8.0 * k, 14.0 * k]))
+                    .padding(0)
+                    .style(quiet(other_on, theme::CONTROL_RADIUS))
+                    .on_press_maybe((!state.posting).then(|| Message::MapLabel(desk::OTHER.to_owned()))),
+                w.t("desk-fits-none"),
             )
-            .padding(0)
-            .style(quiet(other_on, theme::CONTROL_RADIUS))
-            .on_press_maybe((!state.posting).then(|| Message::MapLabel(desk::OTHER.to_owned())));
-            let next_btn = button(
-                container(
-                    row![
-                        strong(w.t(if revisiting { "desk-resume-labels" } else { "desk-skip" }), 13.5 * k, INK),
-                        key_cap("→".to_owned(), false, k),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8.0 * k, 14.0 * k]),
+            .keys("0");
+            let next_label = w.t(if revisiting { "desk-resume-labels" } else { "desk-skip" });
+            let next_btn = crate::tip::Tip::new(
+                button(container(strong(next_label.clone(), 13.5 * k, INK)).padding([8.0 * k, 14.0 * k]))
+                    .padding(0)
+                    .style(quiet(false, theme::CONTROL_RADIUS))
+                    .on_press_maybe((!state.posting).then_some(if revisiting { Message::ResumeLabels } else { Message::Skip })),
+                next_label,
             )
-            .padding(0)
-            .style(quiet(false, theme::CONTROL_RADIUS))
-            .on_press_maybe((!state.posting).then_some(if revisiting { Message::ResumeLabels } else { Message::Skip }));
+            .keys("→");
             let actions = row![other_btn, next_btn, Space::new().width(Length::Fill), busy(w, state, k)].spacing(8).align_y(Alignment::Center);
             body.push(actions).into()
         }
-        None => container(column![heading_k(k, tournament_name(w, tournament)), words(w.t("desk-label-done"), 15.0 * k, MUTED)].spacing(10)).padding(workspace::INSET).width(Length::Fill).style(ui::box_faded(workspace::surface)).into(),
+        None => {
+            let next_unfinished = tournaments.iter().enumerate()
+                .find(|(idx, t)| *idx != at && state.held_by(t).iter().any(|(_, m)| !m.verified));
+            let all_done = next_unfinished.is_none() && remaining_count == 0;
+            let badge_bg = ui::faded(Color::from_rgba(GOOD.r, GOOD.g, GOOD.b, 0.14));
+            let badge_edge = ui::faded(Color::from_rgba(GOOD.r, GOOD.g, GOOD.b, 0.35));
+            let check_badge = container(glyph(Icon::Check, 22.0 * k, GOOD))
+                .center_x(48.0 * k)
+                .center_y(48.0 * k)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(badge_bg)),
+                    border: Border { color: badge_edge, width: 1.0, radius: 999.0.into() },
+                    ..container::Style::default()
+                });
+            let (title_text, sub_text) = if all_done {
+                (w.t("desk-label-all-done"), w.t("desk-label-all-done-note"))
+            } else {
+                (tournament_name(w, tournament), w.t("desk-label-done"))
+            };
+            let mut cta = row![].spacing(10).align_y(Alignment::Center);
+            if let Some((next_idx, _)) = next_unfinished {
+                cta = cta.push(container(main_button_k(w.t("desk-label-next-batch"), Some(Message::Tournament(next_idx)), k)).width(Length::Shrink));
+                cta = cta.push(container(line_button_k(w.t("desk-label-open-batches"), Some(Message::Tab(Tab::Batches)), k)).width(Length::Shrink));
+            } else {
+                cta = cta.push(container(main_button_k(w.t("desk-label-open-batches"), Some(Message::Tab(Tab::Batches)), k)).width(Length::Shrink));
+                cta = cta.push(container(line_button_k(w.t("desk-add-tournament"), (!state.posting).then_some(Message::Adding(true)), k)).width(Length::Shrink));
+            }
+            let done_card = column![
+                check_badge,
+                bold(title_text, 22.0 * k, INK),
+                words(sub_text, 14.5 * k, MUTED),
+                container(cta).padding(Padding::ZERO.top(6.0 * k)),
+            ]
+            .spacing(10)
+            .align_x(Alignment::Center);
+            container(done_card)
+                .padding([42.0 * k, 32.0 * k])
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .style(ui::box_faded(workspace::surface))
+                .into()
+        }
     };
     let title = mouse_area(row![container(heading_k(k, tournament_name(w, tournament))).width(Length::Fill), glyph(Icon::Chevron, 16.0 * k, MUTED)].spacing(8).align_y(Alignment::Center))
         .on_press(Message::Picking(!state.picking))
@@ -2714,26 +2777,27 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
         aside = aside.push(list);
     } else {
         let total = held.len().max(1);
+        let show_saved = state.label_saved_tab || (remaining_count == 0 && done_verified > 0);
         aside = aside
             .push(row![bold(done_verified.to_string(), 24.0 * k, INK), words(w.with("desk-of-total", &[("total", held.len().to_string())]), 14.0 * k, FAINT)].spacing(8).align_y(Alignment::End))
-            .push(bar(done_verified as f32 / total as f32, ACCENT))
+            .push(bar(done_verified as f32 / total as f32, if remaining_count == 0 { GOOD } else { ACCENT }))
             .push(
                 row![
-                    filter_tile(w.t("desk-label-remaining"), remaining_count, !state.label_saved_tab, Message::LabelListTab(false), k),
-                    filter_tile(w.t("desk-label-saved"), done_verified, state.label_saved_tab, Message::LabelListTab(true), k),
+                    filter_tile(w.t("desk-label-remaining"), remaining_count, !show_saved, Message::LabelListTab(false), k),
+                    filter_tile(w.t("desk-label-saved"), done_verified, show_saved, Message::LabelListTab(true), k),
                 ]
                 .spacing(6),
             );
         let mut items = column![].spacing(6);
         let mut shown_any = false;
-        for (cell, map) in held.iter().filter(|(_, map)| map.verified == state.label_saved_tab) {
+        for (cell, map) in held.iter().filter(|(_, map)| map.verified == show_saved) {
             shown_any = true;
             let about = state.about(map.beatmap_id);
             let title = map.title.as_deref().filter(|s| !s.is_empty()).or_else(|| about.map(|f| f.title.as_str()).filter(|s| !s.is_empty()));
             let version = map.version.as_deref().filter(|s| !s.is_empty()).or_else(|| about.map(|f| f.version.as_str()).filter(|s| !s.is_empty()));
             let on = current_id == Some(map.beatmap_id)
                 && state.revisiting.as_ref().is_none_or(|(target, id)| *id == map.beatmap_id && target.stage == cell.stage && target.slot == cell.slot);
-            let mut inside = row![container(map_heading(version, title, map.beatmap_id, 13.0 * k)).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+            let mut inside = row![container(map_heading(version, title, map.beatmap_id, 13.0 * k)).width(Length::Fill).clip(true)].spacing(8).align_y(Alignment::Center);
             if desk::SLOTS.contains(&map.label.as_str()) || RESERVE.contains(&map.label.as_str()) {
                 inside = inside.push(tag(&map.label, k));
             } else if map.verified && map.label == desk::OTHER {
@@ -3538,110 +3602,275 @@ fn did(w: &Words, state: &State, entry: &desk::Entry) -> String {
     w.with(&key, &[("target", target)])
 }
 
+fn batch_stat<'a>(label: String, value: String, tone: Color, k: f32) -> Element<'a, Message> {
+    let fill = ui::faded(ROW);
+    let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+    container(column![bold(value, 20.0 * k, tone), words(label, 12.0 * k, FAINT)].spacing(2))
+        .padding([10.0 * k, 14.0 * k])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(fill)),
+            border: Border { color: edge, width: 1.0, radius: 12.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, Message> {
+    if state.desk.batches.is_empty() {
+        let content = column![
+            strong(w.t("desk-batches"), 22.0 * k, INK),
+            container(words(w.t(if state.loading { "desk-loading" } else { "desk-batches-none" }), 15.0 * k, MUTED)).center_x(Length::Fill),
+            container(main_button_k(w.t("desk-add-tournament"), Some(Message::Adding(true)), k)).width(260.0 * k),
+        ]
+        .spacing(20)
+        .align_x(Alignment::Center);
+        let panel = container(content).padding(32).width(560.0 * k).center_y(240.0 * k).style(ui::box_faded(workspace::surface));
+        return container(panel).center_x(Length::Fill).center_y(Length::Fill).into();
+    }
     let shown = state.batch_shown();
-    let mut list = column![ui::told(heading_k(k, w.t("desk-batches-all")), w.t("desk-batches-hint"), 15.0 * k)].spacing(8);
+    let add_btn = button(
+        container(row![glyph(Icon::Plus, 14.0 * k, INK), strong(w.t("desk-batches-add"), 13.0 * k, INK)].spacing(6).align_y(Alignment::Center))
+            .padding([6.0 * k, 11.0 * k]),
+    )
+    .padding(0)
+    .style(quiet(false, 8.0))
+    .on_press_maybe((!state.posting).then_some(Message::Adding(true)));
+    let list_head = row![container(heading_k(k, w.t("desk-batches"))).width(Length::Fill), add_btn].spacing(8).align_y(Alignment::Center);
+    let mut list = column![].spacing(8);
     for batch in &state.desk.batches {
         let on = shown.is_some_and(|held| held.name == batch.name && held.year == batch.year);
         let title = if batch.year == 0 { batch.name.clone() } else { format!("{} {}", batch.name, batch.year) };
         let who = batch.author.as_ref().and_then(|author| author.name.clone()).unwrap_or_else(|| w.t("desk-batches-unknown"));
         let when = unix_of(batch.added_at.as_deref()).map(|at| w.day(at, now)).unwrap_or_default();
-        let mut meta = row![player_face(&who, batch.author.as_ref().and_then(|author| author.osu_id), 20.0 * k), words(who, 12.0 * k, FAINT), words(when, 12.0 * k, FAINT)].spacing(6).align_y(Alignment::Center);
+        let complete = batch.maps > 0 && batch.labelled >= batch.maps;
+        let all_out = batch.maps > 0 && batch.excluded >= batch.maps;
+        let counter_colour = if all_out { FAINT } else if complete { GOOD } else { MUTED };
+        let mut meta = row![
+            player_face(&who, batch.author.as_ref().and_then(|author| author.osu_id), 18.0 * k),
+            container(one_line(if when.is_empty() { who } else { format!("{who} · {when}") }, 12.0 * k, FAINT, theme::SANS)).width(Length::Fill).clip(true),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
         if batch.excluded > 0 {
-            meta = meta.push(strong(w.with("desk-batches-excluded", &[("count", batch.excluded.to_string())]), 12.0 * k, UNSURE));
+            meta = meta.push(tight(w.with("desk-batches-excluded", &[("count", batch.excluded.to_string())]), 11.5 * k, UNSURE));
         }
         let progress = batch.labelled as f32 / batch.maps.max(1) as f32;
         let inside = column![
-            row![container(strong(title, 15.0 * k, INK)).width(Length::Fill), words(w.with("desk-of", &[("count", batch.labelled.to_string()), ("total", batch.maps.to_string())]), 12.0 * k, FAINT)].align_y(Alignment::Center),
+            row![
+                container(one_line(title, 14.5 * k, INK, theme::SANS_SEMI)).width(Length::Fill).clip(true),
+                tight(format!("{}/{}", batch.labelled, batch.maps), 12.5 * k, counter_colour),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
             meta,
-            bar(progress, if batch.excluded == batch.maps { FAINT } else { GOOD }),
+            bar(progress, if all_out { FAINT } else if complete { GOOD } else { ACCENT }),
         ]
-        .spacing(6);
+        .spacing(7);
         list = list.push(tile(if on { LIT } else { ROW }, on.then_some((PICKED, 1.5)), inside.into(), Some(Message::Batch(batch.name.clone(), batch.year))));
     }
-    if state.desk.batches.is_empty() {
-        let content = column![strong(w.t("desk-batches-all"), 22.0 * k, INK),
-            container(words(w.t(if state.loading { "desk-loading" } else { "desk-batches-none" }), 16.0 * k, MUTED)).center_x(Length::Fill),
-            container(line_button_k(w.t("desk-add-tournament"), Some(Message::Adding(true)), k)).width(280.0 * k)]
-            .spacing(24).align_x(Alignment::Center);
-        let panel = container(content).padding(32).width(600.0 * k).center_y(260.0 * k).style(ui::box_faded(workspace::surface));
-        return container(panel).center_x(Length::Fill).center_y(Length::Fill).into();
-    }
-    let aside = container(scrollable(list).direction(ui::hidden_bar())).padding(18).width(340.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
+    let aside = container(column![list_head, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(12))
+        .padding(16)
+        .width(332.0 * k)
+        .height(Length::Fill)
+        .style(ui::box_faded(theme::slab));
     let Some(batch) = shown else { return row![aside, panel(Space::new().into())].spacing(14).height(Length::Fill).into() };
     let ready = !state.posting;
     let held = state.batch.is_some();
     let (name_shown, year_shown) = if held { (state.batch_name.clone(), state.batch_year.clone()) } else { (batch.name.clone(), batch.year.to_string()) };
     let renamed = held && state.batch_year.parse::<i32>().is_ok() && !state.batch_name.trim().is_empty()
         && (state.batch_name.trim() != batch.name || state.batch_year != batch.year.to_string());
-    let rename = row![
-        container(labelled_k(k, w.t("desk-name"), field_kk(k, String::new(), &name_shown, Message::BatchName))).width(Length::Fill),
-        container(labelled_k(k, w.t("desk-year"), field_kk(k, String::new(), &year_shown, Message::BatchYear))).width(190.0 * k),
-        container(line_button_k(w.t("desk-batches-rename"), (ready && renamed).then_some(Message::RenameBatch), k)).width(Length::Shrink),
-    ]
-    .spacing(10)
-    .align_y(Alignment::End);
     let whole_out = batch.excluded >= batch.maps && batch.maps > 0;
     let deleting = state.batch_sure == Some(None);
-    let actions = row![
-        container(line_button_k(w.t(if whole_out { "desk-batches-include" } else { "desk-batches-exclude" }), ready.then_some(Message::ExcludeBatch(None, !whole_out)), k)).width(Length::Shrink),
-        container(line_button_k(w.t(if deleting { "desk-batches-delete-sure" } else { "desk-batches-delete" }), ready.then_some(Message::DeleteBatch(None)), k)).width(Length::Shrink),
+
+    let author = batch.author.as_ref().and_then(|author| author.name.clone()).unwrap_or_else(|| w.t("desk-batches-unknown"));
+    let added_when = unix_of(batch.added_at.as_deref()).map(|at| w.day(at, now)).unwrap_or_default();
+    let batch_title = if batch.year == 0 { batch.name.clone() } else { format!("{} {}", batch.name, batch.year) };
+
+    let open_label_btn = button(
+        container(row![strong(w.t("desk-batches-open-label"), 13.5 * k, INK), glyph(Icon::Right, 14.0 * k, INK)].spacing(6).align_y(Alignment::Center))
+            .padding([8.0 * k, 13.0 * k]),
+    )
+    .padding(0)
+    .style(ui::button_faded(theme::primary))
+    .on_press_maybe(ready.then(|| Message::OpenBatchInLabel(batch.name.clone(), batch.year, None)));
+
+    let toggle_whole_btn = ui::tip(
+        button(
+            container(
+                row![
+                    glyph(if whole_out { Icon::Undo } else { Icon::Ban }, 14.0 * k, if whole_out { GOOD } else { INK }),
+                    strong(w.t(if whole_out { "desk-batches-include" } else { "desk-batches-exclude" }), 13.0 * k, INK),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([8.0 * k, 12.0 * k]),
+        )
+        .padding(0)
+        .style(quiet(false, theme::CONTROL_RADIUS))
+        .on_press_maybe(ready.then_some(Message::ExcludeBatch(None, !whole_out))),
+        w.t(if whole_out { "desk-batches-include" } else { "desk-batches-exclude" }),
+    );
+
+    let delete_whole_btn = button(
+        container(
+            row![
+                glyph(Icon::Close, 14.0 * k, if deleting { BAD } else { MUTED }),
+                strong(w.t(if deleting { "desk-batches-delete-map-sure" } else { "desk-batches-delete" }), 13.0 * k, if deleting { BAD } else { MUTED }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([8.0 * k, 12.0 * k]),
+    )
+    .padding(0)
+    .style(quiet(deleting, theme::CONTROL_RADIUS))
+    .on_press_maybe(ready.then_some(Message::DeleteBatch(None)));
+
+    let head = row![
+        player_face(&author, batch.author.as_ref().and_then(|author| author.osu_id), 42.0 * k),
+        column![
+            bold(batch_title, 22.0 * k, INK),
+            words(w.with("desk-batches-by", &[("name", author), ("when", added_when)]), 13.0 * k, FAINT),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        row![open_label_btn, toggle_whole_btn, delete_whole_btn].spacing(8).align_y(Alignment::Center),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    let active_in_training = batch.maps.saturating_sub(batch.excluded);
+    let mut stats = row![
+        batch_stat(w.t("desk-batches-total"), batch.maps.to_string(), INK, k),
+        batch_stat(
+            w.t("desk-batches-labelled"),
+            format!("{}/{}", batch.labelled, batch.maps),
+            if batch.maps > 0 && batch.labelled >= batch.maps { GOOD } else { INK },
+            k,
+        ),
+        batch_stat(
+            w.t("desk-batches-in-training"),
+            active_in_training.to_string(),
+            if batch.excluded > 0 { UNSURE } else { GOOD },
+            k,
+        ),
     ]
     .spacing(10);
+    if batch.excluded > 0 {
+        stats = stats.push(batch_stat(w.t("desk-batches-out-badge"), batch.excluded.to_string(), UNSURE, k));
+    }
+
+    let edit_fill = ui::faded(ROW);
+    let edit_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+    let rename_strip = container(
+        row![
+            container(field_kk(k, w.t("desk-name"), &name_shown, Message::BatchName)).width(Length::Fill),
+            container(field_kk(k, w.t("desk-year"), &year_shown, Message::BatchYear)).width(92.0 * k),
+            container(line_button_k(w.t("desk-batches-save"), (ready && renamed).then_some(Message::RenameBatch), k)).width(Length::Shrink),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([10.0 * k, 12.0 * k])
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(edit_fill)),
+        border: Border { color: edit_edge, width: 1.0, radius: 12.0.into() },
+        ..container::Style::default()
+    });
+
     let mut maps = column![].spacing(6);
     for (_, map) in state.batch_maps() {
         let about = state.about(map.beatmap_id);
-        let title = map.title.clone().filter(|title| !title.is_empty()).or_else(|| about.map(|found| found.title.clone()).filter(|title| !title.is_empty()));
-        let version = map.version.clone().filter(|version| !version.is_empty()).or_else(|| about.map(|found| found.version.clone()).filter(|version| !version.is_empty()));
-        let artist = map.artist.clone().filter(|artist| !artist.is_empty()).or_else(|| about.map(|found| found.artist.clone()).filter(|artist| !artist.is_empty()));
+        let title = map.title.as_deref().filter(|t| !t.is_empty()).or_else(|| about.map(|f| f.title.as_str()).filter(|t| !t.is_empty()));
+        let version = map.version.as_deref().filter(|v| !v.is_empty()).or_else(|| about.map(|f| f.version.as_str()).filter(|v| !v.is_empty()));
+        let artist = map.artist.as_deref().filter(|a| !a.is_empty()).or_else(|| about.map(|f| f.artist.as_str()).filter(|a| !a.is_empty()));
         let set = map.beatmapset_id.or_else(|| about.and_then(|found| found.set));
         let shade = if map.excluded { FAINT } else { INK };
-        let mut state_line = row![].spacing(6).align_y(Alignment::Center);
-        if desk::SLOTS.contains(&map.label.as_str()) || RESERVE.contains(&map.label.as_str()) {
-            state_line = state_line.push(tag(&map.label, k));
-        }
-        state_line = state_line.push(words(w.t(if map.excluded { "desk-batches-map-out" } else if map.verified { "desk-batches-map-checked" } else { "desk-batches-map-waiting" }), 12.0 * k, if map.excluded { UNSURE } else { FAINT }));
-        let sure = state.batch_sure == Some(Some(map.beatmap_id));
-        let toggle = button(container(glyph(if map.excluded { Icon::Undo } else { Icon::Ban }, 15.0 * k, INK)).center_x(32.0 * k).center_y(32.0 * k))
-            .padding(0).style(quiet(false, theme::CONTROL_RADIUS)).on_press_maybe(ready.then_some(Message::ExcludeBatch(Some(map.beatmap_id), !map.excluded)));
-        let remove = button(container(if sure { words(w.t("desk-batches-delete-map-sure"), 12.0 * k, BAD) } else { glyph(Icon::Close, 15.0 * k, INK) }).center_y(32.0 * k).padding([0.0, 9.0 * k]))
-            .padding(0).style(quiet(sure, theme::CONTROL_RADIUS)).on_press_maybe(ready.then_some(Message::DeleteBatch(Some(map.beatmap_id))));
-        let mut map_info = column![map_heading_toned(version.as_deref(), title.as_deref(), map.beatmap_id, 13.5 * k, shade)].spacing(2).width(Length::Fill);
+
+        let mut map_info = column![map_heading_toned(version, title, map.beatmap_id, 13.5 * k, shade)].spacing(2).width(Length::Fill).clip(true);
         if let Some(artist) = artist {
-            map_info = map_info.push(one_line(artist, 12.0 * k, MUTED, theme::SANS));
+            map_info = map_info.push(one_line(artist.to_owned(), 12.0 * k, if map.excluded { FAINT } else { MUTED }, theme::SANS));
         }
-        map_info = map_info.push(state_line);
+
+        let mut badges = row![].spacing(6).align_y(Alignment::Center);
+        if map.excluded {
+            let out_bg = ui::faded(Color::from_rgba(UNSURE.r, UNSURE.g, UNSURE.b, 0.14));
+            badges = badges.push(
+                container(tight(w.t("desk-batches-out-badge"), 11.5 * k, UNSURE))
+                    .padding([3.0 * k, 8.0 * k])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(out_bg)),
+                        border: Border { radius: 6.0.into(), ..Border::default() },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        if desk::SLOTS.contains(&map.label.as_str()) || RESERVE.contains(&map.label.as_str()) {
+            badges = badges.push(tag(&map.label, k));
+        } else if map.verified && map.label == desk::OTHER {
+            badges = badges.push(tight("—".to_owned(), 12.5 * k, FAINT));
+        } else {
+            badges = badges.push(tight(w.t("desk-batches-waiting-badge"), 12.0 * k, FAINT));
+        }
+
+        let sure = state.batch_sure == Some(Some(map.beatmap_id));
+        let open_one = ui::tip(
+            button(container(glyph(Icon::Right, 14.0 * k, MUTED)).center_x(30.0 * k).center_y(30.0 * k))
+                .padding(0)
+                .style(quiet(false, 8.0))
+                .on_press_maybe(ready.then(|| Message::OpenBatchInLabel(batch.name.clone(), batch.year, Some(map.beatmap_id)))),
+            w.t("desk-batches-open-map"),
+        );
+        let toggle = ui::tip(
+            button(container(glyph(if map.excluded { Icon::Undo } else { Icon::Ban }, 14.0 * k, if map.excluded { GOOD } else { MUTED })).center_x(30.0 * k).center_y(30.0 * k))
+                .padding(0)
+                .style(quiet(false, 8.0))
+                .on_press_maybe(ready.then_some(Message::ExcludeBatch(Some(map.beatmap_id), !map.excluded))),
+            w.t(if map.excluded { "desk-batches-include" } else { "desk-batches-exclude" }),
+        );
+        let remove = button(
+            container(if sure { tight(w.t("desk-batches-delete-map-sure"), 12.0 * k, BAD) } else { glyph(Icon::Close, 14.0 * k, MUTED) })
+                .center_y(30.0 * k)
+                .padding([0.0, 8.0 * k]),
+        )
+        .padding(0)
+        .style(quiet(sure, 8.0))
+        .on_press_maybe(ready.then_some(Message::DeleteBatch(Some(map.beatmap_id))));
+
         let line = row![
-            cover(state, set, 64.0 * k, 38.0 * k, 7.0),
+            cover(state, set, 56.0 * k, 34.0 * k, 7.0),
             map_info,
-            toggle,
-            remove,
+            badges,
+            row![open_one, toggle, remove].spacing(4).align_y(Alignment::Center),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
         let row_fill = ui::faded(ROW);
-        maps = maps.push(container(line).padding([6.0 * k, 10.0 * k]).width(Length::Fill).style(move |_| container::Style {
-            background: Some(Background::Color(row_fill)), border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default()
+        let row_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.04));
+        maps = maps.push(container(line).padding([7.0 * k, 10.0 * k]).width(Length::Fill).style(move |_| container::Style {
+            background: Some(Background::Color(row_fill)),
+            border: Border { color: row_edge, width: 1.0, radius: 10.0.into() },
+            ..container::Style::default()
         }));
     }
-    let author = batch.author.as_ref().and_then(|author| author.name.clone()).unwrap_or_else(|| w.t("desk-batches-unknown"));
-    let head = row![
-        player_face(&author, batch.author.as_ref().and_then(|author| author.osu_id), 42.0 * k),
-        column![
-            heading_k(k, if batch.year == 0 { batch.name.clone() } else { format!("{} {}", batch.name, batch.year) }),
-            words(w.with("desk-batches-by", &[("name", author), ("when", unix_of(batch.added_at.as_deref()).map(|at| w.day(at, now)).unwrap_or_default())]), 13.0 * k, FAINT),
-        ].spacing(2).width(Length::Fill),
-        meta_pill(w.with("desk-of", &[("count", batch.labelled.to_string()), ("total", batch.maps.to_string())]), k),
+
+    let maps_head = row![
+        strong(w.t("desk-batches-maps-title"), 15.5 * k, INK),
+        meta_pill(batch.maps.to_string(), k),
+        Space::new().width(Length::Fill),
+        busy(w, state, k),
     ]
-    .spacing(12)
+    .spacing(8)
     .align_y(Alignment::Center);
+
     let body = column![
         head,
-        block(strong(w.t("desk-batches-rename-title"), 16.0 * k, INK), rename.into(), k),
-        labelled_k(k, w.t("desk-reason"), field_kk(k, w.t("desk-reason-hint"), &state.reason, Message::Reason)),
-        block(ui::told(strong(w.t("desk-batches-whole"), 16.0 * k, INK), w.t("desk-batches-whole-about"), 15.0 * k), actions.into(), k),
-        block(ui::told(strong(w.with("desk-batches-maps", &[("count", batch.maps.to_string())]), 16.0 * k, INK), w.t("desk-batches-maps-about"), 15.0 * k), maps.into(), k),
-        busy(w, state, k),
+        stats,
+        rename_strip,
+        column![maps_head, maps].spacing(10),
     ]
     .spacing(16);
     let detail = container(scrollable(body).direction(ui::hidden_bar())).padding(workspace::INSET).width(Length::Fill).height(Length::Fill).style(ui::box_faded(workspace::surface));
@@ -4763,5 +4992,11 @@ mod tests {
         assert_eq!(state.name, "OWC");
         assert_eq!(state.year_text, "2026");
         assert_eq!(read_pool(&state.pool.text()), vec![("NM1".into(), 5001), ("TB".into(), 5002)]);
+
+        // Jumping from Batches to Label opens the exact batch and map
+        state.tab = Tab::Batches;
+        state.update(Message::OpenBatchInLabel("OWC".into(), 2026, Some(101)), &w);
+        assert_eq!(state.tab, Tab::Label);
+        assert_eq!(state.next_map().map(|(_, m)| m.beatmap_id), Some(101));
     }
 }

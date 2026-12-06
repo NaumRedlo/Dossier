@@ -1656,8 +1656,10 @@ pub fn short_version(version: &str) -> String {
     }
 }
 
+#[cfg(test)]
 const TAGS_SHOWN: usize = 30;
 
+#[cfg(test)]
 fn shown_tags(raw: &str) -> String {
     let all: Vec<&str> = raw.split_whitespace().collect();
     match all.len().checked_sub(TAGS_SHOWN) {
@@ -2182,16 +2184,8 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
             told = true;
         }
     }
-    let raw = map.tags.as_ref().map_or("", |tags| tags.raw.trim());
-    if told || !raw.is_empty() {
-        let mut tagged = column![].spacing(4);
-        if told {
-            tagged = tagged.push(chips.wrap().vertical_spacing(6));
-        }
-        if !raw.is_empty() {
-            tagged = tagged.push(words(shown_tags(raw), 12.0 * k, MUTED));
-        }
-        summary = summary.push(container(tagged).width(280.0 * k));
+    if told {
+        summary = summary.push(container(chips.wrap().vertical_spacing(6)).width(280.0 * k));
     }
     let summary = summary.push(facts.wrap().vertical_spacing(6)).push(under);
     let top: Element<'a, Message> = if wide < 800.0 {
@@ -2220,24 +2214,28 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
     }
     let version = map.model.as_ref().map(|guess| version_name(w, &guess.version)).unwrap_or_default();
     let model_side = block(row![strong(w.t("desk-why"), 17.0 * k, INK), container(tight(version, 13.0 * k, FAINT)).width(Length::Fill).align_x(iced::alignment::Horizontal::Right).clip(true)].spacing(12).align_y(Alignment::Center).into(), why.into(), k);
-    let said: Element<'a, Message> = match &task.opinions {
-        Some(opinions) => {
-            let voted = opinions.fits + opinions.off;
-            let difficulty = opinions.difficulty.iter().max_by_key(|(_, count)| **count).map(|(label, _)| w.t(&format!("desk-difficulty-{label}"))).unwrap_or_else(|| "—".to_owned());
-            let slot = task.slot.clone().unwrap_or_default();
-            let stat = |value: String, label: String, colour: Color| -> Element<'a, Message> { row![words(label, 14.0 * k, MUTED), Space::new().width(Length::Fill), bold(value, 18.0 * k, colour)].spacing(12).align_y(Alignment::Center).into() };
-            column![
-                stat(opinions.played.to_string(), w.t("desk-played"), INK),
-                stat(w.with("desk-of", &[("count", opinions.off.to_string()), ("total", voted.to_string())]), w.with("desk-off", &[("slot", slot)]), if opinions.off > 0 { BAD } else { INK }),
-                stat(difficulty, w.t("desk-difficulty"), INK),
-            ]
-            .spacing(12.0 * k)
-            .into()
+    let has_opinions = task.opinions.as_ref().is_some_and(|op| op.played > 0 || op.fits + op.off > 0 || !op.comments.is_empty());
+    let info: Element<'a, Message> = if let Some(opinions) = task.opinions.as_ref().filter(|_| has_opinions) {
+        let voted = opinions.fits + opinions.off;
+        let difficulty = opinions.difficulty.iter().max_by_key(|(_, count)| **count).map(|(label, _)| w.t(&format!("desk-difficulty-{label}"))).unwrap_or_else(|| "—".to_owned());
+        let slot = task.slot.clone().unwrap_or_default();
+        let stat = |value: String, label: String, colour: Color| -> Element<'a, Message> { row![words(label, 14.0 * k, MUTED), Space::new().width(Length::Fill), bold(value, 18.0 * k, colour)].spacing(12).align_y(Alignment::Center).into() };
+        let said = column![
+            stat(opinions.played.to_string(), w.t("desk-played"), INK),
+            stat(w.with("desk-of", &[("count", opinions.off.to_string()), ("total", voted.to_string())]), w.with("desk-off", &[("slot", slot)]), if opinions.off > 0 { BAD } else { INK }),
+            stat(difficulty, w.t("desk-difficulty"), INK),
+        ]
+        .spacing(12.0 * k)
+        .into();
+        let players = block(strong(w.t("desk-players-say"), 17.0 * k, INK), said, k);
+        if wide >= 1300.0 {
+            row![container(model_side).width(Length::FillPortion(2)), container(players).width(Length::Fill)].spacing(14).into()
+        } else {
+            column![model_side, players].spacing(14).into()
         }
-        None => words(w.t("desk-no-opinions"), 14.0 * k, FAINT),
+    } else {
+        model_side
     };
-    let players = block(strong(w.t("desk-players-say"), 17.0 * k, INK), said, k);
-    let info: Element<'a, Message> = if wide >= 1300.0 { row![container(model_side).width(Length::FillPortion(2)), container(players).width(Length::Fill)].spacing(14).into() } else { column![model_side, players].spacing(14).into() };
     container(scrollable(column![difficulties.wrap(), top, info].spacing(18.0 * k)).direction(ui::hidden_bar()))
         .padding(workspace::INSET).width(Length::Fill).style(ui::box_faded(workspace::surface)).into()
 }

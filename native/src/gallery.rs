@@ -1533,7 +1533,7 @@ fn desk_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
             main.desk.map_slot = None;
             main.desk.abouts.insert(5687673, crate::desk::About {
                 set: Some(2612145), title: "HOT LIMIT".into(), artist: "T.M.Revolution".into(), version: "Extreme".into(), mapper: "Nevo".into(),
-                stars: Some(5.71), bpm: Some(138.0), seconds: Some(216), status: "graveyard".into(), standard: true,
+                stars: Some(5.71), bpm: Some(138.0), seconds: Some(216), status: "graveyard".into(), standard: true, ..Default::default()
             });
             main
         }),
@@ -1647,7 +1647,7 @@ fn staged_desk() -> crate::desk_screen::State {
         secondary: [("HD2".to_owned(), vec![0, 2, 1, 0, 0, 0, 0, 0, 0, 0]), ("DT2".to_owned(), vec![0, 0, 1, 0, 0, 0, 0, 0, 0, 0])].into_iter().collect(),
         totals: Totals { playable: 412, human: 96, uncertain: 58, quarantined: 7, unassigned: 1204 },
     };
-    let corpus_map = |id: i64, label: &str, verified: bool, title: &str| CorpusMap { beatmap_id: id, beatmapset_id: None, label: label.into(), verified, file: true, conflict: false, excluded: false, title: Some(title.into()), artist: Some("Artist".into()), version: Some("Insane".into()), mapper: Some("Mapper".into()) };
+    let corpus_map = |id: i64, label: &str, verified: bool, title: &str| CorpusMap { beatmap_id: id, beatmapset_id: None, label: label.into(), verified, file: true, conflict: false, excluded: false, title: Some(title.into()), artist: Some("Artist".into()), version: Some("Insane".into()), mapper: Some("Mapper".into()), ..Default::default() };
     let mut cells = Vec::new();
     let slots = ["NM1", "NM2", "NM3", "NM4", "NM5", "HD1", "HD2", "HD3", "HR1", "HR2", "HR3", "DT1", "DT2", "DT3", "FM1", "TB"];
     let label_of = |slot: &str| match slot {
@@ -1676,7 +1676,7 @@ fn staged_desk() -> crate::desk_screen::State {
     for year in [2021, 2022, 2023, 2025] {
         cells.push(Cell { corpus: "owc-2021-2025-v1".into(), year, stage: "finals".into(), slot: "NM1".into(), label: None, maps: vec![corpus_map(8000 + i64::from(year), "NM1", false, "Map")] });
     }
-    let own = |id: i64, slot: &str, title: &str, version: &str, mapper: &str, verified: bool| CorpusMap { beatmap_id: id, beatmapset_id: Some(id), label: slot.into(), verified, file: true, conflict: false, excluded: false, title: Some(title.into()), artist: Some("t+pazolite".into()), version: Some(version.into()), mapper: Some(mapper.into()) };
+    let own = |id: i64, slot: &str, title: &str, version: &str, mapper: &str, verified: bool| CorpusMap { beatmap_id: id, beatmapset_id: Some(id), label: slot.into(), verified, file: true, conflict: false, excluded: false, title: Some(title.into()), artist: Some("t+pazolite".into()), version: Some(version.into()), mapper: Some(mapper.into()), cs: Some(4.2), ar: Some(9.3), od: Some(8.8), guess: vec![Odds { slot: slot.into(), probability: 0.74 }, Odds { slot: "NM4".into(), probability: 0.16 }], ..Default::default() };
     cells.push(Cell { corpus: "own-v1".into(), year: 2024, stage: "Russian Cup".into(), slot: "NM1".into(), label: None, maps: vec![own(571525, "NM1", "The Big Black", "WHO'S AFRAID", "Blue Dragon", true), own(2612145, "NM3", "HOT LIMIT", "Extreme", "Nevo", false), own(2440213, "NM2", "Harumodoki", "Insane", "Shmiklak", false)] });
     let version = |name: &str, state: &str, f1: f64, ago: i64| Version {
         version: name.into(), state: state.into(), labels: 214,
@@ -1757,7 +1757,7 @@ fn staged_desk() -> crate::desk_screen::State {
             covers.insert(set, handle);
         }
     }
-    let about = |set: i64, title: &str, version: &str, mapper: &str, stars: f32, bpm: f32, seconds: u32| crate::desk::About { set: Some(set), title: title.into(), artist: "Artist".into(), version: version.into(), mapper: mapper.into(), stars: Some(stars), bpm: Some(bpm), seconds: Some(seconds), status: "ranked".into(), standard: true };
+    let about = |set: i64, title: &str, version: &str, mapper: &str, stars: f32, bpm: f32, seconds: u32| crate::desk::About { set: Some(set), title: title.into(), artist: "Artist".into(), version: version.into(), mapper: mapper.into(), stars: Some(stars), cs: Some(4.2), ar: Some(9.3), od: Some(8.8), bpm: Some(bpm), seconds: Some(seconds), status: "ranked".into(), standard: true };
     let abouts = [
         (2612145, about(2612145, "HOT LIMIT", "Extreme", "Nevo", 5.71, 137.0, 216)),
         (1222416, about(571525, "The Big Black", "WHO'S AFRAID", "Blue Dragon", 6.10, 360.0, 119)),

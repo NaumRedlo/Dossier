@@ -2252,6 +2252,8 @@ impl Main {
                     },
                     |picked| picked.map_or_else(Vec::new, |path| crate::desk::archive_maps(&path)),
                 ).map(move |found| wrap(K::Archived(found))),
+                Effect::LoadWiki(_) if offline => Task::done(wrap(K::WikiLoaded(Err("offline".to_owned())))),
+                Effect::LoadWiki(url) => ui::in_thread(move || K::WikiLoaded(crate::desk::read_wiki(&account, &url).map_err(|why| why.to_string()))).map(wrap),
                 Effect::Older(_) if offline => Task::done(wrap(K::JournalOlder(Err("offline".to_owned())))),
                 Effect::Older(before) => ui::in_thread(move || K::JournalOlder(crate::desk::journal_before(&account, before).map_err(|why| why.to_string()))).map(wrap),
                 Effect::AddMap { beatmap, .. } if offline => Task::done(wrap(K::MapAdded(beatmap, Err("offline".to_owned())))),
@@ -3466,6 +3468,12 @@ impl Main {
                     (Named::ArrowLeft, true) => self.update(Message::SeekBy(-5000)),
                     (Named::ArrowRight, true) => self.update(Message::SeekBy(5000)),
                     (Named::Space, true) => self.update(Message::PlayerToggle),
+                    (Named::Space, false) if self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Balance && self.desk.label_hot_ready() => {
+                        self.update(Message::Community(crate::community_screen::Message::Desk(crate::desk_screen::Message::LabelHot(crate::desk_screen::LabelHot::Hear))))
+                    }
+                    (Named::ArrowRight, false) if self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Balance && self.desk.label_hot_ready() => {
+                        self.update(Message::Community(crate::community_screen::Message::Desk(crate::desk_screen::Message::LabelHot(crate::desk_screen::LabelHot::Next))))
+                    }
                     (Named::ArrowUp | Named::ArrowDown, false) if self.overlay == Overlay::None => {
                         self.step_focus(if key == Named::ArrowUp { -1 } else { 1 });
                         match self.focus {
@@ -3860,6 +3868,16 @@ impl Main {
                 Task::none()
             }
             Message::Typed(letter) => {
+                if self.player.is_none() && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Balance && self.desk.label_hot_ready() {
+                    let hot = match letter {
+                        '1'..='9' => Some(crate::desk_screen::LabelHot::Slot((letter as u8 - b'1') as usize)),
+                        '0' => Some(crate::desk_screen::LabelHot::Other),
+                        _ => None,
+                    };
+                    if let Some(hot) = hot {
+                        return self.update(Message::Community(crate::community_screen::Message::Desk(crate::desk_screen::Message::LabelHot(hot))));
+                    }
+                }
                 if self.player.is_none() && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Pools {
                     return match letter {
                         'n' | 'т' => self.update(Message::PoolHot(crate::pools_screen::Hot::Note)),

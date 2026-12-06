@@ -259,6 +259,15 @@ pub enum Effect {
     ReadPaste(usize, usize),
     Focus(String),
     Folded(Vec<String>),
+    LoadWiki(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelHot {
+    Hear,
+    Slot(usize),
+    Other,
+    Next,
 }
 
 pub const ABOUT_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -339,7 +348,12 @@ pub enum Message {
     Revisit(Cell, i64),
     ResumeLabels,
     Skip,
+    LabelListTab(bool),
+    LabelHot(LabelHot),
     Adding(bool),
+    WikiUrl(String),
+    WikiLoad,
+    WikiLoaded(Result<desk::WikiPool, String>),
     Name(String),
     YearText(String),
     SheetCell(usize, usize, String),
@@ -429,7 +443,11 @@ pub struct State {
     pub skipped: HashSet<i64>,
     pub revisiting: Option<(Cell, i64)>,
     pub pending_label: Option<(Cell, i64, String)>,
+    pub label_saved_tab: bool,
     pub adding: bool,
+    pub wiki_url: String,
+    pub wiki_loading: bool,
+    pub wiki_error: Option<String>,
     pub pending_batch: Option<(String, i32)>,
     pub notice: Option<String>,
     pub name: String,
@@ -580,6 +598,10 @@ impl State {
             .collect()
     }
 
+    pub fn label_hot_ready(&self) -> bool {
+        self.tab == Tab::Label && !self.adding && !self.picking && !self.posting
+    }
+
     fn next_map(&self) -> Option<(&Cell, &desk::CorpusMap)> {
         if let Some((target, beatmap)) = &self.revisiting {
             return self.desk.cells.iter()
@@ -698,7 +720,18 @@ impl State {
         let ids: Vec<i64> = if self.adding {
             read_pool(&self.pool.text()).into_iter().map(|(_, beatmap)| beatmap).take(40).collect()
         } else {
-            self.next_map().map(|(_, map)| map.beatmap_id).into_iter().collect()
+            let mut ids: Vec<i64> = self.next_map().map(|(_, map)| map.beatmap_id).into_iter().collect();
+            if let Some(tournament) = self.tournaments().get(self.tournament.unwrap_or(0)).cloned() {
+                for (_, map) in self.held_by(&tournament) {
+                    if map.title.as_deref().is_none_or(str::is_empty) && !ids.contains(&map.beatmap_id) {
+                        ids.push(map.beatmap_id);
+                        if ids.len() >= 12 {
+                            break;
+                        }
+                    }
+                }
+            }
+            ids
         };
         ids.into_iter().filter(|beatmap| self.ask(*beatmap)).map(Effect::About).collect()
     }
@@ -1130,6 +1163,8 @@ impl State {
                             self.revisiting = None;
                             self.adding = false;
                             self.picking = false;
+                            self.wiki_url.clear();
+                            self.wiki_error = None;
                             self.notice = Some(w.t("desk-batch-added"));
                         }
                         let sets: Vec<Option<i64>> = self.desk.tasks.iter().map(|task| task.map.beatmapset_id).collect();
@@ -1520,10 +1555,72 @@ impl State {
                 let sets: Vec<Option<i64>> = self.next_map().map(|(_, map)| map.beatmapset_id).into_iter().collect();
                 self.covered(sets)
             }
+            Message::LabelListTab(saved) => {
+                self.label_saved_tab = saved;
+                Vec::new()
+            }
+            Message::LabelHot(hot) => {
+                if !self.label_hot_ready() { return Vec::new(); }
+                match hot {
+                    LabelHot::Hear => self.next_map().map(|(_, map)| map.beatmap_id).map(|id| self.step(Message::Hear(id), w)).unwrap_or_default(),
+                    LabelHot::Slot(index) => desk::SLOTS.get(index).map(|slot| self.step(Message::MapLabel((*slot).to_owned()), w)).unwrap_or_default(),
+                    LabelHot::Other => self.step(Message::MapLabel(desk::OTHER.to_owned()), w),
+                    LabelHot::Next => {
+                        if self.revisiting.is_some() {
+                            self.step(Message::ResumeLabels, w)
+                        } else {
+                            self.step(Message::Skip, w)
+                        }
+                    }
+                }
+            }
             Message::Adding(on) => {
                 self.adding = on;
                 if on { self.tab = Tab::Label; }
                 self.picking = false;
+                self.wiki_error = None;
+                Vec::new()
+            }
+            Message::WikiUrl(url) => {
+                self.wiki_url = url;
+                self.wiki_error = None;
+                Vec::new()
+            }
+            Message::WikiLoad => {
+                if self.wiki_loading || self.posting || self.wiki_url.trim().is_empty() {
+                    return Vec::new();
+                }
+                self.wiki_loading = true;
+                self.wiki_error = None;
+                vec![Effect::LoadWiki(self.wiki_url.trim().to_owned())]
+            }
+            Message::WikiLoaded(result) => {
+                self.wiki_loading = false;
+                match result {
+                    Ok(pool) => {
+                        if self.name.trim().is_empty() && !pool.name.trim().is_empty() {
+                            self.name = pool.name;
+                        }
+                        if self.year_text.trim().is_empty() && pool.year > 0 {
+                            self.year_text = pool.year.to_string();
+                        }
+                        let text = pool.maps.iter()
+                            .map(|item| if item.slot.is_empty() { item.beatmap_id.to_string() } else { format!("{} {}", item.slot, item.beatmap_id) })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.pool = Pool::with_text(&text);
+                        self.wiki_error = None;
+                    }
+                    Err(why) => {
+                        self.wiki_error = Some(match why.as_str() {
+                            "NOT_FOUND" => w.t("desk-wiki-not-found"),
+                            "EMPTY_POOL" => w.t("desk-wiki-empty"),
+                            "400" => w.t("desk-wiki-bad-url"),
+                            other if other.contains("osu-wiki") => w.t("desk-wiki-bad-url"),
+                            other => w.with("desk-failed", &[("why", other.to_owned())]),
+                        });
+                    }
+                }
                 Vec::new()
             }
             Message::Name(said) => {
@@ -2390,6 +2487,68 @@ fn minutes(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+fn stat_badge<'a>(name: &str, value: String, k: f32) -> Element<'a, Message> {
+    let fill = ui::faded(Color::from_rgba(0.06, 0.06, 0.08, 0.72));
+    let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.12));
+    container(row![words(name.to_owned(), 11.5 * k, FAINT), strong(value, 12.5 * k, INK)].spacing(4).align_y(Alignment::Center))
+        .padding([3.0 * k, 8.0 * k])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(fill)),
+            border: Border { color: edge, width: 1.0, radius: 7.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn key_cap<'a>(label: String, active: bool, k: f32) -> Element<'a, Message> {
+    let fill = ui::faded(if active { Color { a: 0.25, ..ACCENT } } else { Color::from_rgba(1.0, 1.0, 1.0, 0.06) });
+    let edge = ui::faded(if active { PICKED } else { Color::from_rgba(1.0, 1.0, 1.0, 0.10) });
+    container(tight(label, 11.0 * k, if active { INK } else { MUTED }))
+        .center_x(20.0 * k)
+        .center_y(20.0 * k)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(fill)),
+            border: Border { color: edge, width: 1.0, radius: 5.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn duel_slot_button<'a>(w: &Words, state: &'a State, slot: &'static str, number: usize, current: bool, suggested: bool, k: f32) -> Element<'a, Message> {
+    let accent = crate::duel_view::slot_colour(slot);
+    let inside = row![
+        key_cap(number.to_string(), current, k),
+        tag(slot, k),
+        container(one_line(skill(w, slot), 13.0 * k, if current { INK } else { MUTED }, theme::SANS_SEMI)).width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let made = button(container(inside).padding([9.0 * k, 11.0 * k]).width(Length::Fill))
+        .width(Length::Fill)
+        .padding(0)
+        .style(ui::button_faded(move |_, status| {
+            let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let bg = if current { LIT } else if lit { workspace::HOVER } else { ROW };
+            let (border_color, width) = if current {
+                (PICKED, 1.5)
+            } else if lit {
+                (Color { a: 0.55, ..accent }, 1.0)
+            } else if suggested {
+                (Color { a: 0.42, ..accent }, 1.2)
+            } else {
+                (Color::from_rgba(1.0, 1.0, 1.0, 0.06), 1.0)
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                border: Border { color: border_color, width, radius: 10.0.into() },
+                text_color: INK,
+                ..button::Style::default()
+            }
+        }));
+    let made = if state.posting { made } else { made.on_press(Message::MapLabel(slot.to_owned())) };
+    with_slot_rule(w, slot, made)
+}
+
 fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
     if state.adding {
         return tournament_view(w, state, k);
@@ -2407,7 +2566,9 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             .id(iced::widget::Id::new("desk-label-area")).into();
     };
     let held = state.held_by(tournament);
-    let done = held.iter().filter(|(_, map)| map.verified || state.skipped.contains(&map.beatmap_id)).count();
+    let done_verified = held.iter().filter(|(_, map)| map.verified).count();
+    let remaining_count = held.len().saturating_sub(done_verified);
+    let current_id = state.next_map().map(|(_, map)| map.beatmap_id);
     let main: Element<'a, Message> = match state.next_map() {
         Some((_, map)) => {
             let about = state.about(map.beatmap_id);
@@ -2416,52 +2577,133 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             let version = pick(&map.version, about.map(|found| &found.version));
             let artist = pick(&map.artist, about.map(|found| &found.artist));
             let listen = row![container(listen_button(w, state, map.beatmap_id, theme::CONTROL_HEIGHT)).width(Length::Shrink), link_button(w, state, map.beatmap_id, theme::CONTROL_HEIGHT)].spacing(8);
-            let mut facts = row![].spacing(10).align_y(Alignment::Center);
-            if desk::SLOTS.contains(&map.label.as_str()) || RESERVE.contains(&map.label.as_str()) { facts = facts.push(tag(&map.label, k)); }
-            if let Some(found) = about {
-                facts = facts.push(stars_of(found.stars, 13.0 * k));
-                if let Some(bpm) = found.bpm {
-                    facts = facts.push(words(w.with("desk-bpm", &[("bpm", format!("{bpm:.0}"))]), 14.0 * k, MUTED));
-                }
-                if let Some(seconds) = found.seconds {
-                    facts = facts.push(words(minutes(seconds), 14.0 * k, MUTED));
-                }
+            let mut facts = row![].spacing(8).align_y(Alignment::Center);
+            if desk::SLOTS.contains(&map.label.as_str()) || RESERVE.contains(&map.label.as_str()) {
+                facts = facts.push(tag(&map.label, k));
             }
+            let stars = map.stars.or_else(|| about.and_then(|found| found.stars));
+            let cs = map.cs.or_else(|| about.and_then(|found| found.cs));
+            let ar = map.ar.or_else(|| about.and_then(|found| found.ar));
+            let od = map.od.or_else(|| about.and_then(|found| found.od));
+            let bpm = map.bpm.or_else(|| about.and_then(|found| found.bpm));
+            let seconds = map.seconds.or_else(|| about.and_then(|found| found.seconds));
+            if stars.is_some() {
+                facts = facts.push(stars_of(stars, 13.0 * k));
+            }
+            if let Some(value) = cs { facts = facts.push(stat_badge("CS", w.decimal(f64::from(value), 1), k)); }
+            if let Some(value) = ar { facts = facts.push(stat_badge("AR", w.decimal(f64::from(value), 1), k)); }
+            if let Some(value) = od { facts = facts.push(stat_badge("OD", w.decimal(f64::from(value), 1), k)); }
+            if let Some(value) = bpm { facts = facts.push(stat_badge("BPM", format!("{value:.0}"), k)); }
+            if let Some(value) = seconds { facts = facts.push(stat_badge("⏱", minutes(value), k)); }
             let words_block = column![
-                map_heading((!version.is_empty()).then_some(version.as_str()), (!title.is_empty()).then_some(title.as_str()), map.beatmap_id, 28.0 * k),
-                words(artist, 16.0 * k, MUTED),
+                map_heading((!version.is_empty()).then_some(version.as_str()), (!title.is_empty()).then_some(title.as_str()), map.beatmap_id, 26.0 * k),
+                words(artist, 15.0 * k, MUTED),
             ]
             .spacing(4);
             let veil = crate::duel_view::veil_fill();
-            let shown = container(column![row![facts, Space::new().width(Length::Fill), listen].align_y(Alignment::Center), Space::new().height(Length::Fill), words_block])
-                .padding([20, 24])
+            let shown = container(column![row![facts.wrap(), Space::new().width(Length::Fill), listen].spacing(10).align_y(Alignment::Center), Space::new().height(Length::Fill), words_block])
+                .padding([18, 22])
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(move |_| container::Style { background: Some(veil), border: Border { radius: 18.0.into(), ..Border::default() }, ..container::Style::default() });
+                .style(move |_| container::Style { background: Some(veil), border: Border { radius: 16.0.into(), ..Border::default() }, ..container::Style::default() });
             let set = map.beatmapset_id.or_else(|| about.and_then(|found| found.set));
             let row_fill = ui::faded(ROW);
             let cover_shown = set.map_or(1.0, |set| state.cover_came.shown_of(&set.to_string(), std::time::Instant::now()));
             let picture: Element<'a, Message> = match state.hero(set) {
-                Some(handle) => container(ui::inset_picture_seen(handle.clone(), 18.0, cover_shown)).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 18.0.into(), ..Border::default() }, ..Default::default() }).into(),
-                None => container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 18.0.into(), ..Border::default() }, ..container::Style::default() }).into(),
+                Some(handle) => container(ui::inset_picture_seen(handle.clone(), 16.0, cover_shown)).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 16.0.into(), ..Border::default() }, ..Default::default() }).into(),
+                None => container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(row_fill)), border: Border { radius: 16.0.into(), ..Border::default() }, ..container::Style::default() }).into(),
             };
-            let mut keys = row![].spacing(8);
-            for slot in desk::SLOTS.into_iter().chain(RESERVE) {
-                let made = button(container(tag(slot, k)).center_x(64.0 * k).center_y(theme::workspace::CONTROL * k)).padding(0).style(quiet(false, theme::CONTROL_RADIUS));
-                let made = if state.posting { made } else { made.on_press(Message::MapLabel(slot.to_owned())) };
-                keys = keys.push(with_slot_rule(w, slot, occupancy::mark(state, made.into(), map.verified && map.label == slot, 8.0, |_| false)));
+            let hero = occupancy::mark(state, stack![picture, shown].height(250.0 * k).into(), true, 16.0, |person| person.beatmap == Some(map.beatmap_id));
+
+            let top_guess = (!map.verified).then(|| map.guess.first().map(|item| item.slot.as_str())).flatten();
+            let mut body = column![hero].spacing(12).width(Length::Fill);
+
+            if !map.guess.is_empty() {
+                let mut hint_row = row![words(w.t("desk-label-kamerton"), 13.0 * k, MUTED)].spacing(8).align_y(Alignment::Center);
+                for odds in map.guess.iter().take(2) {
+                    let pct = format!("{}%", (odds.probability * 100.0).round() as u32);
+                    let chip = row![tag(&odds.slot, k), strong(pct, 12.5 * k, INK)].spacing(6).align_y(Alignment::Center);
+                    let press = (!state.posting).then(|| Message::MapLabel(odds.slot.clone()));
+                    let btn = button(container(chip).padding([4.0 * k, 8.0 * k])).padding(0).style(quiet(false, 8.0)).on_press_maybe(press);
+                    hint_row = hint_row.push(with_slot_rule(w, &odds.slot, btn));
+                }
+                let strip_fill = ui::faded(ROW);
+                let strip_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+                let strip = container(hint_row.wrap())
+                    .padding([8.0 * k, 12.0 * k])
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(strip_fill)),
+                        border: Border { color: strip_edge, width: 1.0, radius: 10.0.into() },
+                        ..container::Style::default()
+                    });
+                body = body.push(strip);
             }
+
+            let duel_head = row![
+                strong(w.t("desk-label-duel-slots"), 13.5 * k, MUTED),
+                Space::new().width(Length::Fill),
+                words(w.t("desk-label-shortcuts"), 12.0 * k, FAINT),
+            ]
+            .align_y(Alignment::Center);
+            let mut duel_grid = column![duel_head].spacing(8);
+            for (row_idx, chunk) in desk::SLOTS.chunks(3).enumerate() {
+                let mut line = row![].spacing(8);
+                for (col_idx, &slot) in chunk.iter().enumerate() {
+                    let num = row_idx * 3 + col_idx + 1;
+                    let current = map.verified && map.label == slot;
+                    let suggested = top_guess == Some(slot);
+                    line = line.push(duel_slot_button(w, state, slot, num, current, suggested, k));
+                }
+                duel_grid = duel_grid.push(line);
+            }
+            body = body.push(duel_grid);
+
+            let mut reserve_keys = row![].spacing(6);
+            for slot in RESERVE {
+                let current = map.verified && map.label == slot;
+                let made = button(container(tag(slot, k)).center_x(56.0 * k).center_y(32.0 * k)).padding(0).style(quiet(current, 8.0));
+                let made = if state.posting { made } else { made.on_press(Message::MapLabel(slot.to_owned())) };
+                reserve_keys = reserve_keys.push(with_slot_rule(w, slot, occupancy::mark(state, made.into(), current, 8.0, |_| false)));
+            }
+            let reserve_block = column![words(w.t("desk-label-reserve-slots"), 12.5 * k, FAINT), reserve_keys.wrap()].spacing(6);
+            body = body.push(reserve_block);
+
             let revisiting = state.revisiting.is_some();
-            let rest = row![container(line_button_k(w.t("desk-fits-none"), (!state.posting).then(|| Message::MapLabel(desk::OTHER.to_owned())), k)).width(240.0 * k), container(line_button_k(w.t(if revisiting { "desk-resume-labels" } else { "desk-skip" }), (!state.posting).then_some(if revisiting { Message::ResumeLabels } else { Message::Skip }), k)).width(160.0 * k)].spacing(8).wrap();
-            let hero = occupancy::mark(state, stack![picture, shown].height(300.0 * k).into(), true, 18.0, |person| person.beatmap == Some(map.beatmap_id));
-            column![hero, keys.wrap(), busy(w, state, k), rest].spacing(12).width(Length::Fill).into()
+            let other_on = map.verified && map.label == desk::OTHER;
+            let other_btn = button(
+                container(row![key_cap("0".to_owned(), other_on, k), strong(w.t("desk-fits-none"), 13.5 * k, INK)].spacing(8).align_y(Alignment::Center))
+                    .padding([8.0 * k, 14.0 * k]),
+            )
+            .padding(0)
+            .style(quiet(other_on, theme::CONTROL_RADIUS))
+            .on_press_maybe((!state.posting).then(|| Message::MapLabel(desk::OTHER.to_owned())));
+            let next_btn = button(
+                container(
+                    row![
+                        strong(w.t(if revisiting { "desk-resume-labels" } else { "desk-skip" }), 13.5 * k, INK),
+                        key_cap("→".to_owned(), false, k),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8.0 * k, 14.0 * k]),
+            )
+            .padding(0)
+            .style(quiet(false, theme::CONTROL_RADIUS))
+            .on_press_maybe((!state.posting).then_some(if revisiting { Message::ResumeLabels } else { Message::Skip }));
+            let actions = row![other_btn, next_btn, Space::new().width(Length::Fill), busy(w, state, k)].spacing(8).align_y(Alignment::Center);
+            body.push(actions).into()
         }
         None => container(column![heading_k(k, tournament_name(w, tournament)), words(w.t("desk-label-done"), 15.0 * k, MUTED)].spacing(10)).padding(workspace::INSET).width(Length::Fill).style(ui::box_faded(workspace::surface)).into(),
     };
     let title = mouse_area(row![container(heading_k(k, tournament_name(w, tournament))).width(Length::Fill), glyph(Icon::Chevron, 16.0 * k, MUTED)].spacing(8).align_y(Alignment::Center))
         .on_press(Message::Picking(!state.picking))
         .interaction(mouse::Interaction::Pointer);
-    let mut aside = column![title, line_button_k(w.t("desk-add-tournament"), (!state.posting).then_some(Message::Adding(true)), k)].spacing(10);
+    let mut aside = column![title].spacing(10);
+    if !state.picking {
+        aside = aside.push(line_button_k(w.t("desk-add-tournament"), (!state.posting).then_some(Message::Adding(true)), k));
+    }
     if state.picking {
         let mut list = column![].spacing(2);
         for (index, each) in tournaments.iter().enumerate() {
@@ -2473,19 +2715,49 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
     } else {
         let total = held.len().max(1);
         aside = aside
-            .push(row![bold((done + 1).min(held.len()).to_string(), 26.0 * k, INK), words(w.with("desk-of-total", &[("total", held.len().to_string())]), 15.0 * k, FAINT)].spacing(10).align_y(Alignment::End))
-            .push(bar(done as f32 / total as f32, ACCENT));
-        let mut saved = column![words(w.t("desk-saved-labels"), 13.0 * k, MUTED)].spacing(8);
-        for (cell, map) in held.iter().filter(|(_, map)| map.verified) {
-            let title = map.title.clone().unwrap_or_else(|| map.beatmap_id.to_string());
-            let on = state.revisiting.as_ref().is_some_and(|(target, id)| *id == map.beatmap_id && target.stage == cell.stage && target.slot == cell.slot);
-            let inside = row![one_line(title, 14.0 * k, INK, theme::SANS), tag(&map.label, k)].spacing(10).align_y(Alignment::Center);
-            saved = saved.push(occupancy::mark(state, button(container(inside).padding(8).width(Length::Fill)).padding(0).style(quiet(false, theme::CONTROL_RADIUS)).on_press_maybe((!state.posting).then(|| Message::Revisit((*cell).clone(), map.beatmap_id))).into(), on, 8.0, |person| person.beatmap == Some(map.beatmap_id)));
+            .push(row![bold(done_verified.to_string(), 24.0 * k, INK), words(w.with("desk-of-total", &[("total", held.len().to_string())]), 14.0 * k, FAINT)].spacing(8).align_y(Alignment::End))
+            .push(bar(done_verified as f32 / total as f32, ACCENT))
+            .push(
+                row![
+                    filter_tile(w.t("desk-label-remaining"), remaining_count, !state.label_saved_tab, Message::LabelListTab(false), k),
+                    filter_tile(w.t("desk-label-saved"), done_verified, state.label_saved_tab, Message::LabelListTab(true), k),
+                ]
+                .spacing(6),
+            );
+        let mut items = column![].spacing(6);
+        let mut shown_any = false;
+        for (cell, map) in held.iter().filter(|(_, map)| map.verified == state.label_saved_tab) {
+            shown_any = true;
+            let about = state.about(map.beatmap_id);
+            let title = map.title.as_deref().filter(|s| !s.is_empty()).or_else(|| about.map(|f| f.title.as_str()).filter(|s| !s.is_empty()));
+            let version = map.version.as_deref().filter(|s| !s.is_empty()).or_else(|| about.map(|f| f.version.as_str()).filter(|s| !s.is_empty()));
+            let on = current_id == Some(map.beatmap_id)
+                && state.revisiting.as_ref().is_none_or(|(target, id)| *id == map.beatmap_id && target.stage == cell.stage && target.slot == cell.slot);
+            let mut inside = row![container(map_heading(version, title, map.beatmap_id, 13.0 * k)).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+            if desk::SLOTS.contains(&map.label.as_str()) || RESERVE.contains(&map.label.as_str()) {
+                inside = inside.push(tag(&map.label, k));
+            } else if map.verified && map.label == desk::OTHER {
+                inside = inside.push(tight("—".to_owned(), 12.0 * k, FAINT));
+            }
+            items = items.push(occupancy::mark(
+                state,
+                button(container(inside).padding([7.0 * k, 9.0 * k]).width(Length::Fill))
+                    .padding(0)
+                    .style(quiet(on, theme::CONTROL_RADIUS))
+                    .on_press_maybe((!state.posting).then(|| Message::Revisit((*cell).clone(), map.beatmap_id)))
+                    .into(),
+                on,
+                8.0,
+                |person| person.beatmap == Some(map.beatmap_id),
+            ));
         }
-        aside = aside.push(scrollable(saved).direction(ui::hidden_bar()).height(Length::Fill));
+        if !shown_any {
+            items = items.push(words(w.t("desk-label-list-empty"), 13.0 * k, FAINT));
+        }
+        aside = aside.push(scrollable(items).direction(ui::hidden_bar()).height(Length::Fill));
     }
-    let aside = container(aside).padding(18).width(260.0 * k).style(ui::box_faded(theme::slab));
-    container(row![container(scrollable(main).direction(ui::hidden_bar())).width(Length::Fill).height(Length::Fill), aside].spacing(14).height(Length::Fill)).max_width(1180.0).height(Length::Fill).into()
+    let aside = container(aside).padding(16).width(316.0 * k).style(ui::box_faded(theme::slab));
+    container(row![container(scrollable(main).direction(ui::hidden_bar())).width(Length::Fill).height(Length::Fill), aside].spacing(14).height(Length::Fill)).max_width(1240.0).height(Length::Fill).into()
 }
 
 fn archive_picker<'a>(w: &Words, state: &'a State, k: f32) -> iced::widget::Column<'a, Message> {
@@ -2514,27 +2786,52 @@ fn tournament_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Messa
     let ready = !state.name.trim().is_empty() && (state.year_text.is_empty() || state.year_text.len() == 4) && !found.is_empty() && !state.posting;
     let editor = sheet(w, state, k);
     let archive = button(container(row![glyph(Icon::Download, 16.0 * k, INK), strong(w.t("desk-from-archive"), theme::BODY, INK)].spacing(8).align_y(Alignment::Center)).center_y(theme::CONTROL_HEIGHT - 2.0)).padding([0, 12]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::Archive);
+    let wiki_ready = !state.wiki_loading && !state.posting && !state.wiki_url.trim().is_empty();
+    let wiki_input = text_input(&w.t("desk-wiki-hint"), &state.wiki_url)
+        .on_input(Message::WikiUrl)
+        .on_submit(Message::WikiLoad)
+        .font(theme::SANS)
+        .size(13.5 * k)
+        .padding([8.0 * k, 10.0 * k])
+        .style(theme::field_faded(ui::fade()));
+    let wiki_btn = button(
+        container(strong(w.t(if state.wiki_loading { "desk-wiki-loading" } else { "desk-wiki-load" }), 13.5 * k, INK))
+            .center_y(theme::CONTROL_HEIGHT - 2.0),
+    )
+    .padding([0, 14])
+    .style(quiet(false, theme::CONTROL_RADIUS))
+    .on_press_maybe(wiki_ready.then_some(Message::WikiLoad));
+    let mut wiki_box = column![
+        words(w.t("desk-wiki-title"), 13.0 * k, FAINT),
+        row![container(wiki_input).width(Length::Fill), wiki_btn].spacing(8).align_y(Alignment::Center),
+    ]
+    .spacing(5);
+    if let Some(err) = &state.wiki_error {
+        wiki_box = wiki_box.push(words(err.clone(), 12.5 * k, BAD));
+    }
     let form = panel(column![
         row![heading_k(k, w.t("desk-add-tournament")), Space::new().width(Length::Fill),
             container(button(container(strong(w.t("desk-back"), 14.0 * k, INK)).center_y(34.0 * k)).padding([0, 14]).style(quiet(false, theme::CONTROL_RADIUS)).on_press_maybe((!state.posting).then_some(Message::Adding(false)))).id(iced::widget::Id::new("desk-batch-back"))].spacing(12).align_y(Alignment::Center),
+        wiki_box,
         row![labelled_k(k, w.t("desk-name"), field_kk(k, String::new(), &state.name, Message::Name)), container(labelled_k(k, w.t("desk-year"), field_kk(k, String::new(), &state.year_text, Message::YearText))).width(180.0 * k)].spacing(10),
         column![words(w.t("desk-pool"), 13.0 * k, FAINT), editor].spacing(6).height(Length::Fill),
         row![archive, Space::new().width(Length::Fill), container(process_button(w, state, w.with("desk-add-maps", &[("count", found.len().to_string())]), ready.then_some(Message::AddTournament), k)).width(Length::Shrink)].align_y(Alignment::Center),
-    ].spacing(14).into());
+    ].spacing(12).into());
     let mut parsed = column![row![heading_k(k, w.t("desk-parsed")), Space::new().width(Length::Fill), words(w.with("desk-of", &[("count", found.len().to_string()), ("total", lines.to_string())]), 13.0 * k, FAINT)].align_y(Alignment::Center)].spacing(4);
     for (slot, beatmap) in &found {
         let about = state.about(*beatmap);
-        let title = about.map(|found| found.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| beatmap.to_string());
+        let title = about.map(|found| found.title.as_str()).filter(|title| !title.is_empty());
+        let version = about.map(|found| found.version.as_str()).filter(|v| !v.is_empty());
         parsed = parsed.push(row![
             cover(state, about.and_then(|found| found.set), 72.0 * k, 40.0 * k, 7.0),
             if slot == "PENDING" { words(w.t("desk-filter-unassigned"), 12.0 * k, MUTED) } else { tag(slot, k) },
-            one_line(title, 14.0 * k, INK, theme::SANS_SEMI),
+            container(map_heading(version, title, *beatmap, 13.5 * k)).width(Length::Fill),
             stars_of(about.and_then(|found| found.stars), 12.0 * k),
         ].spacing(10).height(46).align_y(Alignment::Center));
     }
     let aside = if state.archive.is_empty() { parsed } else { archive_picker(w, state, k) };
-    let aside = container(scrollable(aside).direction(ui::hidden_bar())).padding(18).width(300.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
-    container(row![form, aside].spacing(14).height(Length::Fill)).max_width(1180.0).max_height(680.0).height(Length::Fill).into()
+    let aside = container(scrollable(aside).direction(ui::hidden_bar())).padding(18).width(316.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
+    container(row![form, aside].spacing(14).height(Length::Fill)).max_width(1240.0).max_height(700.0).height(Length::Fill).into()
 }
 
 fn sheet_style(alpha: f32) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
@@ -3733,7 +4030,7 @@ pub fn view<'a>(state: &'a State, roles: &[String], w: &Words, now: i64, wide: f
         page = page.push(words(w.t("desk-loading"), 14.0, MUTED));
     }
     page = page.push(body);
-    let limit = match state.tab { Tab::Catalog => CATALOG_WIDEST, Tab::Label => 1180.0, _ => 1400.0 };
+    let limit = match state.tab { Tab::Catalog => CATALOG_WIDEST, Tab::Label => 1240.0, _ => 1400.0 };
     container(container(page).max_width(limit).id(iced::widget::Id::new("desk-workspace"))).padding(Padding { top: 8.0, right: 40.0, bottom: 24.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill).id(iced::widget::Id::new("desk-work-area")).into()
 }
 
@@ -4407,5 +4704,64 @@ mod tests {
         assert_eq!(journal_map_id(&whole), None, "a numeric batch name is not a map ID");
         let renamed = desk::Entry { action: "batch_rename".into(), target: "0:Practice:2026".into(), ..Default::default() };
         assert_eq!(journal_map_id(&renamed), None);
+    }
+
+    #[test]
+    fn label_hotkeys_and_wiki_import_populate_and_route_cleanly() {
+        let w = Words::new(crate::lang::Lang::Ru);
+        let cell = Cell {
+            corpus: "own-v1".into(),
+            year: 2026,
+            stage: "OWC".into(),
+            slot: "PENDING".into(),
+            label: None,
+            maps: vec![
+                desk::CorpusMap { beatmap_id: 101, verified: false, label: "NONE".into(), title: Some("First".into()), ..Default::default() },
+                desk::CorpusMap { beatmap_id: 102, verified: false, label: "NONE".into(), title: Some("Second".into()), ..Default::default() },
+            ],
+        };
+        let mut state = State { tab: Tab::Label, ..Default::default() };
+        state.desk.cells = vec![cell.clone()];
+        assert!(state.label_hot_ready());
+
+        // Space triggers audio preview for current map
+        let hear = state.update(Message::LabelHot(LabelHot::Hear), &w);
+        assert!(hear.contains(&Effect::Hear(Some(101))));
+
+        // ArrowRight skips to next map
+        state.update(Message::LabelHot(LabelHot::Next), &w);
+        assert_eq!(state.next_map().map(|(_, m)| m.beatmap_id), Some(102));
+
+        // Digit 1 labels current map as NM1
+        let labelled = state.update(Message::LabelHot(LabelHot::Slot(0)), &w);
+        assert!(labelled.iter().any(|e| matches!(e, Effect::Post(Post::Label { beatmap: Some(102), label, .. }) if label == "NM1")));
+
+        // While posting, hotkeys are ignored
+        assert!(!state.label_hot_ready());
+        state.posting = false;
+
+        // Sidebar tab switches cleanly
+        state.update(Message::LabelListTab(true), &w);
+        assert!(state.label_saved_tab);
+
+        // Wiki import fills empty name/year and populates sheet
+        state.update(Message::Adding(true), &w);
+        assert!(!state.label_hot_ready());
+        state.update(Message::WikiUrl("https://osu.ppy.sh/wiki/en/Tournaments/OWC/2026".into()), &w);
+        assert_eq!(state.update(Message::WikiLoad, &w), vec![Effect::LoadWiki("https://osu.ppy.sh/wiki/en/Tournaments/OWC/2026".into())]);
+        state.update(
+            Message::WikiLoaded(Ok(desk::WikiPool {
+                name: "OWC".into(),
+                year: 2026,
+                maps: vec![
+                    desk::WikiMap { slot: "NM1".into(), beatmap_id: 5001 },
+                    desk::WikiMap { slot: "TB".into(), beatmap_id: 5002 },
+                ],
+            })),
+            &w,
+        );
+        assert_eq!(state.name, "OWC");
+        assert_eq!(state.year_text, "2026");
+        assert_eq!(read_pool(&state.pool.text()), vec![("NM1".into(), 5001), ("TB".into(), 5002)]);
     }
 }

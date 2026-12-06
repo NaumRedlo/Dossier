@@ -310,6 +310,28 @@ pub struct CorpusMap {
     pub artist: Option<String>,
     pub version: Option<String>,
     pub mapper: Option<String>,
+    pub cs: Option<f32>,
+    pub ar: Option<f32>,
+    pub od: Option<f32>,
+    pub bpm: Option<f32>,
+    pub seconds: Option<u32>,
+    pub stars: Option<f32>,
+    pub guess: Vec<Odds>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WikiMap {
+    pub slot: String,
+    pub beatmap_id: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WikiPool {
+    pub name: String,
+    pub year: i32,
+    pub maps: Vec<WikiMap>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -380,6 +402,9 @@ pub struct About {
     pub version: String,
     pub mapper: String,
     pub stars: Option<f32>,
+    pub cs: Option<f32>,
+    pub ar: Option<f32>,
+    pub od: Option<f32>,
     pub bpm: Option<f32>,
     pub seconds: Option<u32>,
     pub status: String,
@@ -451,6 +476,9 @@ pub fn read_about(found: &Value) -> Option<About> {
         version: text(found.get("version")),
         mapper,
         stars: found.get("difficulty_rating").and_then(Value::as_f64).map(|value| value as f32),
+        cs: found.get("cs").and_then(Value::as_f64).map(|value| value as f32),
+        ar: found.get("ar").and_then(Value::as_f64).map(|value| value as f32),
+        od: found.get("accuracy").or_else(|| found.get("od")).and_then(Value::as_f64).map(|value| value as f32),
         bpm: found.get("bpm").and_then(Value::as_f64).map(|value| value as f32),
         seconds: found.get("total_length").and_then(Value::as_u64).map(|value| value as u32),
         status: found.get("status").and_then(Value::as_str).or_else(|| set.get("status").and_then(Value::as_str)).unwrap_or_default().to_owned(),
@@ -644,6 +672,10 @@ pub fn exclude_batch(account: &Account, name: &str, year: i32, beatmap: Option<i
 pub fn tournament(account: &Account, name: &str, year: i32, pool: &str, reason: &str) -> Result<Value, Failure> {
     let result: Value = call(account, reqwest::Method::POST, "/render/admin/duels/corpus/tournaments", Some(json!({ "name": name, "year": year, "pool": pool, "reason": reason })), None)?;
     batch_reply(result, read_pool(pool).len())
+}
+
+pub fn read_wiki(account: &Account, url: &str) -> Result<WikiPool, Failure> {
+    call(account, reqwest::Method::POST, "/render/admin/duels/corpus/wiki", Some(json!({ "url": url })), None)
 }
 
 fn batch_reply(result: Value, expected: usize) -> Result<Value, Failure> {

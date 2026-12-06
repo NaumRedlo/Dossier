@@ -5614,9 +5614,13 @@ pub fn tip<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, words: Str
 }
 
 pub fn first_sentence(words: &str) -> (&str, Option<&str>) {
-    match words.find(". ") {
-        Some(at) => (&words[..=at], Some(words[at + 2..].trim())),
-        None => (words, None),
+    let dot = words.find(". ");
+    let nl = words.find('\n');
+    match (dot, nl) {
+        (Some(d), Some(n)) if n < d => (words[..n].trim(), Some(words[n + 1..].trim()).filter(|s| !s.is_empty())),
+        (None, Some(n)) => (words[..n].trim(), Some(words[n + 1..].trim()).filter(|s| !s.is_empty())),
+        (Some(at), _) => (&words[..=at], Some(words[at + 2..].trim()).filter(|s| !s.is_empty())),
+        (None, None) => (words, None),
     }
 }
 
@@ -6141,6 +6145,7 @@ mod tests {
         assert_eq!(first_sentence("One line only."), ("One line only.", None));
         assert_eq!(first_sentence("osu! keeps this. The rest follows. And more."), ("osu! keeps this.", Some("The rest follows. And more.")));
         assert_eq!(first_sentence("Lead without a dot"), ("Lead without a dot", None));
+        assert_eq!(first_sentence("Heading line\nBody with a dot. And more"), ("Heading line", Some("Body with a dot. And more")));
     }
 
     use super::*;

@@ -930,7 +930,12 @@ impl State {
                     }
                 }
                 if self.training.as_ref().is_some_and(|training| training.landed(self.desk.versions.len())) { self.training = None; }
-                let sets = self.desk.tasks.iter().map(|task| task.map.beatmapset_id).collect::<Vec<_>>();
+                let mut sets = self.desk.tasks.iter().map(|task| task.map.beatmapset_id).collect::<Vec<_>>();
+                if self.tab == Tab::Batches {
+                    sets.extend(self.batch_maps().into_iter().map(|(_, map)| map.beatmapset_id));
+                } else if self.tab == Tab::Label {
+                    sets.extend(self.next_map().map(|(_, map)| map.beatmapset_id));
+                }
                 let mut effects = self.covered(sets);
                 if let Some((slot, band)) = &self.band { effects.push(Effect::Cell(slot.clone(), *band)); }
                 if let Some(task) = &self.inspected { effects.push(Effect::RefreshMap(serial, task.map.beatmap_id)); }
@@ -1090,7 +1095,8 @@ impl State {
                 self.batch_year = year.to_string();
                 self.batch = Some((name, year));
                 self.batch_sure = None;
-                Vec::new()
+                let sets: Vec<Option<i64>> = self.batch_maps().into_iter().map(|(_, map)| map.beatmapset_id).collect();
+                self.covered(sets)
             }
             Message::Secondary(pick) => {
                 let Some(beatmap) = self.task().map(|task| task.map.beatmap_id) else { return Vec::new() };
@@ -1199,7 +1205,12 @@ impl State {
                             self.wiki_error = None;
                             self.notice = Some(w.t("desk-batch-added"));
                         }
-                        let sets: Vec<Option<i64>> = self.desk.tasks.iter().map(|task| task.map.beatmapset_id).collect();
+                        let mut sets: Vec<Option<i64>> = self.desk.tasks.iter().map(|task| task.map.beatmapset_id).collect();
+                        if self.tab == Tab::Batches {
+                            sets.extend(self.batch_maps().into_iter().map(|(_, map)| map.beatmapset_id));
+                        } else if self.tab == Tab::Label {
+                            sets.extend(self.next_map().map(|(_, map)| map.beatmapset_id));
+                        }
                         self.covered(sets)
                     }
                     Err(why) => {
@@ -1226,6 +1237,7 @@ impl State {
                 self.failed = None;
                 let sets: Vec<Option<i64>> = match tab {
                     Tab::Label => self.next_map().map(|(_, map)| map.beatmapset_id).into_iter().collect(),
+                    Tab::Batches => self.batch_maps().into_iter().map(|(_, map)| map.beatmapset_id).collect(),
                     _ => Vec::new(),
                 };
                 self.covered(sets)
@@ -2070,9 +2082,9 @@ fn filter_tile<'a>(label: String, count: usize, on: bool, press: Message, k: f32
             let border = if on {
                 PICKED
             } else if hovered {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+                Color::from_rgba(1.0, 1.0, 1.0, 0.10)
             } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+                Color::from_rgba(1.0, 1.0, 1.0, 0.03)
             };
             button::Style {
                 background: Some(Background::Color(bg)),
@@ -2192,7 +2204,7 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
         );
     }
     let range_fill = ui::faded(ROW);
-    let range_border = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+    let range_border = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.025));
     let ranges = container(
         column![
             range_head,
@@ -2570,7 +2582,7 @@ fn duel_slot_button<'a>(w: &Words, state: &'a State, slot: &'static str, number:
             } else if suggested {
                 (Color { a: 0.42, ..accent }, 1.2)
             } else {
-                (Color::from_rgba(1.0, 1.0, 1.0, 0.06), 1.0)
+                (Color::from_rgba(1.0, 1.0, 1.0, 0.028), 1.0)
             };
             button::Style {
                 background: Some(Background::Color(bg)),
@@ -2667,7 +2679,7 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
                     hint_row = hint_row.push(with_slot_rule(w, &odds.slot, btn));
                 }
                 let strip_fill = ui::faded(ROW);
-                let strip_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+                let strip_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.028));
                 let strip = container(hint_row.wrap())
                     .padding([8.0 * k, 12.0 * k])
                     .width(Length::Fill)
@@ -3068,11 +3080,11 @@ fn slot_guide_view<'a>(w: &Words, slot: &str, k: f32) -> Element<'a, Message> {
     let guide_key = format!("desk-guide-{}", slot.to_ascii_lowercase());
     let raw = w.t(&guide_key);
     let parts: Vec<&str> = raw.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let section = |title: String, text_body: String, tone: Color| -> Element<'a, Message> {
+    let card = |content: Element<'a, Message>| -> Element<'a, Message> {
         let fill = ui::faded(ROW);
-        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
-        container(column![strong(title, 12.5 * k, tone), words(text_body, 13.0 * k, INK)].spacing(4))
-            .padding([10.0 * k, 12.0 * k])
+        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.028));
+        container(content)
+            .padding([11.0 * k, 13.0 * k])
             .width(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Color(fill)),
@@ -3083,30 +3095,44 @@ fn slot_guide_view<'a>(w: &Words, slot: &str, k: f32) -> Element<'a, Message> {
     };
     let mut body = column![].spacing(8);
     if let Some(&focus) = parts.first() {
-        body = body.push(section(w.t("desk-guide-focus"), focus.to_owned(), GOOD));
+        body = body.push(card(column![strong(w.t("desk-guide-focus"), 12.0 * k, GOOD), words(focus.to_owned(), 13.0 * k, INK)].spacing(5).into()));
     }
     if let Some(&bounds) = parts.get(1) {
-        body = body.push(section(w.t("desk-guide-bounds"), bounds.to_owned(), INK));
+        let chip_fill = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.045));
+        let mut chips = row![].spacing(5);
+        for item in bounds.split('|').map(str::trim).filter(|s| !s.is_empty()) {
+            chips = chips.push(
+                container(tight(item.to_owned(), 12.0 * k, INK))
+                    .padding([3.5 * k, 8.0 * k])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(chip_fill)),
+                        border: Border { radius: 6.0.into(), ..Border::default() },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        body = body.push(card(column![strong(w.t("desk-guide-bounds"), 12.0 * k, MUTED), chips.wrap().vertical_spacing(5)].spacing(7).into()));
     }
     if let Some(&avoid) = parts.get(2) {
-        body = body.push(section(w.t("desk-guide-avoid"), avoid.to_owned(), UNSURE));
+        body = body.push(card(column![strong(w.t("desk-guide-avoid"), 12.0 * k, UNSURE), words(avoid.to_owned(), 12.5 * k, MUTED)].spacing(5).into()));
     }
     let common_raw = w.t("desk-guide-common");
-    let mut common_lines = column![strong(w.t("desk-guide-common-title"), 12.5 * k, MUTED)].spacing(5);
+    let dot_fill = ui::faded(FAINT);
+    let mut common_lines = column![strong(w.t("desk-guide-common-title"), 12.0 * k, MUTED)].spacing(7);
     for line in common_raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        common_lines = common_lines.push(words(format!("— {line}"), 12.5 * k, MUTED));
+        let dot = container(Space::new().width(4.0 * k).height(4.0 * k))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(dot_fill)),
+                border: Border { radius: 999.0.into(), ..Border::default() },
+                ..container::Style::default()
+            });
+        common_lines = common_lines.push(
+            row![container(dot).padding(Padding::ZERO.top(6.0 * k)), words(line.to_owned(), 12.0 * k, MUTED)]
+                .spacing(8)
+                .align_y(Alignment::Start),
+        );
     }
-    let common_fill = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.025));
-    let common_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
-    let common_box = container(common_lines)
-        .padding([10.0 * k, 12.0 * k])
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(common_fill)),
-            border: Border { color: common_edge, width: 1.0, radius: 10.0.into() },
-            ..container::Style::default()
-        });
-    body = body.push(common_box);
+    body = body.push(card(common_lines.into()));
     column![
         head,
         scrollable(body).direction(ui::hidden_bar()).height(Length::Fill),
@@ -3302,7 +3328,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     ]
     .spacing(10);
     let chosen = state.band.as_ref().map(|(slot, band)| (slot.as_str(), *band));
-    let (label_wide, cell_wide, cell_high, sum_wide) = (168.0 * k, 55.0 * k, 42.0 * k, 48.0 * k);
+    let (label_wide, cell_wide, cell_high, sum_wide) = (184.0 * k, 53.0 * k, 42.0 * k, 48.0 * k);
     let slots = state.catalog_slots();
     let reserve_slots: Vec<&str> = slots.iter().map(String::as_str).filter(|slot| !desk::SLOTS.contains(slot)).collect();
     let mut folded = Vec::new();
@@ -3364,7 +3390,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         foot = foot.push(container(strong(group(*total), 13.0 * k, MUTED)).center_x(cell_wide).center_y(28.0 * k));
     }
     foot = foot.push(container(strong(group(columns.iter().sum::<u32>()), 13.0 * k, INK)).center_x(sum_wide).center_y(28.0 * k));
-    let body_rows = scrollable(rows).direction(ui::hidden_bar()).height(Length::Fill);
+    let body_rows = scrollable(rows).direction(ui::hidden_bar());
     let mut table_col = column![head, body_rows, container(foot).id(iced::widget::Id::new("desk-catalog-totals"))].spacing(6.0 * k);
     if !reserve_only_folded && !folded.is_empty() {
         let mut strip = row![words(w.t("desk-folded"), 12.5 * k, FAINT)].spacing(6).align_y(Alignment::Center);
@@ -3375,7 +3401,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         table_col = column![container(strip.wrap().vertical_spacing(4)).width(Length::Fill), table_col].spacing(8.0 * k);
     }
     let table = container(table_col)
-        .padding([14.0 * k, workspace::INSET]).width(Length::Fill).height(Length::Fill).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
+        .padding([14.0 * k, workspace::INSET]).width(Length::Fill).height(Length::Shrink).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
     let (aside, tall): (Element<'a, Message>, bool) = if state.adding_map {
         (add_map_view(w, state, k), true)
     } else {
@@ -3509,7 +3535,7 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
     let people = if version.version.starts_with("kamerton-") { u64::from(version.labels) } else { number("/verified").unwrap_or_default() };
     let figure = |value: String, colour: Color, label: String| -> Element<'a, Message> {
         let fill = ui::faded(ROW);
-        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.028));
         container(column![bold(value, 30.0 * k, colour), words(label, 13.0 * k, FAINT)].spacing(2))
             .padding([14.0 * k, 18.0 * k])
             .width(Length::Fill)
@@ -3531,7 +3557,7 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
     .spacing(10);
     let mini_figure = |value: String, colour: Color, label: String| -> Element<'a, Message> {
         let fill = ui::faded(ROW);
-        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.05));
+        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.025));
         container(column![bold(value, 18.0 * k, colour), words(label, 12.0 * k, FAINT)].spacing(2))
             .padding([10.0 * k, 14.0 * k])
             .width(Length::Fill)
@@ -3700,7 +3726,7 @@ fn did(w: &Words, state: &State, entry: &desk::Entry) -> String {
 
 fn batch_stat<'a>(label: String, value: String, tone: Color, k: f32) -> Element<'a, Message> {
     let fill = ui::faded(ROW);
-    let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+    let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.025));
     container(column![bold(value, 20.0 * k, tone), words(label, 12.0 * k, FAINT)].spacing(2))
         .padding([10.0 * k, 14.0 * k])
         .width(Length::Fill)
@@ -3859,7 +3885,7 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
     }
 
     let edit_fill = ui::faded(ROW);
-    let edit_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+    let edit_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.025));
     let rename_strip = container(
         row![
             container(field_kk(k, w.t("desk-name"), &name_shown, Message::BatchName)).width(Length::Fill),
@@ -3945,10 +3971,9 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
         .spacing(10)
         .align_y(Alignment::Center);
         let row_fill = ui::faded(ROW);
-        let row_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.04));
         maps = maps.push(container(line).padding([7.0 * k, 10.0 * k]).width(Length::Fill).style(move |_| container::Style {
             background: Some(Background::Color(row_fill)),
-            border: Border { color: row_edge, width: 1.0, radius: 10.0.into() },
+            border: Border { radius: 10.0.into(), ..Border::default() },
             ..container::Style::default()
         }));
     }
@@ -4160,6 +4185,30 @@ fn duel_tile<'a>(w: &Words, duel: &desk::Stuck, on: bool, now: i64, k: f32) -> E
 }
 
 fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, Message> {
+    if state.desk.stuck.is_empty() {
+        let icon_bg = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.04));
+        let icon_badge = container(glyph(Icon::Swords, 24.0 * k, FAINT))
+            .center_x(52.0 * k)
+            .center_y(52.0 * k)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(icon_bg)),
+                border: Border { radius: 999.0.into(), ..Border::default() },
+                ..container::Style::default()
+            });
+        let content = column![
+            icon_badge,
+            strong(w.t(if state.loading { "desk-loading" } else { "desk-duels-empty-title" }), 20.0 * k, INK),
+            words(w.t("desk-duels-empty-note"), 14.0 * k, FAINT),
+        ]
+        .spacing(10)
+        .align_x(Alignment::Center);
+        let card = container(content)
+            .padding([36.0 * k, 40.0 * k])
+            .width(520.0 * k)
+            .center_x(Length::Fill)
+            .style(ui::box_faded(workspace::surface));
+        return container(card).center_x(Length::Fill).center_y(Length::Fill).into();
+    }
     let shown = state.stuck_shown().map(|found| found.id.clone());
     let mut list = column![].spacing(8);
     let (late, going): (Vec<&desk::Stuck>, Vec<&desk::Stuck>) = state.desk.stuck.iter().partition(|duel| duel.stuck);
@@ -5102,6 +5151,11 @@ mod tests {
             }],
         }];
         assert!(cached.wanted().is_empty(), "cached server metadata needs no mirror call");
+
+        // Opening Batches requests covers for server-cached batch maps even without mirror About
+        cached.desk.batches = vec![desk::Batch { name: "Cached".into(), year: 2026, maps: 1, labelled: 0, ..Default::default() }];
+        let batch_effects = cached.update(Message::Tab(Tab::Batches), &w);
+        assert!(batch_effects.contains(&Effect::Cover(7770)), "Batches tab must load covers from server beatmapset_id");
 
         // Slot guide opens/closes cleanly and every duel + reserve slot has 3 guide sections in both languages
         cached.update(Message::SlotGuide(true), &w);

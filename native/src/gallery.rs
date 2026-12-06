@@ -1491,7 +1491,7 @@ fn desk_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
         }),
         ("main-community-balance-catalog-folded".to_owned(), {
             let mut main = tabbed(Tab::Catalog);
-            main.desk.folded = ["NM6", "HD1", "HD3", "HD4", "HR3", "HR4", "FM3"].into_iter().map(String::from).collect();
+            main.desk.folded = ["NM6", "HD1", "HD3", "HR3", "FM3"].into_iter().map(String::from).collect();
             main
         }),
         ("main-community-balance-catalog".to_owned(), {
@@ -1649,7 +1649,7 @@ fn staged_desk() -> crate::desk_screen::State {
     };
     let corpus_map = |id: i64, label: &str, verified: bool, title: &str| CorpusMap { beatmap_id: id, beatmapset_id: None, label: label.into(), verified, file: true, conflict: false, excluded: false, title: Some(title.into()), artist: Some("Artist".into()), version: Some("Insane".into()), mapper: Some("Mapper".into()) };
     let mut cells = Vec::new();
-    let slots = ["NM1", "NM2", "NM3", "NM4", "NM5", "HD1", "HD2", "HD3", "HR1", "HR2", "HR3", "DT1", "DT2", "DT3", "DT4", "FM1", "TB"];
+    let slots = ["NM1", "NM2", "NM3", "NM4", "NM5", "HD1", "HD2", "HD3", "HR1", "HR2", "HR3", "DT1", "DT2", "DT3", "FM1", "TB"];
     let label_of = |slot: &str| match slot {
         "NM1" | "NM2" | "NM3" | "NM4" | "HD2" | "HR2" | "DT1" | "DT2" | "TB" => slot.to_owned(),
         _ => "NONE".to_owned(),

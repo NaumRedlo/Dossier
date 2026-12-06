@@ -1635,7 +1635,6 @@ desk-skill-hd3 = Техникал и альт на HD
 desk-skill-hr1 = Аим на HR
 desk-skill-hr3 = Техникал на HR
 desk-skill-dt3 = Бёрсты на DT
-desk-skill-dt4 = Техникал и гиммики на DT
 desk-skill-fm1 = Аим во фримоде
 desk-skill-fm2 = Пресижн и низкий AR во фримоде
 desk-skill-fm3 = Техникал во фримоде
@@ -2087,9 +2086,6 @@ duels-pool-unavailable = Не удалось собрать пул нужной 
 duels-room-unresponsive = Комната osu! не подтвердила настройку или начало раунда. Дуэль отменена; можно начать новый поиск.
 duels-room-lost = Комната osu! перестала отвечать, и карту не удалось остановить. Дуэль отменена без изменения рейтинга.
 duels-evidence-missing = Результат карты так и не появился в API osu!. Дуэль отменена без изменения рейтинга.
-
-desk-skill-hd4 = Гиммики на HD
-desk-skill-hr4 = Гиммики на HR
 
 desk-reviewed-by = Проверил { $name }
 desk-held-main-slot = Основной слот

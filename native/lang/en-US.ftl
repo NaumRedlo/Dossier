@@ -1593,7 +1593,6 @@ desk-skill-hd3 = HD Tech / Alt
 desk-skill-hr1 = HR Aim
 desk-skill-hr3 = HR Tech
 desk-skill-dt3 = Fast Speed
-desk-skill-dt4 = DT Tech / Gimmick
 desk-skill-fm1 = Freemod Aim
 desk-skill-fm2 = Freemod Precision / Low AR
 desk-skill-fm3 = Freemod Tech
@@ -2043,9 +2042,6 @@ duels-pool-unavailable = There are not enough catalogue maps or new maps confide
 duels-room-unresponsive = The osu! room did not confirm setup or the start of the round. The duel was cancelled; you can search again.
 duels-room-lost = The osu! room stopped answering and the map could not be stopped. The duel was cancelled without a rating change.
 duels-evidence-missing = The map's result never reached the osu! API. The duel was cancelled without a rating change.
-
-desk-skill-hd4 = HD Gimmick
-desk-skill-hr4 = HR Gimmick
 
 desk-reviewed-by = Reviewed by { $name }
 desk-held-main-slot = Main slot

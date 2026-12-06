@@ -495,7 +495,7 @@ impl State {
     pub fn reserve(&self) -> Vec<String> {
         let mut found: Vec<String> = self.desk.cells.iter().filter(|cell| cell.slot != "PENDING").map(|cell| cell.slot.clone())
             .chain(RESERVE.iter().map(|slot| (*slot).to_owned()))
-            .filter(|slot| slot != "TB" && !desk::SLOTS.contains(&slot.as_str()))
+            .filter(|slot| slot != "TB" && !desk::SLOTS.contains(&slot.as_str()) && !desk::RETIRED.contains(&slot.as_str()))
             .collect();
         found.sort_by_key(|slot| (owc_order(slot), slot.clone()));
         found.dedup();
@@ -528,7 +528,9 @@ impl State {
 
     pub(crate) fn catalog_slots(&self) -> Vec<String> {
         let mut slots: Vec<_> = desk::SLOTS.iter().chain(RESERVE.iter()).map(|slot| (*slot).to_owned())
-            .chain(self.desk.coverage.iter().flat_map(|coverage| coverage.slots.iter().cloned())).collect();
+            .chain(self.desk.coverage.iter().flat_map(|coverage| coverage.slots.iter().cloned()))
+            .filter(|slot| !desk::RETIRED.contains(&slot.as_str()))
+            .collect();
         slots.sort_by_key(|slot| (owc_order(slot), slot.clone()));
         slots.dedup();
         slots
@@ -2939,7 +2941,7 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
         slots = slots.push(line(slot));
     }
     let mut spare: Vec<String> = report.pointer("/test/per_slot").and_then(serde_json::Value::as_object)
-        .map(|found| found.keys().filter(|slot| !desk::SLOTS.contains(&slot.as_str()) && slot.as_str() != desk::OTHER).cloned().collect())
+        .map(|found| found.keys().filter(|slot| !desk::SLOTS.contains(&slot.as_str()) && !desk::RETIRED.contains(&slot.as_str()) && slot.as_str() != desk::OTHER).cloned().collect())
         .unwrap_or_default();
     spare.extend(state.reserve());
     spare.sort_by_key(|slot| (owc_order(slot), slot.clone()));
@@ -3571,9 +3573,9 @@ mod tests {
         state.band = Some(("FM3".into(), 9));
         assert_eq!(state.presence_context(), ("catalog:FM3:9".into(), None));
         let slots = state.catalog_slots();
-        assert_eq!(slots.len(), 22);
-        for slot in ["HD4", "HR4", "DT4", "FM3"] { assert!(slots.contains(&slot.to_owned())); }
-        for slot in ["FM4", "EZ1", "FL1"] { assert!(!slots.contains(&slot.to_owned())); }
+        assert_eq!(slots.len(), 19);
+        for slot in ["HD3", "HR3", "DT3", "FM3"] { assert!(slots.contains(&slot.to_owned())); }
+        for slot in ["FM4", "HD4", "HR4", "DT4", "EZ1", "FL1"] { assert!(!slots.contains(&slot.to_owned())); }
         assert_eq!(desk::SLOTS.len(), 9);
         state.tab = Tab::Model;
         assert_eq!(state.presence_context(), ("model".into(), None));
@@ -3802,13 +3804,13 @@ mod tests {
         assert_eq!(shown_tags("a  b c"), "a b c");
         assert_eq!(shown_tags(&vec!["x"; TAGS_SHOWN + 2].join(" ")), format!("{} +2", vec!["x"; TAGS_SHOWN].join(" ")));
         assert_eq!(skill(&w, "NM5"), "Стамина на высоком BPM");
-        assert_eq!(skill(&w, "HD4"), "Гиммики на HD");
-        assert_eq!(skill(&w, "HR4"), "Гиммики на HR");
+        assert_eq!(skill(&w, "HD3"), "Техникал и альт на HD");
+        assert_eq!(skill(&w, "HR3"), "Техникал на HR");
         assert_eq!(feature(&w, "snaps.triplet"), "Доля триплетов");
         assert_eq!(feature(&w, "snaps.change"), "Смены деления ритма");
         assert_eq!(skill(&w, "FM2"), "Пресижн и низкий AR во фримоде");
         assert_eq!((skill(&w, "HD1"), skill(&w, "HD2")), ("Аим-контроль на HD".to_owned(), "Чтение на низком AR".to_owned()));
-        assert_eq!(skill(&w, "FM4"), "");
+        for retired in ["FM4", "HD4", "HR4", "DT4"] { assert_eq!(skill(&w, retired), ""); }
         assert_eq!(skill(&w, "EZ1"), "");
         assert_eq!(skill(&w, "NM9"), "");
         assert_eq!(feature(&w, "no.such_path"), "no.such_path");

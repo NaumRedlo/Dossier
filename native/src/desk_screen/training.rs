@@ -87,32 +87,75 @@ pub(super) fn card<'a>(w: &Words, active: &Training, selected: bool, k: f32) -> 
 
 pub(super) fn detail<'a>(w: &Words, active: &Training, k: f32) -> Element<'a, Message> {
     let elapsed = active.status.as_ref().map(|job| job.elapsed_seconds + if active.disconnected { 0 } else { active.received.elapsed().as_secs() }).unwrap_or(active.since.elapsed().as_secs());
-    let mut content = column![
-        strong(w.t("desk-training-new"), 26.0 * k, INK),
-        strong(phase(w, active), 18.0 * k, INK),
-        words(w.with("desk-training-elapsed", &[("time", format!("{}:{:02}", elapsed / 60, elapsed % 60))]), 14.0 * k, MUTED),
-    ].spacing(16);
+    let amount = active.status.as_ref().and_then(progress).map(|_| format!("{}%", (fraction(active) * 100.0).floor() as u32)).unwrap_or_else(|| "—".into());
+    let head = row![
+        column![
+            strong(w.t("desk-training-new"), 26.0 * k, INK),
+            words(phase(w, active), 15.0 * k, MUTED),
+        ].spacing(4).width(Length::Fill),
+        strong(amount, 26.0 * k, ACCENT),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    let mut content = column![head].spacing(16);
     if let Some(job) = &active.status {
         if job.phase == "fetching" && job.fetch_total > 0 {
-            content = content.push(bar(fraction(active), ACCENT)).push(words(w.with("desk-training-fetched", &[("done", job.fetched.to_string()), ("total", job.fetch_total.to_string())]), 14.0 * k, MUTED));
+            content = content.push(column![
+                bar(fraction(active), ACCENT),
+                words(w.with("desk-training-fetched", &[("done", job.fetched.to_string()), ("total", job.fetch_total.to_string())]), 13.0 * k, MUTED),
+            ].spacing(6));
         } else if job.total > 0 {
-            content = content.push(bar(fraction(active), ACCENT)).push(words(w.with("desk-training-steps", &[("done", job.completed.to_string()), ("total", job.total.to_string())]), 14.0 * k, MUTED));
+            content = content.push(column![
+                bar(fraction(active), ACCENT),
+                words(w.with("desk-training-steps", &[("done", job.completed.to_string()), ("total", job.total.to_string())]), 13.0 * k, MUTED),
+            ].spacing(6));
         }
+        let metric = |value: String, label: String| -> Element<'a, Message> {
+            let fill = ui::faded(ROW);
+            container(column![strong(value, 20.0 * k, INK), words(label, 12.0 * k, FAINT)].spacing(2))
+                .padding([12.0 * k, 16.0 * k])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(fill)),
+                    border: Border { radius: 12.0.into(), ..Border::default() },
+                    ..container::Style::default()
+                })
+                .into()
+        };
+        let mut metrics = row![
+            metric(format!("{}:{:02}", elapsed / 60, elapsed % 60), w.t("desk-training-elapsed-label")),
+        ].spacing(10);
         if job.maps > 0 {
-            content = content.push(words(w.with("desk-training-maps", &[("count", job.maps.to_string())]), 14.0 * k, MUTED));
+            metrics = metrics.push(metric(w.lang().group(job.maps), w.t("desk-training-maps-label")));
         }
         if job.checks_total > 0 {
-            content = content.push(words(w.with("desk-training-checks", &[("done", job.checks_done.to_string()), ("total", job.checks_total.to_string())]), 14.0 * k, MUTED));
+            metrics = metrics.push(metric(format!("{} / {}", job.checks_done, job.checks_total), w.t("desk-training-checks-label")));
         }
         if job.phase == "validation" {
             if let Some(fold) = &job.fold {
                 let source = if fold == "queue" { w.t("desk-tab-queue") } else { fold.clone() };
-                content = content.push(words(w.with("desk-training-fold", &[("source", source)]), 14.0 * k, MUTED));
+                metrics = metrics.push(metric(source, w.t("desk-training-fold-label")));
             }
         }
+        content = content.push(metrics);
     }
-    content = content.push(words(w.t(if active.disconnected { "desk-training-reconnecting" } else { "desk-training-server" }), 14.0 * k, if active.disconnected { UNSURE } else { MUTED }))
-        .push(words(w.t("desk-training-shadow"), 13.0 * k, FAINT));
+    let note_tone = if active.disconnected { UNSURE } else { MUTED };
+    let note_bg = ui::faded(Color::from_rgba(note_tone.r, note_tone.g, note_tone.b, 0.08));
+    let note_border = ui::faded(Color::from_rgba(note_tone.r, note_tone.g, note_tone.b, 0.20));
+    let footer = container(
+        column![
+            words(w.t(if active.disconnected { "desk-training-reconnecting" } else { "desk-training-server" }), 13.5 * k, note_tone),
+            words(w.t("desk-training-shadow"), 12.5 * k, FAINT),
+        ].spacing(4),
+    )
+    .padding([12.0 * k, 16.0 * k])
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(note_bg)),
+        border: Border { color: note_border, width: 1.0, radius: 12.0.into() },
+        ..container::Style::default()
+    });
+    content = content.push(footer);
     container(scrollable(content).direction(ui::hidden_bar())).id("desk-training-detail").padding(24).width(Length::Fill).height(Length::Fill).style(ui::box_faded(workspace::surface)).into()
 }
 

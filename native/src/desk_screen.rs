@@ -347,7 +347,9 @@ pub enum Message {
     SheetPasted(usize, usize, String),
     SheetNext(usize, usize),
     Fold(String),
+    FoldReserve,
     UnfoldAll,
+    StarsReset,
     AddTournament,
     Player(String),
     Role(&'static str),
@@ -1554,9 +1556,27 @@ impl State {
                 }
                 vec![Effect::Folded(self.folded.iter().cloned().collect())]
             }
+            Message::FoldReserve => {
+                let reserve: Vec<String> = self.catalog_slots().into_iter().filter(|slot| !desk::SLOTS.contains(&slot.as_str())).collect();
+                let all_folded = !reserve.is_empty() && reserve.iter().all(|slot| self.folded.contains(slot));
+                if all_folded {
+                    for slot in &reserve {
+                        self.folded.remove(slot);
+                    }
+                } else {
+                    for slot in reserve {
+                        self.folded.insert(slot);
+                    }
+                }
+                vec![Effect::Folded(self.folded.iter().cloned().collect())]
+            }
             Message::UnfoldAll => {
                 self.folded.clear();
                 vec![Effect::Folded(Vec::new())]
+            }
+            Message::StarsReset => {
+                self.stars = None;
+                Vec::new()
             }
             Message::AddTournament => {
                 let year = if self.year_text.is_empty() { 0 } else if let Ok(year) = self.year_text.parse::<i32>() { year } else { return Vec::new() };
@@ -1650,6 +1670,18 @@ fn skill(w: &Words, slot: &str) -> String {
     let key = format!("desk-skill-{}", slot.to_lowercase());
     let said = w.t(&key);
     if said == format!("[{key}]") { String::new() } else { said }
+}
+
+fn slot_rule(w: &Words, slot: &str) -> Option<String> {
+    (desk::SLOTS.contains(&slot) || RESERVE.contains(&slot))
+        .then(|| w.t(&format!("desk-rule-{}", slot.to_ascii_lowercase())))
+}
+
+fn with_slot_rule<'a>(w: &Words, slot: &str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    match slot_rule(w, slot) {
+        Some(rule) => ui::tip(content, rule),
+        None => content.into(),
+    }
 }
 
 fn stage_name(w: &Words, stage: &str) -> String {
@@ -1866,10 +1898,103 @@ fn reason_colour(task: &Task) -> Color {
     }
 }
 
+fn filter_tile<'a>(label: String, count: usize, on: bool, press: Message, k: f32) -> Element<'a, Message> {
+    let badge = tight(count.to_string(), 12.0 * k, if on { INK } else if count > 0 { FAINT } else { Color::from_rgba(1.0, 1.0, 1.0, 0.25) });
+    let inside = row![
+        one_line(label, 13.0 * k, if on { INK } else { MUTED }, if on { theme::SANS_SEMI } else { theme::SANS }),
+        Space::new().width(Length::Fill),
+        badge,
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    button(container(inside).padding([0.0, 10.0 * k]).width(Length::Fill).center_y(32.0 * k))
+        .width(Length::Fill)
+        .padding(0)
+        .style(ui::button_faded(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let bg = if on {
+                Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, if hovered { 0.20 } else { 0.14 })
+            } else if hovered {
+                LIT
+            } else {
+                ROW
+            };
+            let border = if on {
+                PICKED
+            } else if hovered {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                border: Border { color: border, width: 1.0, radius: theme::CONTROL_RADIUS.into() },
+                text_color: if on { INK } else { MUTED },
+                ..button::Style::default()
+            }
+        }))
+        .on_press(press)
+        .into()
+}
+
+fn status_banner<'a>(said: String, tone: Color, press: Option<Message>, k: f32) -> Element<'a, Message> {
+    let dot_col = ui::faded(tone);
+    let dot = container(Space::new().width(7.0 * k).height(7.0 * k)).style(move |_| container::Style {
+        background: Some(Background::Color(dot_col)),
+        border: Border { radius: 999.0.into(), ..Border::default() },
+        ..container::Style::default()
+    });
+    let inside = row![dot, words(said, 12.5 * k, tone)].spacing(8).align_y(Alignment::Center);
+    let make_style = move |hovered: bool| {
+        let bg = Color::from_rgba(tone.r, tone.g, tone.b, if hovered { 0.16 } else { 0.10 });
+        let border = Color::from_rgba(tone.r, tone.g, tone.b, if hovered { 0.42 } else { 0.26 });
+        (bg, border)
+    };
+    if let Some(message) = press {
+        button(container(inside).padding([8.0 * k, 11.0 * k]).width(Length::Fill))
+            .width(Length::Fill)
+            .padding(0)
+            .style(ui::button_faded(move |_, status| {
+                let (bg, border) = make_style(matches!(status, button::Status::Hovered | button::Status::Pressed));
+                button::Style {
+                    background: Some(Background::Color(bg)),
+                    border: Border { color: border, width: 1.0, radius: 10.0.into() },
+                    text_color: tone,
+                    ..button::Style::default()
+                }
+            }))
+            .on_press(message)
+            .into()
+    } else {
+        let (bg, border) = make_style(false);
+        let bg = ui::faded(bg);
+        let border = ui::faded(border);
+        container(inside)
+            .padding([8.0 * k, 11.0 * k])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg)),
+                border: Border { color: border, width: 1.0, radius: 10.0.into() },
+                ..container::Style::default()
+            })
+            .into()
+    }
+}
+
 fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> Element<'a, Message> {
-    let mut chips = row![].spacing(6);
-    for filter in Filter::ALL {
-        chips = chips.push(chip_k(w.t(filter.key()), state.filter == filter, Message::Filter(filter), k));
+    let count_for = |filter: Filter| -> usize {
+        let mut sets = HashSet::new();
+        state.matching_tasks(filter).into_iter().filter(|task| {
+            sets.insert(task.map.beatmapset_id.map(|id| (true, id)).unwrap_or((false, task.map.beatmap_id)))
+        }).count()
+    };
+    let mut filters = column![].spacing(6);
+    for pair in Filter::ALL.chunks(2) {
+        let mut line = row![].spacing(6);
+        for &filter in pair {
+            line = line.push(filter_tile(w.t(filter.key()), count_for(filter), state.filter == filter, Message::Filter(filter), k));
+        }
+        filters = filters.push(line);
     }
     let picked = state.task().map(|task| task.map.beatmap_id);
     let mut list = column![].spacing(6);
@@ -1898,12 +2023,39 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
     }
     let (low, high) = state.stars.unwrap_or((0.0, crate::carousel::STARS_TOP));
     let edge = |value| if value >= crate::carousel::STARS_TOP { "∞".to_owned() } else { w.decimal(value, 1) };
-    let ranges = column![
-        row![words(w.t("filter-stars"), 13.0 * k, MUTED), Space::new().width(Length::Fill), tight(format!("{}–{}", edge(low), edge(high)), 13.0 * k, INK)],
-        iced::widget::canvas(crate::main_screen::select::StarBar { low, high, alpha: ui::fade(), on_at: Message::StarsAt, on_done: || Message::StarsDone }).width(Length::Fill).height(crate::main_screen::select::BAR_H),
-    ].spacing(4);
-    let ranges = container(ranges).id(iced::widget::Id::new("desk-star-range"));
-    let aside = container(column![chips.wrap().vertical_spacing(6), ranges, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(10)).padding(14).width(330.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
+    let mut range_head = row![
+        words(w.t("filter-stars"), 12.5 * k, MUTED),
+        Space::new().width(Length::Fill),
+        tight(format!("{}–{}", edge(low), edge(high)), 12.5 * k, if state.stars.is_some() { ACCENT } else { INK }),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if state.stars.is_some() {
+        range_head = range_head.push(
+            button(tight("×".to_owned(), 13.0 * k, MUTED))
+                .padding([0.0, 5.0 * k])
+                .style(quiet(false, 6.0))
+                .on_press(Message::StarsReset),
+        );
+    }
+    let range_fill = ui::faded(ROW);
+    let range_border = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+    let ranges = container(
+        column![
+            range_head,
+            iced::widget::canvas(crate::main_screen::select::StarBar { low, high, alpha: ui::fade(), on_at: Message::StarsAt, on_done: || Message::StarsDone }).width(Length::Fill).height(crate::main_screen::select::BAR_H),
+        ]
+        .spacing(6),
+    )
+    .padding([9.0 * k, 11.0 * k])
+    .width(Length::Fill)
+    .id(iced::widget::Id::new("desk-star-range"))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(range_fill)),
+        border: Border { color: range_border, width: 1.0, radius: 10.0.into() },
+        ..container::Style::default()
+    });
+    let aside = container(column![filters, ranges, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(10)).padding(14).width(330.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     let detail: Element<'a, Message> = match state.task() {
         Some(task) => task_detail(w, state, task, k, wide),
         None => container(words(w.t(if state.loading { "desk-loading" } else { "desk-queue-empty" }), 14.0, FAINT)).padding(20).width(Length::Fill).into(),
@@ -1949,10 +2101,7 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
             let mut buttons = row![].spacing(6).align_y(Alignment::Center);
             for other in desk::SLOTS.into_iter().filter(|other| *other != slot) {
                 let made = button(container(tag(other, k)).center_y(36.0 * k)).padding([0.0, 6.0 * k]).style(quiet(false, 9.0));
-                buttons = buttons.push(match ask(Message::Decide("MOVE", Some(other.to_owned()))) {
-                    Some(message) => made.on_press(message),
-                    None => made,
-                });
+                buttons = buttons.push(with_slot_rule(w, other, made.on_press_maybe(ask(Message::Decide("MOVE", Some(other.to_owned()))))));
             }
             buttons = buttons.push(container(line_button_k(w.t("desk-fits-none"), ask(Message::Decide("REJECT", None)), k)).width(Length::Shrink));
             buttons = buttons.push(container(line_button_k(w.t("desk-back"), Some(Message::NotThis(false)), k)).width(Length::Shrink));
@@ -1977,10 +2126,7 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
             let tagged = |slot: &str| map.tags.as_ref().is_some_and(|tags| tags.slots.iter().any(|held| held == slot));
             for slot in desk::SLOTS {
                 let made = button(container(tag(slot, k)).center_y(36.0 * k)).padding([0.0, 6.0 * k]).style(quiet(tagged(slot), 9.0));
-                buttons = buttons.push(match ask(Message::Decide("APPROVE", Some(slot.to_owned()))) {
-                    Some(message) => made.on_press(message),
-                    None => made,
-                });
+                buttons = buttons.push(with_slot_rule(w, slot, made.on_press_maybe(ask(Message::Decide("APPROVE", Some(slot.to_owned()))))));
             }
             buttons = buttons.push(container(line_button_k(w.t("desk-quarantine"), ask(Message::Decide("QUARANTINE", None)), k)).width(Length::Shrink));
             let answers = column![buttons.wrap().vertical_spacing(6), spare_slots(w, state, "APPROVE", ready, k)].spacing(10);
@@ -2142,7 +2288,7 @@ fn spare_slots<'a>(w: &Words, state: &State, decision: &'static str, ready: bool
     let mut chips = row![].spacing(6).align_y(Alignment::Center);
     for slot in state.reserve() {
         let made = button(container(tag(&slot, k)).center_y(32.0 * k)).padding([0.0, 6.0 * k]).style(quiet(false, 9.0));
-        chips = chips.push(if ready { made.on_press(Message::Decide(decision, Some(slot))) } else { made });
+        chips = chips.push(with_slot_rule(w, &slot, made.on_press_maybe(ready.then(|| Message::Decide(decision, Some(slot.clone()))))));
     }
     column![words(w.t("desk-reserve"), 13.0 * k, FAINT), chips.wrap().vertical_spacing(6)].spacing(6).into()
 }
@@ -2303,7 +2449,7 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             for slot in desk::SLOTS.into_iter().chain(RESERVE) {
                 let made = button(container(tag(slot, k)).center_x(64.0 * k).center_y(theme::workspace::CONTROL * k)).padding(0).style(quiet(false, theme::CONTROL_RADIUS));
                 let made = if state.posting { made } else { made.on_press(Message::MapLabel(slot.to_owned())) };
-                keys = keys.push(occupancy::mark(state, made.into(), map.verified && map.label == slot, 8.0, |_| false));
+                keys = keys.push(with_slot_rule(w, slot, occupancy::mark(state, made.into(), map.verified && map.label == slot, 8.0, |_| false)));
             }
             let revisiting = state.revisiting.is_some();
             let rest = row![container(line_button_k(w.t("desk-fits-none"), (!state.posting).then(|| Message::MapLabel(desk::OTHER.to_owned())), k)).width(240.0 * k), container(line_button_k(w.t(if revisiting { "desk-resume-labels" } else { "desk-skip" }), (!state.posting).then_some(if revisiting { Message::ResumeLabels } else { Message::Skip }), k)).width(160.0 * k)].spacing(8).wrap();
@@ -2568,6 +2714,7 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
     ].spacing(8);
     column![
         row![tag(slot, k), container(heading_k(k, skill(w, slot))).width(Length::Fill), band_pill(band_name(w, band), true, k)].spacing(8).align_y(Alignment::Center),
+        slot_rule(w, slot).map(|rule| words(rule, 13.0 * k, MUTED)),
         column![
             row![strong(w.with("desk-band-count", &[("count", count.to_string())]), 14.0 * k, ink), words(if extra > 0 { format!("+{extra}") } else { String::new() }, 12.0 * k, ink), Space::new().width(Length::Fill), words(w.with("desk-band-need", &[("count", ENOUGH.to_string())]), 12.0 * k, FAINT)].spacing(4).align_y(Alignment::Center),
             bar(count as f32 / ENOUGH as f32, ink),
@@ -2682,6 +2829,9 @@ fn add_map_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message>
         labelled_k(k, w.t("desk-map-slot"), slots.wrap().vertical_spacing(6).into()),
     ]
     .spacing(14);
+    if let Some(rule) = state.map_slot.as_deref().and_then(|slot| slot_rule(w, slot)) {
+        body = body.push(words(rule, 13.0 * k, MUTED));
+    }
     if foreign {
         body = body.push(warning(w.t("desk-add-map-not-standard"), BAD));
     } else if too_hard || too_easy {
@@ -2741,7 +2891,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
             border: Border { radius: 6.0.into(), ..Border::default() },
             ..button::Style::default()
         })).on_press(Message::Fold(slot.to_owned()));
-        let mut line = row![label].spacing(5).align_y(Alignment::Center);
+        let mut line = row![with_slot_rule(w, slot, label)].spacing(5).align_y(Alignment::Center);
         let mut sum = 0u32;
         for band in 0..desk::BANDS.len() {
             let count = count_of(coverage, slot, band);
@@ -2771,18 +2921,33 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     }
     foot = foot.push(container(strong(group(columns.iter().sum::<u32>()), 13.0 * k, INK)).center_x(sum_wide).center_y(28.0 * k));
     grid = grid.push(container(foot).id(iced::widget::Id::new("desk-catalog-totals")));
-    let mut strip = row![].spacing(6).align_y(Alignment::Center);
+    let reserve_slots: Vec<&str> = slots.iter().map(String::as_str).filter(|slot| !desk::SLOTS.contains(slot)).collect();
+    let reserve_only_folded = !reserve_slots.is_empty()
+        && reserve_slots.iter().all(|slot| state.folded.contains(*slot))
+        && folded.len() == reserve_slots.len();
+    let duel_only_btn = button(tight(w.t("desk-fold-duels-only"), 12.5 * k, if reserve_only_folded { INK } else { MUTED }))
+        .padding([5.0 * k, 10.0 * k])
+        .style(quiet(reserve_only_folded, theme::CONTROL_RADIUS))
+        .on_press(Message::FoldReserve);
+    let mut strip = row![duel_only_btn].spacing(6).align_y(Alignment::Center);
     if folded.is_empty() {
-        strip = strip.push(words(w.t("desk-fold-hint"), 13.0 * k, FAINT));
+        strip = strip.push(Space::new().width(Length::Fill)).push(words(w.t("desk-fold-hint"), 12.0 * k, FAINT));
+    } else if reserve_only_folded {
+        strip = strip.push(words(w.with("desk-folded-reserve", &[("count", folded.len().to_string())]), 12.5 * k, FAINT));
     } else {
-        strip = strip.push(container(words(w.t("desk-folded"), 13.0 * k, FAINT)).padding(Padding::ZERO.right(4.0 * k)));
+        strip = strip.push(container(words(w.t("desk-folded"), 12.5 * k, FAINT)).padding(Padding::ZERO.left(4.0 * k).right(2.0 * k)));
         for slot in folded {
             strip = strip.push(button(tag(slot, k)).padding(0).style(|_, _| button::Style::default()).on_press(Message::Fold(slot.to_owned())));
         }
-        strip = strip.push(container(button(tight(w.t("desk-unfold-all"), 13.0 * k, MUTED)).padding([4.0 * k, 8.0 * k]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::UnfoldAll)).padding(Padding::ZERO.left(6.0 * k)));
+        strip = strip.push(container(button(tight(w.t("desk-unfold-all"), 12.5 * k, MUTED)).padding([5.0 * k, 9.0 * k]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::UnfoldAll)).padding(Padding::ZERO.left(4.0 * k)));
     }
     let grid = scrollable(grid).direction(scrollable::Direction::Both { vertical: scrollable::Scrollbar::hidden(), horizontal: scrollable::Scrollbar::hidden() }).height(Length::Fill);
-    let table = container(column![container(strip.wrap()).height(30.0 * k).align_y(Alignment::Center), grid].spacing(10.0 * k))
+    let strip_bar: Element<'a, Message> = if state.folded.is_empty() || reserve_only_folded {
+        container(strip).height(30.0 * k).width(Length::Fill).align_y(Alignment::Center).into()
+    } else {
+        container(strip.wrap().vertical_spacing(4)).width(Length::Fill).into()
+    };
+    let table = container(column![strip_bar, grid].spacing(10.0 * k))
         .padding(workspace::INSET).width(Length::Fill).height(Length::Fill).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
     let (aside, tall): (Element<'a, Message>, bool) = if state.adding_map {
         (add_map_view(w, state, k), true)
@@ -2870,15 +3035,25 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
     .spacing(8)]
     .spacing(8);
     if let Some(active) = &state.training {
-        general = general.push(words(w.t(if active.disconnected { "desk-training-reconnecting" } else { "desk-training-server" }), 13.0 * k, MUTED));
+        general = general.push(status_banner(
+            w.t(if active.disconnected { "desk-training-reconnecting" } else { "desk-training-server" }),
+            if active.disconnected { UNSURE } else { MUTED },
+            Some(Message::TrainingFocus),
+            k,
+        ));
     } else if let Some(version) = &state.training_done {
-        general = general.push(words(w.with("desk-training-done", &[("version", version_name(w, version))]), 13.0 * k, GOOD));
+        general = general.push(status_banner(
+            w.with("desk-training-done", &[("version", version_name(w, version))]),
+            GOOD,
+            Some(Message::Version(version.clone())),
+            k,
+        ));
     } else if let Some(error) = &state.training_failed {
-        general = general.push(words(w.with("desk-training-failed", &[("error", error.clone())]), 13.0 * k, BAD));
+        general = general.push(status_banner(w.with("desk-training-failed", &[("error", error.clone())]), BAD, None, k));
     } else if state.training_lost {
-        general = general.push(words(w.t("desk-training-lost"), 13.0 * k, BAD));
+        general = general.push(status_banner(w.t("desk-training-lost"), BAD, None, k));
     } else if state.nothing_new {
-        general = general.push(words(w.t("desk-nothing-new"), 13.0 * k, FAINT));
+        general = general.push(status_banner(w.t("desk-nothing-new"), FAINT, None, k));
     }
     let aside = container(column![scrollable(list).direction(ui::hidden_bar()).height(Length::Fill), general].spacing(12)).padding(18).width(300.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     if let Some(active) = state.training.as_ref().filter(|_| state.training_selected) {
@@ -3974,6 +4149,12 @@ mod tests {
         assert_eq!(state.update(Message::Fold("HD1".into()), &w), vec![Effect::Folded(vec!["HD1".into(), "NM6".into()])]);
         assert_eq!(state.update(Message::Fold("NM6".into()), &w), vec![Effect::Folded(vec!["HD1".into()])]);
         assert_eq!(state.update(Message::UnfoldAll, &w), vec![Effect::Folded(Vec::new())]);
+        let folded_reserve = state.update(Message::FoldReserve, &w);
+        assert_eq!(folded_reserve.len(), 1);
+        assert!(desk::RESERVE.iter().all(|slot| state.folded.contains(*slot)) && desk::SLOTS.iter().all(|slot| !state.folded.contains(*slot)));
+        assert_eq!(state.update(Message::FoldReserve, &w), vec![Effect::Folded(Vec::new())]);
+        state.stars = Some((5.5, 7.0));
+        assert!(state.update(Message::StarsReset, &w).is_empty() && state.stars.is_none());
         assert!(state.folded.is_empty());
     }
 

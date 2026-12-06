@@ -1854,8 +1854,20 @@ fn one_line<'a>(said: String, size: f32, colour: Color, font: iced::Font) -> Ele
     ui::marquee(vec![ui::piece(said, font, size, colour)]).into()
 }
 
-fn titled_map<'a>(title: Option<&str>, beatmap: i64, size: f32) -> Element<'a, Message> {
-    one_line(title.map(str::to_owned).unwrap_or_else(|| beatmap.to_string()), size, INK, theme::SANS_SEMI)
+fn map_heading<'a>(version: Option<&str>, title: Option<&str>, beatmap: i64, size: f32) -> Element<'a, Message> {
+    map_heading_toned(version, title, beatmap, size, INK)
+}
+
+fn map_heading_toned<'a>(version: Option<&str>, title: Option<&str>, beatmap: i64, size: f32, colour: Color) -> Element<'a, Message> {
+    let song = title.filter(|said| !said.is_empty()).map(str::to_owned).unwrap_or_else(|| beatmap.to_string());
+    let pieces = match version.filter(|said| !said.is_empty()) {
+        Some(diff) => vec![
+            ui::piece(format!("[{diff}] "), theme::SANS_SEMI, size, MUTED),
+            ui::piece(song, theme::SANS_SEMI, size, colour),
+        ],
+        None => vec![ui::piece(song, theme::SANS_SEMI, size, colour)],
+    };
+    ui::marquee(pieces).into()
 }
 
 fn stars_of<'a>(stars: Option<f32>, size: f32) -> Element<'a, Message> {
@@ -2008,9 +2020,14 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
         if task.reason != "doubted" {
             tags = tags.push(strong(w.t(&format!("desk-reason-{}", task.reason.replace('_', "-"))), 12.0 * k, reason_colour(task)));
         }
+        let mut meta_col = column![map_heading(map.version.as_deref(), map.title.as_deref(), map.beatmap_id, 13.5 * k)].spacing(2).width(Length::Fill);
+        if let Some(artist) = map.artist.as_deref().filter(|said| !said.is_empty()) {
+            meta_col = meta_col.push(one_line(artist.to_owned(), 12.0 * k, MUTED, theme::SANS));
+        }
+        meta_col = meta_col.push(tags);
         let inside = row![
             cover(state, map.beatmapset_id, 60.0 * k, 38.0 * k, 7.0),
-            column![titled_map(map.title.as_deref(), map.beatmap_id, 14.0 * k), one_line(map.version.clone().unwrap_or_default(), 12.0 * k, MUTED, theme::SANS), tags].spacing(3).width(Length::Fill),
+            meta_col,
             tight(ago(w, task.since.as_deref(), now), 12.0 * k, FAINT),
         ]
         .spacing(12)
@@ -2071,15 +2088,12 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
         container(column![
             row![task.slot.as_deref().filter(|_| task.kind != "unassigned").map(|slot| tag(slot, k)).unwrap_or_else(|| Space::new().into()), Space::new().width(Length::Fill), container(stars_of(map.stars, 12.0 * k)).id(iced::widget::Id::new("desk-map-stars"))].align_y(Alignment::Center),
             Space::new().height(Length::Fill),
-            one_line(map.version.clone().unwrap_or_default(), 15.0 * k, INK, theme::SANS_SEMI),
-            titled_map(map.title.as_deref(), map.beatmap_id, 17.0 * k),
-            one_line(map.artist.clone().unwrap_or_default(), 13.0 * k, MUTED, theme::SANS),
+            map_heading(map.version.as_deref(), map.title.as_deref(), map.beatmap_id, 16.0 * k),
             row![
-                crate::duels_screen::mapper_face(map.mapper.as_deref().unwrap_or_default(), map.beatmap_id, 18.0 * k),
-                container(words(map.mapper.clone().unwrap_or_default(), 13.0 * k, MUTED)).width(Length::Fill).clip(true),
+                container(one_line(map.artist.clone().unwrap_or_default(), 13.0 * k, MUTED, theme::SANS)).width(Length::Fill).clip(true),
                 map.ranked_status.as_deref().filter(|status| !status.is_empty()).map(|status| status_pill(w, status, k)).unwrap_or_else(|| Space::new().into()),
-            ].spacing(6).align_y(Alignment::Center),
-        ].spacing(1))
+            ].spacing(8).align_y(Alignment::Center),
+        ].spacing(4))
         .padding(12.0 * k)
         .width(280.0 * k)
         .height(160.0 * k)
@@ -2148,14 +2162,15 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
         facts = facts.push(fact(w.t("desk-length"), format!("{}:{:02}", seconds / 60, seconds % 60), k));
     }
     let reason = column![words(w.t("desk-reason"), 13.0 * k, MUTED), field_k(String::new(), &state.reason, Message::Reason, k)].spacing(6);
-    let decision = column![words(caption, 14.0 * k, FAINT), bold(question, 26.0 * k, INK), container(answers).padding(Padding { top: 6.0 * k, bottom: 10.0 * k, ..Padding::ZERO }), grade_row(w, state, task, k), secondary_row(w, state, task, k), reason]
+    let _ = caption;
+    let decision = column![bold(question, 24.0 * k, INK), container(answers).padding(Padding { top: 4.0 * k, bottom: 8.0 * k, ..Padding::ZERO }), grade_row(w, state, task, k), secondary_row(w, state, task, k), reason]
         .spacing(8)
         .width(Length::Fill);
     let mut summary = column![card].spacing(8);
     if let (false, Some(plain)) = (map.mods.is_empty(), map.plain_stars) {
         summary = summary.push(row![meta_pill("NM".into(), k), stars_of(Some(plain), 12.0 * k)].spacing(8).align_y(Alignment::Center));
     }
-    let mut chips = row![words(w.t("desk-tags"), 13.0 * k, FAINT)].spacing(6).align_y(Alignment::Center);
+    let mut chips = row![].spacing(6).align_y(Alignment::Center);
     let mut told = false;
     if let Some(tags) = map.tags.as_ref() {
         for said in tags.tournaments.iter().map(|tag| tag_tournament(tag)).chain(tags.stages.iter().map(|stage| tag_stage(w, stage))) {
@@ -2168,19 +2183,16 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
         }
     }
     let raw = map.tags.as_ref().map_or("", |tags| tags.raw.trim());
-    let mut tagged = column![].spacing(4);
-    if told || raw.is_empty() {
-        if !told {
-            chips = chips.push(words(w.t(if map.tags.is_some() { "desk-tags-none" } else { "desk-tags-unread" }), 13.0 * k, FAINT));
+    if told || !raw.is_empty() {
+        let mut tagged = column![].spacing(4);
+        if told {
+            tagged = tagged.push(chips.wrap().vertical_spacing(6));
         }
-        tagged = tagged.push(chips.wrap().vertical_spacing(6));
-    } else {
-        tagged = tagged.push(words(w.t("desk-tags"), 13.0 * k, FAINT));
+        if !raw.is_empty() {
+            tagged = tagged.push(words(shown_tags(raw), 12.0 * k, MUTED));
+        }
+        summary = summary.push(container(tagged).width(280.0 * k));
     }
-    if !raw.is_empty() {
-        tagged = tagged.push(words(shown_tags(raw), 12.0 * k, MUTED));
-    }
-    summary = summary.push(container(tagged).width(280.0 * k));
     let summary = summary.push(facts.wrap().vertical_spacing(6)).push(under);
     let top: Element<'a, Message> = if wide < 800.0 {
         column![summary, decision].spacing(16).into()
@@ -2249,13 +2261,10 @@ fn grade_row<'a>(w: &Words, state: &State, task: &Task, k: f32) -> Element<'a, M
             .style(ui::button_faded(workspace::choice(on)));
         chips = chips.push(if state.posting || (full && !on) { made } else { made.on_press(Message::Mark(mark.to_owned())) });
     }
-    let mut body = column![
+    let body = column![
         column![row![words(w.t("desk-tier"), 13.0 * k, FAINT), ui::explained(w.t("desk-tier-explained"), 14.0 * k)].spacing(6).align_y(Alignment::Center), tiers.wrap().vertical_spacing(6)].spacing(6),
         column![words(w.t("desk-marks"), 13.0 * k, FAINT), chips.wrap().vertical_spacing(6)].spacing(6),
     ].spacing(14.0 * k);
-    if chosen == desk::BORDERLINE && state.secondary_for(task).is_none() {
-        body = body.push(words(w.t("desk-tier-borderline-hint"), 12.0 * k, UNSURE));
-    }
     container(body).padding(Padding { bottom: 6.0 * k, ..Padding::ZERO }).into()
 }
 
@@ -2277,10 +2286,7 @@ fn secondary_row<'a>(w: &Words, state: &State, task: &Task, k: f32) -> Element<'
         chips = chips.push(if state.posting { made } else { made.on_press(Message::Secondary(Some(slot))) });
     }
     chips = chips.push(chip_k(w.t("desk-secondary-none"), chosen.is_none(), Message::Secondary(None), k));
-    let mut body = column![words(w.t("desk-secondary"), 13.0 * k, FAINT), chips.wrap().vertical_spacing(6)].spacing(6);
-    if let Some(odds) = hint {
-        body = body.push(words(w.with("desk-secondary-hint", &[("slot", odds.slot.clone()), ("share", format!("{:.0}", odds.probability * 100.0))]), 12.0 * k, UNSURE));
-    }
+    let body = column![words(w.t("desk-secondary"), 13.0 * k, FAINT), chips.wrap().vertical_spacing(6)].spacing(6);
     container(body).padding(Padding { bottom: 6.0 * k, ..Padding::ZERO }).into()
 }
 
@@ -2411,7 +2417,6 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             let title = pick(&map.title, about.map(|found| &found.title));
             let version = pick(&map.version, about.map(|found| &found.version));
             let artist = pick(&map.artist, about.map(|found| &found.artist));
-            let mapper = pick(&map.mapper, about.map(|found| &found.mapper));
             let listen = row![container(listen_button(w, state, map.beatmap_id, theme::CONTROL_HEIGHT)).width(Length::Shrink), link_button(w, state, map.beatmap_id, theme::CONTROL_HEIGHT)].spacing(8);
             let mut facts = row![].spacing(10).align_y(Alignment::Center);
             if desk::SLOTS.contains(&map.label.as_str()) || RESERVE.contains(&map.label.as_str()) { facts = facts.push(tag(&map.label, k)); }
@@ -2424,12 +2429,9 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
                     facts = facts.push(words(minutes(seconds), 14.0 * k, MUTED));
                 }
             }
-            let shown_title = if title.is_empty() { map.beatmap_id.to_string() } else { title };
             let words_block = column![
-                one_line(version, 16.0 * k, INK, theme::SANS_SEMI),
-                one_line(shown_title, 34.0 * k, INK, theme::SANS_SEMI),
-                words(artist, 17.0 * k, MUTED),
-                row![crate::duels_screen::mapper_face(&mapper, map.beatmap_id, 24.0 * k), words(mapper.clone(), 15.0 * k, MUTED)].spacing(8).align_y(Alignment::Center),
+                map_heading((!version.is_empty()).then_some(version.as_str()), (!title.is_empty()).then_some(title.as_str()), map.beatmap_id, 28.0 * k),
+                words(artist, 16.0 * k, MUTED),
             ]
             .spacing(4);
             let veil = crate::duel_view::veil_fill();
@@ -2454,11 +2456,7 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
             let revisiting = state.revisiting.is_some();
             let rest = row![container(line_button_k(w.t("desk-fits-none"), (!state.posting).then(|| Message::MapLabel(desk::OTHER.to_owned())), k)).width(240.0 * k), container(line_button_k(w.t(if revisiting { "desk-resume-labels" } else { "desk-skip" }), (!state.posting).then_some(if revisiting { Message::ResumeLabels } else { Message::Skip }), k)).width(160.0 * k)].spacing(8).wrap();
             let hero = occupancy::mark(state, stack![picture, shown].height(300.0 * k).into(), true, 18.0, |person| person.beatmap == Some(map.beatmap_id));
-            let mut body = column![hero, keys.wrap(), busy(w, state, k), rest].spacing(12).width(Length::Fill);
-            if revisiting {
-                body = body.push(words(w.t("desk-relabel-note"), 12.0 * k, MUTED));
-            }
-            body.into()
+            column![hero, keys.wrap(), busy(w, state, k), rest].spacing(12).width(Length::Fill).into()
         }
         None => container(column![heading_k(k, tournament_name(w, tournament)), words(w.t("desk-label-done"), 15.0 * k, MUTED)].spacing(10)).padding(workspace::INSET).width(Length::Fill).style(ui::box_faded(workspace::surface)).into(),
     };
@@ -2657,10 +2655,9 @@ fn status_pill<'a>(w: &Words, status: &str, k: f32) -> Element<'a, Message> {
 }
 
 fn held_card<'a>(w: &Words, state: &'a State, map: &Held, k: f32) -> Element<'a, Message> {
-    let shown = state.shown_map(&desk::Map { beatmap_id: map.beatmap_id, beatmapset_id: map.beatmapset_id, title: map.title.clone(), version: map.version.clone(), mapper: map.mapper.clone(), ..Default::default() });
+    let shown = state.shown_map(&desk::Map { beatmap_id: map.beatmap_id, beatmapset_id: map.beatmapset_id, title: map.title.clone(), artist: map.artist.clone(), version: map.version.clone(), ..Default::default() });
     let colour = match map.level.as_str() { "human" => GOOD, "uncertain" => UNSURE, _ => MUTED };
     let fresh = state.added == Some(map.beatmap_id);
-    let byline = ui::marquee(ui::pieces([shown.version.clone(), shown.mapper.clone()].into_iter().flatten().filter(|said| !said.is_empty()).collect(), theme::SANS, 12.0 * k, MUTED));
     let mut facts = row![stars_of(Some(map.stars), 12.0 * k)].spacing(8).align_y(Alignment::Center);
     if let Some((tier, ink)) = map.tier.as_deref().and_then(|tier| match tier { "exemplary" => Some((tier, GOOD)), "borderline" => Some((tier, UNSURE)), _ => None }) {
         facts = facts.push(strong(w.t(&format!("desk-tier-{tier}")), 12.0 * k, ink));
@@ -2669,13 +2666,14 @@ fn held_card<'a>(w: &Words, state: &'a State, map: &Held, k: f32) -> Element<'a,
         facts = facts.push(row![words(w.t("desk-held-main-slot"), 12.0 * k, MUTED), tag(main, k)].spacing(6).align_y(Alignment::Center));
     }
     facts = facts.push(strong(if map.level == "human" { map.reviewer.as_ref().map_or_else(|| w.t("desk-level-human"), |name| w.with("desk-reviewed-by", &[("name", name.clone())])) } else { w.t(&format!("desk-level-{}", map.level)) }, 12.0 * k, colour));
+    let mut info = column![map_heading(shown.version.as_deref(), shown.title.as_deref(), map.beatmap_id, 13.5 * k)].spacing(2).width(Length::Fill);
+    if let Some(artist) = shown.artist.as_deref().filter(|said| !said.is_empty()) {
+        info = info.push(one_line(artist.to_owned(), 12.0 * k, MUTED, theme::SANS));
+    }
+    info = info.push(facts.wrap().vertical_spacing(4));
     let top = row![
         cover(state, shown.beatmapset_id, 76.0 * k, 46.0 * k, 8.0),
-        column![
-            titled_map(shown.title.as_deref(), map.beatmap_id, 14.0 * k),
-            byline,
-            facts.wrap().vertical_spacing(4),
-        ].spacing(3).width(Length::Fill),
+        info,
     ].spacing(10).align_y(Alignment::Center);
     let edit = button(container(row![glyph(Icon::Sliders, 15.0 * k, INK), tight(w.t("desk-edit-short"), 13.0 * k, INK)].spacing(6).align_y(Alignment::Center)).center_x(Length::Fill).center_y(32.0 * k))
         .width(Length::Fill)
@@ -2712,9 +2710,12 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
         line_button_k(w.t("desk-add-map-here"), (!state.posting).then_some(Message::AddingMap(true)), k),
         line_button_k(w.t("desk-label-waiting"), Some(Message::Tab(Tab::Queue)), k),
     ].spacing(8);
+    let title_cell: Element<'a, Message> = match slot_rule(w, slot) {
+        Some(rule) => ui::told(heading_k(k, skill(w, slot)), rule, 14.0 * k),
+        None => heading_k(k, skill(w, slot)),
+    };
     column![
-        row![tag(slot, k), container(heading_k(k, skill(w, slot))).width(Length::Fill), band_pill(band_name(w, band), true, k)].spacing(8).align_y(Alignment::Center),
-        slot_rule(w, slot).map(|rule| words(rule, 13.0 * k, MUTED)),
+        row![tag(slot, k), container(title_cell).width(Length::Fill), band_pill(band_name(w, band), true, k)].spacing(8).align_y(Alignment::Center),
         column![
             row![strong(w.with("desk-band-count", &[("count", count.to_string())]), 14.0 * k, ink), words(if extra > 0 { format!("+{extra}") } else { String::new() }, 12.0 * k, ink), Space::new().width(Length::Fill), words(w.with("desk-band-need", &[("count", ENOUGH.to_string())]), 12.0 * k, FAINT)].spacing(4).align_y(Alignment::Center),
             bar(count as f32 / ENOUGH as f32, ink),
@@ -2752,7 +2753,6 @@ fn gaps_view<'a>(w: &Words, state: &State, coverage: &desk::Coverage, k: f32) ->
         body = body.push(list);
     }
     body.push(line_button_k(w.t("desk-add-map"), (!state.posting).then_some(Message::AddingMap(true)), k))
-        .push(words(w.t("desk-catalog-pick"), 13.0 * k, FAINT))
         .into()
 }
 
@@ -2771,14 +2771,12 @@ fn map_preview<'a>(w: &Words, state: &State, found: &desk::About, k: f32) -> Ele
     if let Some(bpm) = found.bpm {
         facts = facts.push(words(w.with("desk-bpm", &[("bpm", format!("{bpm:.0}"))]), 13.0 * k, MUTED));
     }
-    let byline = ui::marquee(ui::pieces([found.artist.clone(), found.mapper.clone()].into_iter().filter(|said| !said.is_empty()).collect(), theme::SANS, 12.0 * k, MUTED));
     let shown = column![
         facts,
         Space::new().height(Length::Fill),
-        one_line(found.version.clone(), 13.0 * k, INK, theme::SANS_SEMI),
-        one_line(found.title.clone(), 17.0 * k, INK, theme::SANS_SEMI),
-        byline,
-    ].spacing(2);
+        map_heading((!found.version.is_empty()).then_some(found.version.as_str()), (!found.title.is_empty()).then_some(found.title.as_str()), 0, 15.5 * k),
+        one_line(found.artist.clone(), 12.5 * k, MUTED, theme::SANS),
+    ].spacing(3);
     let veil_bg = crate::duel_view::veil_fill();
     let veil = container(shown).padding(12.0 * k).width(Length::Fill).height(high).style(move |_| container::Style {
         background: Some(veil_bg), border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()
@@ -2930,11 +2928,9 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         .style(quiet(reserve_only_folded, theme::CONTROL_RADIUS))
         .on_press(Message::FoldReserve);
     let mut strip = row![duel_only_btn].spacing(6).align_y(Alignment::Center);
-    if folded.is_empty() {
-        strip = strip.push(Space::new().width(Length::Fill)).push(words(w.t("desk-fold-hint"), 12.0 * k, FAINT));
-    } else if reserve_only_folded {
+    if reserve_only_folded {
         strip = strip.push(words(w.with("desk-folded-reserve", &[("count", folded.len().to_string())]), 12.5 * k, FAINT));
-    } else {
+    } else if !folded.is_empty() {
         strip = strip.push(container(words(w.t("desk-folded"), 12.5 * k, FAINT)).padding(Padding::ZERO.left(4.0 * k).right(2.0 * k)));
         for slot in folded {
             strip = strip.push(button(tag(slot, k)).padding(0).style(|_, _| button::Style::default()).on_press(Message::Fold(slot.to_owned())));
@@ -3084,10 +3080,15 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
     let people = if version.version.starts_with("kamerton-") { u64::from(version.labels) } else { number("/verified").unwrap_or_default() };
     let figure = |value: String, colour: Color, label: String| -> Element<'a, Message> {
         let fill = ui::faded(ROW);
+        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
         container(column![bold(value, 30.0 * k, colour), words(label, 13.0 * k, FAINT)].spacing(2))
             .padding([14.0 * k, 18.0 * k])
             .width(Length::Fill)
-            .style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() })
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fill)),
+                border: Border { color: edge, width: 1.0, radius: 14.0.into() },
+                ..container::Style::default()
+            })
             .into()
     };
     let (score, score_colour) = percent(report.pointer("/test/macro_f1").and_then(serde_json::Value::as_f64));
@@ -3296,8 +3297,9 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
     let mut maps = column![].spacing(6);
     for (_, map) in state.batch_maps() {
         let about = state.about(map.beatmap_id);
-        let title = map.title.clone().filter(|title| !title.is_empty()).or_else(|| about.map(|found| found.title.clone()).filter(|title| !title.is_empty())).unwrap_or_else(|| format!("#{}", map.beatmap_id));
-        let version = map.version.clone().filter(|version| !version.is_empty()).or_else(|| about.map(|found| found.version.clone())).unwrap_or_default();
+        let title = map.title.clone().filter(|title| !title.is_empty()).or_else(|| about.map(|found| found.title.clone()).filter(|title| !title.is_empty()));
+        let version = map.version.clone().filter(|version| !version.is_empty()).or_else(|| about.map(|found| found.version.clone()).filter(|version| !version.is_empty()));
+        let artist = map.artist.clone().filter(|artist| !artist.is_empty()).or_else(|| about.map(|found| found.artist.clone()).filter(|artist| !artist.is_empty()));
         let set = map.beatmapset_id.or_else(|| about.and_then(|found| found.set));
         let shade = if map.excluded { FAINT } else { INK };
         let mut state_line = row![].spacing(6).align_y(Alignment::Center);
@@ -3310,9 +3312,14 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
             .padding(0).style(quiet(false, theme::CONTROL_RADIUS)).on_press_maybe(ready.then_some(Message::ExcludeBatch(Some(map.beatmap_id), !map.excluded)));
         let remove = button(container(if sure { words(w.t("desk-batches-delete-map-sure"), 12.0 * k, BAD) } else { glyph(Icon::Close, 15.0 * k, INK) }).center_y(32.0 * k).padding([0.0, 9.0 * k]))
             .padding(0).style(quiet(sure, theme::CONTROL_RADIUS)).on_press_maybe(ready.then_some(Message::DeleteBatch(Some(map.beatmap_id))));
+        let mut map_info = column![map_heading_toned(version.as_deref(), title.as_deref(), map.beatmap_id, 13.5 * k, shade)].spacing(2).width(Length::Fill);
+        if let Some(artist) = artist {
+            map_info = map_info.push(one_line(artist, 12.0 * k, MUTED, theme::SANS));
+        }
+        map_info = map_info.push(state_line);
         let line = row![
             cover(state, set, 64.0 * k, 38.0 * k, 7.0),
-            column![one_line(if version.is_empty() { title } else { format!("{title} [{version}]") }, 14.0 * k, shade, theme::SANS_SEMI), state_line].spacing(3).width(Length::Fill),
+            map_info,
             toggle,
             remove,
         ]
@@ -3405,7 +3412,7 @@ fn journal_row<'a>(w: &Words, state: &'a State, entry: &desk::Entry, open: bool,
             }
             let title = about.map(|found| found.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| format!("#{id}"));
             let named = match about.map(|found| found.version.clone()).filter(|version| !version.is_empty()) {
-                Some(version) => format!("{title} [{version}]"),
+                Some(version) => format!("[{version}] {title}"),
                 None => title,
             };
             line.push(one_line(named, 14.0 * k, INK, theme::SANS)).into()

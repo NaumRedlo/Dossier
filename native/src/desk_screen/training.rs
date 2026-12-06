@@ -143,16 +143,13 @@ pub(super) fn detail<'a>(w: &Words, active: &Training, k: f32) -> Element<'a, Me
     let note_bg = ui::faded(Color::from_rgba(note_tone.r, note_tone.g, note_tone.b, 0.08));
     let note_border = ui::faded(Color::from_rgba(note_tone.r, note_tone.g, note_tone.b, 0.20));
     let footer = container(
-        column![
-            words(w.t(if active.disconnected { "desk-training-reconnecting" } else { "desk-training-server" }), 13.5 * k, note_tone),
-            words(w.t("desk-training-shadow"), 12.5 * k, FAINT),
-        ].spacing(4),
+        words(w.t(if active.disconnected { "desk-training-reconnecting" } else { "desk-training-server" }), 13.0 * k, note_tone),
     )
-    .padding([12.0 * k, 16.0 * k])
+    .padding([10.0 * k, 14.0 * k])
     .width(Length::Fill)
     .style(move |_| container::Style {
         background: Some(Background::Color(note_bg)),
-        border: Border { color: note_border, width: 1.0, radius: 12.0.into() },
+        border: Border { color: note_border, width: 1.0, radius: 10.0.into() },
         ..container::Style::default()
     });
     content = content.push(footer);

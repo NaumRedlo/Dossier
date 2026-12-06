@@ -224,12 +224,17 @@ pub fn slider_parts(beatmap: &Beatmap, object: &TimedObject) -> Vec<NestedObject
         .timing
         .timing_point_at(object.start_ms)
         .map_or(0.0, |point| point.beat_length);
+    let tick_distance = if beatmap.timing.slider_ticks_at(object.start_ms) {
+        tick_distance(velocity, beat_length, beatmap.difficulty.slider_tick_rate)
+    } else {
+        0.0
+    };
     nested_objects(
         path,
         object.start_ms,
         *slide_duration_ms,
         *slides,
-        tick_distance(velocity, beat_length, beatmap.difficulty.slider_tick_rate),
+        tick_distance,
         velocity,
     )
 }

@@ -541,15 +541,37 @@ fn drain_between(
 }
 
 fn combo_end_map(judge: &Judge, timeline: &Timeline) -> std::collections::HashMap<usize, ComboEnd> {
-    let mut out = std::collections::HashMap::new();
+    combo_ends(judge.events().iter().map(|event| (event, event.result)), timeline).collect()
+}
+
+pub(crate) fn combo_end_counts(
+    events: &[crate::judge::Event],
+    timeline: &Timeline,
+    changes: &[(usize, crate::judge::Event)],
+) -> (u32, u32) {
+    let grades = events.iter().enumerate().map(|(index, event)| {
+        let grade = changes.iter().find(|(slot, _)| *slot == index)
+            .map_or(event.result, |(_, replacement)| replacement.result);
+        (event, grade)
+    });
+    combo_ends(grades, timeline).fold((0, 0), |(geki, katu), (_, end)| (
+        geki + u32::from(end == ComboEnd::Geki),
+        katu + u32::from(end == ComboEnd::Katu),
+    ))
+}
+
+fn combo_ends<'a>(
+    events: impl Iterator<Item = (&'a crate::judge::Event, Judgement)> + 'a,
+    timeline: &'a Timeline,
+) -> impl Iterator<Item = (usize, ComboEnd)> + 'a {
     let mut hundreds = 0usize;
     let mut bad = 0usize;
 
-    for (index, event) in judge.events().iter().enumerate() {
+    events.enumerate().filter_map(move |(index, (event, grade))| {
         if !event.part.counts_for_accuracy() {
-            continue;
+            return None;
         }
-        match event.result {
+        match grade {
             Judgement::Ok => hundreds += 1,
             Judgement::Meh | Judgement::Miss => bad += 1,
             Judgement::Great => {}
@@ -558,24 +580,22 @@ fn combo_end_map(judge: &Judge, timeline: &Timeline) -> std::collections::HashMa
         let object = event.object_index;
         let ends = object + 1 >= timeline.objects.len() || timeline.objects[object + 1].new_combo;
         if !ends {
-            continue;
+            return None;
         }
-        if !event.result.is_miss() {
-            out.insert(
-                index,
-                if hundreds == 0 && bad == 0 {
-                    ComboEnd::Geki
-                } else if bad == 0 {
-                    ComboEnd::Katu
-                } else {
-                    ComboEnd::Mu
-                },
-            );
-        }
+        let end = (!grade.is_miss()).then_some((
+            index,
+            if hundreds == 0 && bad == 0 {
+                ComboEnd::Geki
+            } else if bad == 0 {
+                ComboEnd::Katu
+            } else {
+                ComboEnd::Mu
+            },
+        ));
         hundreds = 0;
         bad = 0;
-    }
-    out
+        end
+    })
 }
 
 #[cfg(test)]

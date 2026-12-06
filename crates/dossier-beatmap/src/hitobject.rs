@@ -17,6 +17,14 @@ impl Point {
         (self.x - other.x).hypot(self.y - other.y)
     }
 
+    pub(crate) fn at_format_precision(self, format_version: u32) -> Self {
+        if format_version < 128 {
+            Self { x: self.x.trunc(), y: self.y.trunc() }
+        } else {
+            self
+        }
+    }
+
     pub fn mirrored(self) -> Self {
         Self {
             x: self.x,
@@ -157,7 +165,7 @@ pub(crate) mod type_bits {
     pub const MANIA_HOLD: u32 = 1 << 7;
 }
 
-pub(crate) fn parse_curve(spec: &str, max_points: usize) -> Option<(CurveType, Vec<Point>)> {
+pub(crate) fn parse_curve(spec: &str, max_points: usize, format_version: u32) -> Option<(CurveType, Vec<Point>)> {
     let mut parts = spec.split('|');
     let head = parts.next()?;
     let curve_type = CurveType::from_char(head.chars().next()?)?;
@@ -165,10 +173,10 @@ pub(crate) fn parse_curve(spec: &str, max_points: usize) -> Option<(CurveType, V
     let mut points = Vec::new();
     for token in parts.take(max_points) {
         let (x, y) = token.split_once(':')?;
-        let x: f64 = x.trim().parse().ok()?;
-        let y: f64 = y.trim().parse().ok()?;
+        let x: f32 = x.trim().parse().ok()?;
+        let y: f32 = y.trim().parse().ok()?;
         if x.is_finite() && y.is_finite() {
-            points.push(Point { x, y });
+            points.push(Point { x: x.into(), y: y.into() }.at_format_precision(format_version));
         }
     }
     Some((curve_type, points))

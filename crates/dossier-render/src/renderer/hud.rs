@@ -324,7 +324,7 @@ impl Scene<'_> {
             return;
         };
 
-        let presence = self.hud_presence(time_ms);
+        let presence = 1.0;
         let score = judge.state_at(time_ms);
         let height = f64::from(layout.height);
         let margin = (height * EDGE_MARGIN) as f32;
@@ -544,22 +544,6 @@ impl Scene<'_> {
             },
         );
         size
-    }
-
-    pub(super) fn hud_presence(&self, time_ms: f64) -> f32 {
-        let mut presence = 1.0f32;
-        for &(from, to) in &self.state.timeline().breaks {
-            if to - from < BREAK_HUD_FADE_MS * 2.0 {
-                continue;
-            }
-            if time_ms < from || time_ms > to {
-                continue;
-            }
-            let into = ((time_ms - from) / BREAK_HUD_FADE_MS).clamp(0.0, 1.0) as f32;
-            let out_of = ((to - time_ms) / BREAK_HUD_FADE_MS).clamp(0.0, 1.0) as f32;
-            presence = presence.min(1.0 - into.min(out_of));
-        }
-        presence
     }
 
     fn top_band(&self, layout: &Layout) -> f32 {

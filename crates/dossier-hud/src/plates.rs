@@ -541,7 +541,13 @@ fn stat(name: &str, value: String) -> Node {
 
 /// The player's own osu! profile in one plate: who, the rank, and the numbers below.
 pub fn profile(profile: &Profile, lang: Lang) -> Node {
-    let initial: String = profile.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    const SIDE: f32 = 36.0;
+    let avatar = if profile.avatar.len() == (crate::PROFILE_AVATAR_SIDE.pow(2) * 4) as usize {
+        Node::Avatar { side: SIDE, rgba: profile.avatar.clone() }
+    } else {
+        let initial = profile.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        Node::Badge { side: SIDE, radius: SIDE / 2.0, colour: ACCENT, sign: initial }
+    };
     let rank = if profile.rank > 0 { format!("#{}", grouped(profile.rank, lang)) } else { "—".to_owned() };
     let country = match (profile.country.is_empty(), profile.country_rank) {
         (false, 1..) => format!("{} #{}", profile.country, grouped(profile.country_rank, lang)),
@@ -559,12 +565,7 @@ pub fn profile(profile: &Profile, lang: Lang) -> Node {
                 row(
                     12.0,
                     vec![
-                        Node::Badge {
-                            side: 36.0,
-                            radius: 18.0,
-                            colour: ACCENT,
-                            sign: initial,
-                        },
+                        avatar,
                         col(2.0, lines),
                     ],
                 ),

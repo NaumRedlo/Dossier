@@ -28,6 +28,16 @@ pub fn stable_base_value(part: Part, result: Judgement) -> u32 {
     }
 }
 
+pub(crate) fn stable_points(event: &Event, combo: u32, multiplier: f64) -> u64 {
+    let value = stable_base_value(event.part, event.result);
+    if takes_combo_multiplier(event.part) {
+        let carried = f64::from(combo.saturating_sub(1));
+        u64::from(value) + (carried * (f64::from(value) / 25.0 * multiplier)) as u64
+    } else {
+        u64::from(value)
+    }
+}
+
 fn v2_value(part: Part, result: Judgement) -> u32 {
     if result.is_miss() {
         return 0;
@@ -294,14 +304,7 @@ impl ScoreTrack {
             if event.object_index >= played {
                 break;
             }
-            let value = f64::from(stable_base_value(event.part, event.result));
-            if value > 0.0 {
-                total += value as u64;
-                if takes_combo_multiplier(event.part) {
-                    let carried = f64::from(combo.saturating_sub(1));
-                    total += (carried * (value / 25.0 * multiplier)) as u64;
-                }
-            }
+            total += stable_points(event, combo, multiplier);
             combo = event.combo_after;
             points.push((event.scored_ms, total));
         }
@@ -405,6 +408,10 @@ impl ScoreTrack {
 
     pub fn total(&self) -> u64 {
         self.points.last().map_or(0, |(_, v)| *v)
+    }
+
+    pub(crate) fn points_before_event(&self, index: usize) -> u64 {
+        index.checked_sub(1).map_or(0, |previous| self.points[previous].1)
     }
 
     pub fn comparable(&self) -> bool {

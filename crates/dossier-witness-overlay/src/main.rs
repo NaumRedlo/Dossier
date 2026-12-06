@@ -184,7 +184,7 @@ fn listen(frames: std::sync::mpsc::Sender<Input>) {
     let mut input = input.lock();
     loop {
         let mut line = Vec::new();
-        match (&mut input).take((dossier_overlay::MAX_FRAME_BYTES + 1) as u64).read_until(b'\n', &mut line) {
+        match (&mut input).take((dossier_hud::context::MAX_FRAME_BYTES + 1) as u64).read_until(b'\n', &mut line) {
             Ok(0) => return,
             Ok(_) if line.last() != Some(&b'\n') => {
                 eprintln!("witness overlay: a frame came cut short or too long; the input is closed");

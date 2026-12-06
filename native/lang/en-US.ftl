@@ -1786,6 +1786,9 @@ desk-trusted-rule = Kamerton admits maps on its own only in a slot where at leas
 desk-verified = Manual review
 desk-sure-right = Confident picks right
 desk-admitted = Admitted: { $count } / { $checked } · { $precision } right · { $refused } refused
+desk-admitted-count = Auto-admitted
+desk-admitted-precision = Admitted accuracy
+desk-admitted-refused = Sent to queue
 desk-stuck = Stuck
 desk-pair = { $a } and { $b }
 desk-stuck-absent = A player did not come back
@@ -2059,9 +2062,10 @@ desk-tags = Set tags
 desk-open-site = Open on the osu! website
 desk-open-game = Open in osu! through osu!direct
 desk-tier-explained =
-    Exemplary: a model map for the slot. Kamerton learns from it first, and the catalogue lists it first.
-    Fits: an ordinary map for this slot.
-    Borderline: fits, but leans towards another slot. Choose it as the secondary slot, and Kamerton will learn the map together with it.
+    Card priority for training Kamerton.
+    Exemplary — model reference for the slot, top weight in training and catalogue
+    Fits — standard map for the slot
+    Borderline — leans toward another slot (mark the secondary slot)
 desk-marks = What it tests (up to three)
 desk-mark-jumps = Wide jumps
 desk-mark-turns = Sharp turns
@@ -2173,3 +2177,90 @@ desk-rule-fm1 = Freemod: aim & jumps
 desk-rule-fm2 = Freemod: HR precision / HD reading
 desk-rule-fm3 = Freemod: slider tech
 desk-rule-tb = Mixed skills, long tiebreaker
+desk-guide-open = Pooling rules
+desk-guide-back = Back to maps
+desk-guide-focus = What it tests
+desk-guide-bounds = Targets & bounds
+desk-guide-avoid = What to avoid
+desk-guide-common-title = Dossier pooling standard
+desk-guide-common =
+    5.0–10.0★ with the slot's mods applied
+    Length 1:00–10:00 (DT 2:00+ unmodded, TB 3:30+)
+    No TV Size, cut versions, or single-spike filler maps
+    Auto-admit is Ranked only; strong Loved/Graveyard manually
+desk-guide-nm1 =
+    Pure aim: wide jumps, sharp angles, and clean cursor snaps
+    AR 9.0–9.7 · CS 3.8–4.5 · 170–220 BPM · consistent 1/2 jump sections
+    Long streams (NM2), heavy slider tech (NM4), or single-spike farm maps
+desk-guide-nm2 =
+    Tapping control, stamina, and cursor flow across sustained 1/4 streams
+    165–210 BPM · 12+ note streams · CS 3.8–4.5 · steady pacing
+    Short burst-only maps (NM3/NM4) or 220+ BPM raw stamina tests (NM5)
+desk-guide-nm3 =
+    Finger alternation and cursor control across directional chains and patterns
+    150–210 BPM · extended 1/2 alt sections · moderate bursts
+    Long continuous streams (NM2), heavy slider tech (NM4), or plain jumps (NM1)
+desk-guide-nm4 =
+    Slider tech, kick sliders, awkward paths, and rhythm switches (1/3, 1/4, 1/6)
+    High slider complexity, snap changes, and varied slider velocities
+    Low-AR reading (HD2/NM6), plain jumps (NM1), or simple alt maps (NM3)
+desk-guide-nm5 =
+    Sustained high-BPM tapping endurance across long speed sections
+    210+ BPM · extended speed passages, not just one short burst
+    Standard sub-200 BPM flow streams (NM2) or maps without real stamina demand
+desk-guide-nm6 =
+    Unconventional patterns, unusual SVs, dense overlaps, and reading order
+    Low or unusual AR, gimmicks, tricky reading geometry without HD
+    Unreadable gimmick stacks or standard low-AR Hidden maps (HD2)
+desk-guide-hd1 =
+    Hidden aim control across varied jump distances and sharp direction shifts
+    AR 8.8–9.5 · focus on clean aim control under Hidden
+    Low-AR dense reading (HD2) or heavy slider tech (HD3)
+desk-guide-hd2 =
+    Dense overlap reading and disappearing note order under Hidden
+    AR ≤ 8.5 (ideal 7.5–8.5) · dense screen · clear readable note order
+    Regular AR 9+ HD maps (HD1) or broken unreadable stacks (NM6)
+desk-guide-hd3 =
+    Slider tech, alternate patterns, and rhythm switches under Hidden
+    Strong tech focus, rhythm shifts, and slider tracking with HD
+    Pure low-AR reading (HD2) or straightforward aim maps (HD1)
+desk-guide-hr1 =
+    Crisp jumps and sharp snaps on high AR/OD under Hard Rock
+    Unmodded CS 3.8–4.4 · aim control and accuracy focus with HR
+    Small circles CS ≥ 4.6 (HR2) or heavy slider tech (HR3)
+desk-guide-hr2 =
+    Pinpoint aim precision on small circles under Hard Rock
+    Unmodded CS ≥ 4.6 (CS ≥ 6.0 with HR) · tight precision on every jump
+    Regular HR jumps with CS < 4.5 (HR1) or overly techy slider maps (HR3)
+desk-guide-hr3 =
+    Technical sliders, broken geometry, and rhythm control under Hard Rock
+    Tricky paths and sharp turns at high OD/AR with HR
+    Plain HR jumps (HR1) or small-circle precision without tech (HR2)
+desk-guide-dt1 =
+    High-speed aim and reaction on fast jumps under Double Time
+    Base 150–195 BPM (225–290 DT) · AR 8.0–9.3 · 2:00+ unmodded · 1/2 jumps
+    Long high-speed streams (DT2), sub-1:45 maps, or burst-heavy maps (DT3)
+desk-guide-dt2 =
+    Tapping speed, control, and stamina on fast streams under Double Time
+    Base 165–205 BPM (245–305 DT) · sustained 1/4 streams · 2:00+ unmodded
+    Jump-focused DT maps (DT1) or short bursts with long breaks (DT3)
+desk-guide-dt3 =
+    Finger control and clean entries into repeated short bursts under DT
+    Alternating short DT bursts with breaks and rhythm changes
+    Continuous stamina streams (DT2) or pure DT jumps (DT1)
+desk-guide-fm1 =
+    Free Mod aim map that plays fairly under both HD and HR
+    CS 4.0–4.3 · AR 9.0–9.3 · balanced mod choice
+    Extreme CS (punishes HR) or low AR (turns into an HD2 pick)
+desk-guide-fm2 =
+    Free Mod trade-off between HR precision and HD low-AR reading
+    CS 4.4–5.0 or AR 8.0–8.7 · genuine tactical split between mods
+    Maps where one mod completely dominates or breaks playability
+desk-guide-fm3 =
+    Free Mod tech built around sliders, rhythm changes, and awkward angles
+    Balanced CS/AR so the tech plays cleanly with both HD and HR
+    Simple jump maps (FM1) or extreme AR/CS gimmicks (FM2)
+desk-guide-tb =
+    All-round mastery: combines at least 2–3 skills (aim, streams, tech, reading)
+    3:30+ length (ideal 4:00–6:30) · varied sections with a strong climax
+    Monotonous 4-minute jumps (NM1) or pure stream marathons (NM2/NM5)

@@ -330,6 +330,7 @@ pub enum Message {
     Label(String),
     SaveCell,
     Band(String, usize),
+    SlotGuide(bool),
     Held(String, usize, Result<Vec<Held>, String>),
     Version(String),
     Publish,
@@ -434,6 +435,7 @@ pub struct State {
     pub cell: Option<usize>,
     pub label: Option<String>,
     pub band: Option<(String, usize)>,
+    pub slot_guide: bool,
     pub held: Vec<Held>,
     pub version: Option<String>,
     pub stuck: Option<String>,
@@ -974,6 +976,7 @@ impl State {
                 self.adding_map = on;
                 self.map_failed = None;
                 if on {
+                    self.slot_guide = false;
                     self.map_slot = self.band.as_ref().map(|(slot, _)| slot.clone());
                     self.notice = None;
                 }
@@ -1370,6 +1373,10 @@ impl State {
                 self.held.clear();
                 vec![Effect::Cell(slot, band)]
             }
+            Message::SlotGuide(open) => {
+                self.slot_guide = open;
+                Vec::new()
+            }
             Message::Held(slot, band, found) => {
                 if self.band.as_ref() != Some(&(slot, band)) { return Vec::new(); }
                 match found {
@@ -1759,14 +1766,6 @@ fn add_failure(w: &Words, why: &str) -> String {
     }
 }
 
-fn admitted_line(w: &Words, report: &serde_json::Value) -> Option<String> {
-    let admitted = report.pointer("/test/admitted")?;
-    let number = |key: &str| admitted.pointer(key).and_then(serde_json::Value::as_u64).unwrap_or_default();
-    let part = |key: &str| format!("{:.0}%", admitted.pointer(key).and_then(serde_json::Value::as_f64).unwrap_or_default() * 100.0);
-    Some(w.with("desk-admitted", &[("count", w.lang().group(number("/count"))), ("checked", w.lang().group(number("/checked"))),
-        ("precision", part("/precision")), ("refused", w.lang().group(number("/refused/count")))]))
-}
-
 pub fn version_name(w: &Words, version: &str) -> String {
     match version.strip_prefix("kamerton-").and_then(|number| number.parse::<u32>().ok()) {
         Some(number) => w.with("desk-kamerton", &[("number", number.to_string())]),
@@ -2000,9 +1999,8 @@ fn map_heading_toned<'a>(version: Option<&str>, title: Option<&str>, beatmap: i6
     let song = title.filter(|said| !said.is_empty()).map(str::to_owned).unwrap_or_else(|| beatmap.to_string());
     let pieces = match version.filter(|said| !said.is_empty()) {
         Some(diff) => vec![
-            ui::piece(diff.to_owned(), theme::SANS_SEMI, size, MUTED),
-            ui::piece(" · ".to_owned(), theme::SANS, size, FAINT),
             ui::piece(song, theme::SANS_SEMI, size, colour),
+            ui::piece(format!("  {diff}"), theme::SANS, (size * 0.92).max(11.0), MUTED),
         ],
         None => vec![ui::piece(song, theme::SANS_SEMI, size, colour)],
     };
@@ -3058,7 +3056,70 @@ fn held_card<'a>(w: &Words, state: &'a State, map: &Held, k: f32) -> Element<'a,
     occupancy::mark(state, card, fresh, 12.0, |person| person.beatmap == Some(map.beatmap_id))
 }
 
+fn slot_guide_view<'a>(w: &Words, slot: &str, k: f32) -> Element<'a, Message> {
+    let close = ui::close_square(Some(Message::SlotGuide(false)), ui::CLOSE_SIDE * k);
+    let head = row![
+        tag(slot, k),
+        container(one_line(skill(w, slot), 15.0 * k, INK, theme::SANS_SEMI)).width(Length::Fill).clip(true),
+        close,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let guide_key = format!("desk-guide-{}", slot.to_ascii_lowercase());
+    let raw = w.t(&guide_key);
+    let parts: Vec<&str> = raw.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let section = |title: String, text_body: String, tone: Color| -> Element<'a, Message> {
+        let fill = ui::faded(ROW);
+        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+        container(column![strong(title, 12.5 * k, tone), words(text_body, 13.0 * k, INK)].spacing(4))
+            .padding([10.0 * k, 12.0 * k])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fill)),
+                border: Border { color: edge, width: 1.0, radius: 10.0.into() },
+                ..container::Style::default()
+            })
+            .into()
+    };
+    let mut body = column![].spacing(8);
+    if let Some(&focus) = parts.first() {
+        body = body.push(section(w.t("desk-guide-focus"), focus.to_owned(), GOOD));
+    }
+    if let Some(&bounds) = parts.get(1) {
+        body = body.push(section(w.t("desk-guide-bounds"), bounds.to_owned(), INK));
+    }
+    if let Some(&avoid) = parts.get(2) {
+        body = body.push(section(w.t("desk-guide-avoid"), avoid.to_owned(), UNSURE));
+    }
+    let common_raw = w.t("desk-guide-common");
+    let mut common_lines = column![strong(w.t("desk-guide-common-title"), 12.5 * k, MUTED)].spacing(5);
+    for line in common_raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        common_lines = common_lines.push(words(format!("— {line}"), 12.5 * k, MUTED));
+    }
+    let common_fill = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.025));
+    let common_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+    let common_box = container(common_lines)
+        .padding([10.0 * k, 12.0 * k])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(common_fill)),
+            border: Border { color: common_edge, width: 1.0, radius: 10.0.into() },
+            ..container::Style::default()
+        });
+    body = body.push(common_box);
+    column![
+        head,
+        scrollable(body).direction(ui::hidden_bar()).height(Length::Fill),
+        line_button_k(w.t("desk-guide-back"), Some(Message::SlotGuide(false)), k),
+    ]
+    .spacing(12)
+    .into()
+}
+
 fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &str, band: usize, k: f32) -> Element<'a, Message> {
+    if state.slot_guide {
+        return slot_guide_view(w, slot, k);
+    }
     let count = count_of(coverage, slot, band);
     let (_, ink) = tone(count);
     let mut list = column![].spacing(8);
@@ -3078,16 +3139,22 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
         line_button_k(w.t("desk-add-map-here"), (!state.posting).then_some(Message::AddingMap(true)), k),
         line_button_k(w.t("desk-label-waiting"), Some(Message::Tab(Tab::Queue)), k),
     ].spacing(8);
-    let title_text = container(one_line(skill(w, slot), 15.0 * k, INK, theme::SANS_SEMI)).width(Length::Fill);
+    let title_text = container(one_line(skill(w, slot), 15.0 * k, INK, theme::SANS_SEMI)).width(Length::Fill).clip(true);
     let mut head_row = row![tag(slot, k), title_text].spacing(8).align_y(Alignment::Center);
-    if let Some(rule) = slot_rule(w, slot) {
-        head_row = head_row.push(ui::explained(rule, 14.0 * k));
+    if slot_rule(w, slot).is_some() {
+        let help_btn = ui::tip(
+            button(container(glyph(Icon::Help, 15.0 * k, MUTED)).center_x(26.0 * k).center_y(26.0 * k))
+                .padding(0)
+                .style(quiet(false, 8.0))
+                .on_press(Message::SlotGuide(true)),
+            w.t("desk-guide-open"),
+        );
+        head_row = head_row.push(help_btn);
     }
-    head_row = head_row.push(band_pill(band_name(w, band), true, k));
     column![
         head_row,
         column![
-            row![strong(w.with("desk-band-count", &[("count", count.to_string())]), 14.0 * k, ink), words(if extra > 0 { format!("+{extra}") } else { String::new() }, 12.0 * k, ink), Space::new().width(Length::Fill), words(w.with("desk-band-need", &[("count", ENOUGH.to_string())]), 12.0 * k, FAINT)].spacing(4).align_y(Alignment::Center),
+            row![strong(w.with("desk-band-count", &[("count", count.to_string())]), 14.0 * k, ink), words(if extra > 0 { format!("+{extra}") } else { String::new() }, 12.0 * k, ink)].spacing(4).align_y(Alignment::Center),
             bar(count as f32 / ENOUGH as f32, ink),
         ].spacing(6),
         crate::glide::brim(scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)).on(Color { a: 1.0, ..workspace::SURFACE }).bottom().high(44.0 * k),
@@ -3235,16 +3302,12 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     ]
     .spacing(10);
     let chosen = state.band.as_ref().map(|(slot, band)| (slot.as_str(), *band));
-    let (label_wide, cell_wide, cell_high, sum_wide) = (176.0 * k, 58.0 * k, 42.0 * k, 52.0 * k);
-    let mut head = row![Space::new().width(label_wide)].spacing(5).align_y(Alignment::Center);
-    for band in 0..desk::BANDS.len() {
-        head = head.push(container(band_pill(band_name(w, band), chosen.is_some_and(|(_, at)| at == band), k)).center_x(cell_wide));
-    }
-    head = head.push(container(tight(w.t("desk-catalog-sum"), 13.0 * k, FAINT)).center_x(sum_wide));
-    let mut grid = column![head].spacing(5);
-    let mut columns = vec![0u32; desk::BANDS.len()];
+    let (label_wide, cell_wide, cell_high, sum_wide) = (168.0 * k, 55.0 * k, 42.0 * k, 48.0 * k);
     let slots = state.catalog_slots();
+    let reserve_slots: Vec<&str> = slots.iter().map(String::as_str).filter(|slot| !desk::SLOTS.contains(slot)).collect();
     let mut folded = Vec::new();
+    let mut columns = vec![0u32; desk::BANDS.len()];
+    let mut rows = column![].spacing(5);
     for slot in slots.iter().map(String::as_str) {
         if state.folded.contains(slot) {
             folded.push(slot);
@@ -3254,7 +3317,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
             continue;
         }
         let on_row = chosen.is_some_and(|(held, _)| held == slot);
-        let label = row![tag(slot, k), container(one_line(skill(w, slot), 12.5 * k, if on_row { INK } else { MUTED }, theme::SANS)).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+        let label = row![tag(slot, k), container(one_line(skill(w, slot), 12.5 * k, if on_row { INK } else { MUTED }, theme::SANS)).width(Length::Fill).clip(true)].spacing(8).align_y(Alignment::Center);
         let label = button(label).padding(0).width(label_wide).style(ui::button_faded(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed).then(|| Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
             border: Border { radius: 6.0.into(), ..Border::default() },
@@ -3282,38 +3345,37 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
             line = line.push(occupancy::mark(state, made.into(), picked, 8.0, |person| person.section == "catalog" && person.slot.as_deref() == Some(slot) && person.band == Some(band)));
         }
         line = line.push(container(strong(group(sum), 14.0 * k, if on_row { INK } else { MUTED })).center_x(sum_wide).center_y(cell_high));
-        grid = grid.push(line);
+        rows = rows.push(line);
     }
+    let reserve_only_folded = !reserve_slots.is_empty()
+        && reserve_slots.iter().all(|slot| state.folded.contains(*slot))
+        && folded.len() == reserve_slots.len();
+    let duel_only_btn = button(tight(w.t("desk-fold-duels-only"), 12.0 * k, if reserve_only_folded { INK } else { MUTED }))
+        .padding([4.0 * k, 10.0 * k])
+        .style(quiet(reserve_only_folded, theme::CONTROL_RADIUS))
+        .on_press(Message::FoldReserve);
+    let mut head = row![container(duel_only_btn).width(label_wide).align_y(Alignment::Center)].spacing(5).align_y(Alignment::Center);
+    for band in 0..desk::BANDS.len() {
+        head = head.push(container(band_pill(band_name(w, band), chosen.is_some_and(|(_, at)| at == band), k)).center_x(cell_wide));
+    }
+    head = head.push(container(tight(w.t("desk-catalog-sum"), 13.0 * k, FAINT)).center_x(sum_wide));
     let mut foot = row![container(words(w.t("desk-catalog-total"), 13.0 * k, FAINT)).width(label_wide)].spacing(5).align_y(Alignment::Center);
     for total in &columns {
         foot = foot.push(container(strong(group(*total), 13.0 * k, MUTED)).center_x(cell_wide).center_y(28.0 * k));
     }
     foot = foot.push(container(strong(group(columns.iter().sum::<u32>()), 13.0 * k, INK)).center_x(sum_wide).center_y(28.0 * k));
-    grid = grid.push(container(foot).id(iced::widget::Id::new("desk-catalog-totals")));
-    let reserve_slots: Vec<&str> = slots.iter().map(String::as_str).filter(|slot| !desk::SLOTS.contains(slot)).collect();
-    let reserve_only_folded = !reserve_slots.is_empty()
-        && reserve_slots.iter().all(|slot| state.folded.contains(*slot))
-        && folded.len() == reserve_slots.len();
-    let duel_only_btn = button(tight(w.t("desk-fold-duels-only"), 12.5 * k, if reserve_only_folded { INK } else { MUTED }))
-        .padding([5.0 * k, 10.0 * k])
-        .style(quiet(reserve_only_folded, theme::CONTROL_RADIUS))
-        .on_press(Message::FoldReserve);
-    let mut strip = row![duel_only_btn].spacing(6).align_y(Alignment::Center);
+    let body_rows = scrollable(rows).direction(ui::hidden_bar()).height(Length::Fill);
+    let mut table_col = column![head, body_rows, container(foot).id(iced::widget::Id::new("desk-catalog-totals"))].spacing(6.0 * k);
     if !reserve_only_folded && !folded.is_empty() {
-        strip = strip.push(container(words(w.t("desk-folded"), 12.5 * k, FAINT)).padding(Padding::ZERO.left(4.0 * k).right(2.0 * k)));
+        let mut strip = row![words(w.t("desk-folded"), 12.5 * k, FAINT)].spacing(6).align_y(Alignment::Center);
         for slot in folded {
             strip = strip.push(button(tag(slot, k)).padding(0).style(|_, _| button::Style::default()).on_press(Message::Fold(slot.to_owned())));
         }
-        strip = strip.push(container(button(tight(w.t("desk-unfold-all"), 12.5 * k, MUTED)).padding([5.0 * k, 9.0 * k]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::UnfoldAll)).padding(Padding::ZERO.left(4.0 * k)));
+        strip = strip.push(button(tight(w.t("desk-unfold-all"), 12.5 * k, MUTED)).padding([4.0 * k, 9.0 * k]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::UnfoldAll));
+        table_col = column![container(strip.wrap().vertical_spacing(4)).width(Length::Fill), table_col].spacing(8.0 * k);
     }
-    let grid = scrollable(grid).direction(scrollable::Direction::Both { vertical: scrollable::Scrollbar::hidden(), horizontal: scrollable::Scrollbar::hidden() }).height(Length::Fill);
-    let strip_bar: Element<'a, Message> = if state.folded.is_empty() || reserve_only_folded {
-        container(strip).height(30.0 * k).width(Length::Fill).align_y(Alignment::Center).into()
-    } else {
-        container(strip.wrap().vertical_spacing(4)).width(Length::Fill).into()
-    };
-    let table = container(column![strip_bar, grid].spacing(10.0 * k))
-        .padding(workspace::INSET).width(Length::Fill).height(Length::Fill).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
+    let table = container(table_col)
+        .padding([14.0 * k, workspace::INSET]).width(Length::Fill).height(Length::Fill).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
     let (aside, tall): (Element<'a, Message>, bool) = if state.adding_map {
         (add_map_view(w, state, k), true)
     } else {
@@ -3467,8 +3529,33 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
         figure(w.lang().group(people), INK, w.t("desk-verified")),
     ]
     .spacing(10);
-    let figures = match admitted_line(w, report) {
-        Some(line) => column![figures, words(line, 13.0 * k, FAINT)].spacing(8),
+    let mini_figure = |value: String, colour: Color, label: String| -> Element<'a, Message> {
+        let fill = ui::faded(ROW);
+        let edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.05));
+        container(column![bold(value, 18.0 * k, colour), words(label, 12.0 * k, FAINT)].spacing(2))
+            .padding([10.0 * k, 14.0 * k])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fill)),
+                border: Border { color: edge, width: 1.0, radius: 11.0.into() },
+                ..container::Style::default()
+            })
+            .into()
+    };
+    let figures = match report.pointer("/test/admitted") {
+        Some(admitted) => {
+            let count = admitted.pointer("/count").and_then(serde_json::Value::as_u64).unwrap_or_default();
+            let checked = admitted.pointer("/checked").and_then(serde_json::Value::as_u64).unwrap_or_default();
+            let refused = admitted.pointer("/refused/count").and_then(serde_json::Value::as_u64).unwrap_or_default();
+            let (prec_text, prec_colour) = percent(admitted.pointer("/precision").and_then(serde_json::Value::as_f64));
+            let sub = row![
+                mini_figure(format!("{} / {}", w.lang().group(count), w.lang().group(checked)), INK, w.t("desk-admitted-count")),
+                mini_figure(prec_text, prec_colour, w.t("desk-admitted-precision")),
+                mini_figure(w.lang().group(refused), MUTED, w.t("desk-admitted-refused")),
+            ]
+            .spacing(10);
+            column![figures, sub].spacing(10)
+        }
         None => column![figures],
     };
     let cell = |said: String, colour: Color| -> Element<'a, Message> { container(tight(said, 16.0 * k, colour)).width(96.0 * k).align_x(iced::alignment::Horizontal::Right).into() };
@@ -3657,7 +3744,7 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
         let counter_colour = if all_out { FAINT } else if complete { GOOD } else { MUTED };
         let mut meta = row![
             player_face(&who, batch.author.as_ref().and_then(|author| author.osu_id), 18.0 * k),
-            container(one_line(if when.is_empty() { who } else { format!("{who} · {when}") }, 12.0 * k, FAINT, theme::SANS)).width(Length::Fill).clip(true),
+            container(one_line(if when.is_empty() { who } else { format!("{who}, {when}") }, 12.0 * k, FAINT, theme::SANS)).width(Length::Fill).clip(true),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -3942,16 +4029,13 @@ fn journal_row<'a>(w: &Words, state: &'a State, entry: &desk::Entry, open: bool,
                 (_, Some(to)) => line = line.push(tag(&to, k)),
                 _ => {}
             }
-            let title = about.map(|found| found.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| format!("#{id}"));
-            let named = match about.map(|found| found.version.clone()).filter(|version| !version.is_empty()) {
-                Some(version) => format!("{version} · {title}"),
-                None => title,
-            };
-            line.push(one_line(named, 14.0 * k, INK, theme::SANS)).into()
+            let title = about.map(|found| found.title.as_str()).filter(|title| !title.is_empty());
+            let version = about.map(|found| found.version.as_str()).filter(|version| !version.is_empty());
+            line.push(container(map_heading(version, title, id, 14.0 * k)).width(Length::Fill).clip(true)).into()
         }
         None => strong(did(w, state, entry), 14.0 * k, INK),
     };
-    let mut text = column![headline, words(meta.join(" · "), 12.0 * k, FAINT)].spacing(3).width(Length::Fill);
+    let mut text = column![headline, words(meta.join(", "), 12.0 * k, FAINT)].spacing(3).width(Length::Fill);
     if !entry.reason.trim().is_empty() {
         text = text.push(words(w.with("desk-quoted", &[("text", entry.reason.trim().to_owned())]), 13.0 * k, MUTED));
     }
@@ -5018,5 +5102,19 @@ mod tests {
             }],
         }];
         assert!(cached.wanted().is_empty(), "cached server metadata needs no mirror call");
+
+        // Slot guide opens/closes cleanly and every duel + reserve slot has 3 guide sections in both languages
+        cached.update(Message::SlotGuide(true), &w);
+        assert!(cached.slot_guide);
+        cached.update(Message::AddingMap(true), &w);
+        assert!(!cached.slot_guide);
+        for lang in [crate::lang::Lang::Ru, crate::lang::Lang::En] {
+            let words = Words::new(lang);
+            for slot in desk::SLOTS.into_iter().chain(RESERVE) {
+                let raw = words.t(&format!("desk-guide-{}", slot.to_ascii_lowercase()));
+                let lines: Vec<_> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                assert_eq!(lines.len(), 3, "slot guide for {slot} must have 3 sections");
+            }
+        }
     }
 }

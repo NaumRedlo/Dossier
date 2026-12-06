@@ -1864,7 +1864,8 @@ fn map_heading_toned<'a>(version: Option<&str>, title: Option<&str>, beatmap: i6
     let song = title.filter(|said| !said.is_empty()).map(str::to_owned).unwrap_or_else(|| beatmap.to_string());
     let pieces = match version.filter(|said| !said.is_empty()) {
         Some(diff) => vec![
-            ui::piece(format!("[{diff}] "), theme::SANS_SEMI, size, MUTED),
+            ui::piece(diff.to_owned(), theme::SANS_SEMI, size, MUTED),
+            ui::piece(" · ".to_owned(), theme::SANS, size, FAINT),
             ui::piece(song, theme::SANS_SEMI, size, colour),
         ],
         None => vec![ui::piece(song, theme::SANS_SEMI, size, colour)],
@@ -1915,13 +1916,12 @@ fn reason_colour(task: &Task) -> Color {
 fn filter_tile<'a>(label: String, count: usize, on: bool, press: Message, k: f32) -> Element<'a, Message> {
     let badge = tight(count.to_string(), 12.0 * k, if on { INK } else if count > 0 { FAINT } else { Color::from_rgba(1.0, 1.0, 1.0, 0.25) });
     let inside = row![
-        one_line(label, 13.0 * k, if on { INK } else { MUTED }, if on { theme::SANS_SEMI } else { theme::SANS }),
-        Space::new().width(Length::Fill),
+        container(one_line(label, 12.5 * k, if on { INK } else { MUTED }, if on { theme::SANS_SEMI } else { theme::SANS })).width(Length::Fill),
         badge,
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    button(container(inside).padding([0.0, 10.0 * k]).width(Length::Fill).center_y(32.0 * k))
+    button(container(inside).padding([0.0, 9.0 * k]).width(Length::Fill).center_y(32.0 * k))
         .width(Length::Fill)
         .padding(0)
         .style(ui::button_faded(move |_, status| {
@@ -2074,7 +2074,7 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
         border: Border { color: range_border, width: 1.0, radius: 10.0.into() },
         ..container::Style::default()
     });
-    let aside = container(column![filters, ranges, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(10)).padding(14).width(330.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
+    let aside = container(column![filters, ranges, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(10)).padding(14).width(344.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     let detail: Element<'a, Message> = match state.task() {
         Some(task) => task_detail(w, state, task, k, wide),
         None => container(words(w.t(if state.loading { "desk-loading" } else { "desk-queue-empty" }), 14.0, FAINT)).padding(20).width(Length::Fill).into(),
@@ -2708,12 +2708,14 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
         line_button_k(w.t("desk-add-map-here"), (!state.posting).then_some(Message::AddingMap(true)), k),
         line_button_k(w.t("desk-label-waiting"), Some(Message::Tab(Tab::Queue)), k),
     ].spacing(8);
-    let title_cell: Element<'a, Message> = match slot_rule(w, slot) {
-        Some(rule) => ui::told(heading_k(k, skill(w, slot)), rule, 14.0 * k),
-        None => heading_k(k, skill(w, slot)),
-    };
+    let title_text = container(one_line(skill(w, slot), 15.0 * k, INK, theme::SANS_SEMI)).width(Length::Fill);
+    let mut head_row = row![tag(slot, k), title_text].spacing(8).align_y(Alignment::Center);
+    if let Some(rule) = slot_rule(w, slot) {
+        head_row = head_row.push(ui::explained(rule, 14.0 * k));
+    }
+    head_row = head_row.push(band_pill(band_name(w, band), true, k));
     column![
-        row![tag(slot, k), container(title_cell).width(Length::Fill), band_pill(band_name(w, band), true, k)].spacing(8).align_y(Alignment::Center),
+        head_row,
         column![
             row![strong(w.with("desk-band-count", &[("count", count.to_string())]), 14.0 * k, ink), words(if extra > 0 { format!("+{extra}") } else { String::new() }, 12.0 * k, ink), Space::new().width(Length::Fill), words(w.with("desk-band-need", &[("count", ENOUGH.to_string())]), 12.0 * k, FAINT)].spacing(4).align_y(Alignment::Center),
             bar(count as f32 / ENOUGH as f32, ink),
@@ -2745,7 +2747,7 @@ fn gaps_view<'a>(w: &Words, state: &State, coverage: &desk::Coverage, k: f32) ->
             let amount = container(bold(count.to_string(), 14.0 * k, ink)).center_x(34.0 * k).center_y(26.0 * k).style(move |_| container::Style {
                 background: Some(Background::Color(amount_fill)), border: Border { radius: 7.0.into(), ..Border::default() }, ..container::Style::default()
             });
-            let inside = row![tag(slot, k), band_pill(band_name(w, band), false, k), container(words(skill(w, slot), 13.0 * k, MUTED)).width(Length::Fill).clip(true), amount].spacing(8).align_y(Alignment::Center);
+            let inside = row![tag(slot, k), band_pill(band_name(w, band), false, k), container(one_line(skill(w, slot), 13.0 * k, MUTED, theme::SANS)).width(Length::Fill).clip(true), amount].spacing(8).align_y(Alignment::Center);
             list = list.push(button(container(inside).padding([6.0 * k, 8.0 * k]).width(Length::Fill)).padding(0).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::Band(slot.to_owned(), band)));
         }
         body = body.push(list);
@@ -2789,7 +2791,8 @@ fn add_map_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message>
     let unranked = about.is_some_and(|found| !found.status.is_empty() && found.status != "ranked");
     let nominal = about.and_then(|found| found.stars);
     let too_hard = nominal.is_some_and(|stars| stars > desk::TOP);
-    let too_easy = nominal.is_some_and(|stars| stars < desk::BANDS[0]) && state.map_slot.as_deref().is_some_and(|slot| !slot.starts_with("DT"));
+    let too_easy = nominal.is_some_and(|stars| stars < desk::BANDS[0])
+        && state.map_slot.as_deref().is_some_and(|slot| !slot.starts_with("DT") && !slot.starts_with("HR"));
     let ready = beatmap.is_some() && !foreign && !too_hard && !state.posting;
     let field = text_input(&w.t("desk-map-link-hint"), &state.map_link)
         .on_input(Message::MapLink)
@@ -2862,7 +2865,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     ]
     .spacing(10);
     let chosen = state.band.as_ref().map(|(slot, band)| (slot.as_str(), *band));
-    let (label_wide, cell_wide, cell_high, sum_wide) = (150.0 * k, 58.0 * k, 42.0 * k, 52.0 * k);
+    let (label_wide, cell_wide, cell_high, sum_wide) = (176.0 * k, 58.0 * k, 42.0 * k, 52.0 * k);
     let mut head = row![Space::new().width(label_wide)].spacing(5).align_y(Alignment::Center);
     for band in 0..desk::BANDS.len() {
         head = head.push(container(band_pill(band_name(w, band), chosen.is_some_and(|(_, at)| at == band), k)).center_x(cell_wide));
@@ -2881,7 +2884,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
             continue;
         }
         let on_row = chosen.is_some_and(|(held, _)| held == slot);
-        let label = row![tag(slot, k), words(skill(w, slot), 13.0 * k, if on_row { INK } else { MUTED })].spacing(8).align_y(Alignment::Center);
+        let label = row![tag(slot, k), container(one_line(skill(w, slot), 12.5 * k, if on_row { INK } else { MUTED }, theme::SANS)).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
         let label = button(label).padding(0).width(label_wide).style(ui::button_faded(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed).then(|| Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
             border: Border { radius: 6.0.into(), ..Border::default() },
@@ -2926,9 +2929,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         .style(quiet(reserve_only_folded, theme::CONTROL_RADIUS))
         .on_press(Message::FoldReserve);
     let mut strip = row![duel_only_btn].spacing(6).align_y(Alignment::Center);
-    if reserve_only_folded {
-        strip = strip.push(words(w.with("desk-folded-reserve", &[("count", folded.len().to_string())]), 12.5 * k, FAINT));
-    } else if !folded.is_empty() {
+    if !reserve_only_folded && !folded.is_empty() {
         strip = strip.push(container(words(w.t("desk-folded"), 12.5 * k, FAINT)).padding(Padding::ZERO.left(4.0 * k).right(2.0 * k)));
         for slot in folded {
             strip = strip.push(button(tag(slot, k)).padding(0).style(|_, _| button::Style::default()).on_press(Message::Fold(slot.to_owned())));
@@ -3028,26 +3029,24 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
     ]
     .spacing(8)]
     .spacing(8);
-    if let Some(active) = &state.training {
-        general = general.push(status_banner(
-            w.t(if active.disconnected { "desk-training-reconnecting" } else { "desk-training-server" }),
-            if active.disconnected { UNSURE } else { MUTED },
-            Some(Message::TrainingFocus),
-            k,
-        ));
-    } else if let Some(version) = &state.training_done {
-        general = general.push(status_banner(
-            w.with("desk-training-done", &[("version", version_name(w, version))]),
-            GOOD,
-            Some(Message::Version(version.clone())),
-            k,
-        ));
-    } else if let Some(error) = &state.training_failed {
-        general = general.push(status_banner(w.with("desk-training-failed", &[("error", error.clone())]), BAD, None, k));
-    } else if state.training_lost {
-        general = general.push(status_banner(w.t("desk-training-lost"), BAD, None, k));
-    } else if state.nothing_new {
-        general = general.push(status_banner(w.t("desk-nothing-new"), FAINT, None, k));
+    if let Some(active) = state.training.as_ref().filter(|active| active.disconnected) {
+        let _ = active;
+        general = general.push(status_banner(w.t("desk-training-reconnecting"), UNSURE, Some(Message::TrainingFocus), k));
+    } else if state.training.is_none() {
+        if let Some(version) = &state.training_done {
+            general = general.push(status_banner(
+                w.with("desk-training-done", &[("version", version_name(w, version))]),
+                GOOD,
+                Some(Message::Version(version.clone())),
+                k,
+            ));
+        } else if let Some(error) = &state.training_failed {
+            general = general.push(status_banner(w.with("desk-training-failed", &[("error", error.clone())]), BAD, None, k));
+        } else if state.training_lost {
+            general = general.push(status_banner(w.t("desk-training-lost"), BAD, None, k));
+        } else if state.nothing_new {
+            general = general.push(status_banner(w.t("desk-nothing-new"), FAINT, None, k));
+        }
     }
     let aside = container(column![scrollable(list).direction(ui::hidden_bar()).height(Length::Fill), general].spacing(12)).padding(18).width(300.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     if let Some(active) = state.training.as_ref().filter(|_| state.training_selected) {
@@ -3410,7 +3409,7 @@ fn journal_row<'a>(w: &Words, state: &'a State, entry: &desk::Entry, open: bool,
             }
             let title = about.map(|found| found.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| format!("#{id}"));
             let named = match about.map(|found| found.version.clone()).filter(|version| !version.is_empty()) {
-                Some(version) => format!("[{version}] {title}"),
+                Some(version) => format!("{version} · {title}"),
                 None => title,
             };
             line.push(one_line(named, 14.0 * k, INK, theme::SANS)).into()

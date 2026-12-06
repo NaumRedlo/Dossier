@@ -380,17 +380,13 @@ impl<'a, Message: 'a> From<Edged<'a, Message>> for Element<'a, Message> {
     }
 }
 
-pub const BRIM: f32 = 26.0;
+const BRIM: f32 = 26.0;
 
 const BRIM_SOON: f32 = 8.0;
 const BRIM_STOPS: [(f32, f32); 7] = [(0.0, 1.0), (0.12, 0.995), (0.28, 0.90), (0.46, 0.70), (0.64, 0.44), (0.82, 0.16), (1.0, 0.0)];
 
 pub fn brim_strength(under: f32) -> f32 {
     (under.abs() / BRIM_SOON).clamp(0.0, 1.0)
-}
-
-pub fn draw_brim(renderer: &mut Renderer, top: Rectangle, colour: iced::Color, k: f32) {
-    draw_edge(renderer, top, colour, k, false);
 }
 
 pub fn draw_edge(renderer: &mut Renderer, edge: Rectangle, colour: iced::Color, k: f32, rising: bool) {
@@ -411,7 +407,7 @@ pub struct Brim<'a, Message> {
     fade: f32,
     foot: bool,
     high: f32,
-    header: bool,
+    top: bool,
 }
 
 #[derive(Debug, Default)]
@@ -421,22 +417,17 @@ struct BrimState {
 }
 
 pub fn brim<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Brim<'a, Message> {
-    Brim { content: content.into(), colour: crate::ui::page_ground(), fade: crate::ui::fade(), foot: false, high: BRIM, header: false }
+    Brim { content: content.into(), colour: crate::ui::page_ground(), fade: crate::ui::fade(), foot: false, high: BRIM, top: false }
 }
 
 impl<Message> Brim<'_, Message> {
-    pub fn header(mut self) -> Self {
-        self.header = true;
-        self.high = 100.0;
-        self
-    }
-
     pub fn on(mut self, colour: iced::Color) -> Self {
         self.colour = colour;
+        self.top = true;
         self
     }
 
-    pub fn both(mut self) -> Self {
+    pub fn bottom(mut self) -> Self {
         self.foot = true;
         self
     }
@@ -451,11 +442,7 @@ pub fn ahead(viewport: f32, content: f32, under: f32) -> f32 {
     (content - viewport - under).max(0.0)
 }
 
-struct Scrolled(Option<(f32, f32, f32)>, Option<Rectangle>);
-
-fn moves_page_header(page: Rectangle, scroll: Rectangle) -> bool {
-    scroll.width >= page.width * 0.8 && scroll.y <= page.y + 120.0
-}
+struct Scrolled(Option<(f32, f32, f32)>);
 
 impl Operation for Scrolled {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
@@ -463,7 +450,6 @@ impl Operation for Scrolled {
     }
 
     fn scrollable(&mut self, _: Option<&iced::widget::Id>, bounds: Rectangle, content: Rectangle, translation: Vector, _: &mut dyn operation::Scrollable) {
-        if self.1.is_some_and(|page| !moves_page_header(page, bounds)) { return; }
         let area = bounds.width * bounds.height;
         if self.0.is_none_or(|(kept, _, _)| area > kept) {
             self.0 = Some((area, translation.y, ahead(bounds.height, content.height, translation.y)));
@@ -513,7 +499,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Brim<'_, Message> {
     ) {
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
         if let iced::Event::Window(iced::window::Event::RedrawRequested(_)) = event {
-            let mut found = Scrolled(None, self.header.then_some(layout.bounds()));
+            let mut found = Scrolled(None);
             self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, &mut found);
             let (_, under, ahead) = found.0.unwrap_or((0.0, 0.0, 0.0));
             let state = tree.state.downcast_mut::<BrimState>();
@@ -531,18 +517,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Brim<'_, Message> {
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<BrimState>();
         let high = self.high.min(bounds.height);
-        let top = brim_strength(state.under) * self.fade;
-        if self.header {
-            if top > 0.003 {
-                use iced::advanced::Renderer as _;
-                let shade = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                    .add_stop(0.0, iced::Color { a: top * 0.94, ..self.colour })
-                    .add_stop(0.6, iced::Color { a: top * 0.94, ..self.colour })
-                    .add_stop(1.0, iced::Color { a: 0.0, ..self.colour });
-                renderer.fill_quad(renderer::Quad { bounds: Rectangle { height: high, ..bounds }, ..renderer::Quad::default() }, iced::Background::Gradient(shade.into()));
-            }
-        } else {
-            draw_brim(renderer, Rectangle { y: bounds.y - 1.0, height: high + 1.0, ..bounds }, self.colour, top);
+        if self.top {
+            draw_edge(renderer, Rectangle { height: high, ..bounds }, self.colour, brim_strength(state.under) * self.fade, false);
         }
         if self.foot {
             draw_edge(renderer, Rectangle { y: bounds.y + bounds.height - high, height: high + 1.0, ..bounds }, self.colour, brim_strength(state.ahead) * self.fade, true);
@@ -570,14 +546,6 @@ impl<'a, Message: 'a> From<Brim<'a, Message>> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn inner_columns_and_tables_do_not_dim_the_page_header() {
-        let page = Rectangle { x: 0.0, y: 0.0, width: 1000.0, height: 700.0 };
-        assert!(moves_page_header(page, Rectangle { x: 80.0, y: 80.0, width: 900.0, height: 600.0 }));
-        assert!(!moves_page_header(page, Rectangle { x: 400.0, y: 80.0, width: 580.0, height: 600.0 }));
-        assert!(!moves_page_header(page, Rectangle { x: 80.0, y: 200.0, width: 900.0, height: 450.0 }));
-    }
 
     #[test]
     fn the_top_edge_fades_only_once_something_has_scrolled_under_it() {

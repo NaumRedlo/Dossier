@@ -207,23 +207,60 @@ fn rounded(x: f32, y: f32, wide: f32, high: f32, radius: f32) -> Option<tiny_ski
     path.finish()
 }
 
+pub(crate) fn decode_avatar(encoded: &[u8]) -> Option<Pixmap> {
+    if encoded.len() < 8 || encoded.len() > crate::PROFILE_AVATAR_MAX_BYTES * 2 {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(encoded));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    if info.width == 0 || info.width > 256 || info.width != info.height {
+        return None;
+    }
+    let edge = info.width;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let out = reader.next_frame(&mut buf).ok()?;
+    let raw = &buf[..out.buffer_size()];
+    let mut photo = Pixmap::new(edge, edge)?;
+    match out.color_type {
+        png::ColorType::Rgba => {
+            for (dst, px) in photo.pixels_mut().iter_mut().zip(raw.chunks_exact(4)) {
+                *dst = tiny_skia::ColorU8::from_rgba(px[0], px[1], px[2], px[3]).premultiply();
+            }
+        }
+        png::ColorType::Rgb => {
+            for (dst, px) in photo.pixels_mut().iter_mut().zip(raw.chunks_exact(3)) {
+                *dst = tiny_skia::ColorU8::from_rgba(px[0], px[1], px[2], 255).premultiply();
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for (dst, px) in photo.pixels_mut().iter_mut().zip(raw.chunks_exact(2)) {
+                *dst = tiny_skia::ColorU8::from_rgba(px[0], px[0], px[0], px[1]).premultiply();
+            }
+        }
+        png::ColorType::Grayscale => {
+            for (dst, &v) in photo.pixels_mut().iter_mut().zip(raw.iter()) {
+                *dst = tiny_skia::ColorU8::from_rgba(v, v, v, 255).premultiply();
+            }
+        }
+        _ => return None,
+    }
+    Some(photo)
+}
+
 impl Canvas {
-    pub fn avatar(&mut self, x: f32, y: f32, side: f32, rgba: &[u8]) {
-        let edge = crate::PROFILE_AVATAR_SIDE;
-        if rgba.len() != (edge * edge * 4) as usize {
-            return;
-        }
-        let Some(mut photo) = Pixmap::new(edge, edge) else { return };
-        for (out, pixel) in photo.pixels_mut().iter_mut().zip(rgba.chunks_exact(4)) {
-            *out = tiny_skia::ColorU8::from_rgba(pixel[0], pixel[1], pixel[2], pixel[3]).premultiply();
-        }
+    pub fn avatar(&mut self, x: f32, y: f32, side: f32, encoded: &[u8]) {
+        let Some(photo) = decode_avatar(encoded) else { return };
+        let edge = photo.width();
         let size = (side * self.scale).round().max(1.0) as u32;
         let Some(mut round) = Pixmap::new(size, size) else { return };
         let ratio = size as f32 / edge as f32;
-        let sampled = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
+        let sampled = PixmapPaint { quality: FilterQuality::Bicubic, ..PixmapPaint::default() };
         round.draw_pixmap(0, 0, photo.as_ref(), &sampled, Transform::from_scale(ratio, ratio), None);
-        let radius = size as f32 / 2.0;
-        let Some(circle) = PathBuilder::from_circle(radius, radius, radius) else { return };
+        let center = size as f32 / 2.0;
+        let radius = (center - 0.5).max(0.5);
+        let Some(circle) = PathBuilder::from_circle(center, center, radius) else { return };
         let Some(mut mask) = tiny_skia::Mask::new(size, size) else { return };
         mask.fill_path(&circle, FillRule::Winding, true, Transform::identity());
         round.apply_mask(&mask);

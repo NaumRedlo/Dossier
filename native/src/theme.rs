@@ -60,8 +60,8 @@ mod secondary_contrast {
     }
 }
 
-pub const RAISED: Color = Color::from_rgba(0.051, 0.02, 0.031, 0.55);
-pub const SUNK: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.4844);
+pub const RAISED: Color = workspace::PANEL;
+pub const SUNK: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.42);
 pub const LINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.0154);
 pub const LINE_HIGH: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.0392);
 pub const ACCENT_SOFT: Color = Color::from_rgba(0.886, 0.282, 0.282, 0.0392);
@@ -253,21 +253,29 @@ pub fn primary(_: &Theme, status: button::Status) -> button::Style {
 pub fn quiet(_: &Theme, status: button::Status) -> button::Style {
     match status {
         button::Status::Hovered => plain(Some(workspace::HOVER), INK, Color::TRANSPARENT),
-        button::Status::Pressed => plain(Some(workspace::ITEM), INK, Color::TRANSPARENT),
-        button::Status::Disabled => plain(None, FAINT, Color::TRANSPARENT),
-        button::Status::Active => plain(None, MUTED, Color::TRANSPARENT),
+        button::Status::Pressed => plain(Some(workspace::PANEL), INK, Color::TRANSPARENT),
+        button::Status::Disabled => plain(Some(workspace::PANEL), FAINT, Color::TRANSPARENT),
+        button::Status::Active => plain(Some(workspace::ITEM), INK, Color::TRANSPARENT),
     }
 }
 
 pub fn choice(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let edge = match (on, status) {
             (true, _) => ACCENT,
             (false, button::Status::Hovered) => LINE_HIGH,
             _ => LINE,
         };
+        let fill = if on {
+            ACCENT_SOFT
+        } else if lit {
+            workspace::HOVER
+        } else {
+            workspace::ITEM
+        };
         button::Style {
-            background: Some(Background::Color(if on { ACCENT_SOFT } else { SUNK })),
+            background: Some(Background::Color(fill)),
             text_color: INK,
             border: border(edge, CARD_RADIUS),
             shadow: Shadow::default(),
@@ -358,12 +366,12 @@ pub const MOD_EASY: Color = color!(0x7ac65c);
 pub const MOD_AUTO: Color = color!(0x5694d6);
 pub const MOD_OTHER: Color = color!(0x9668ce);
 
-pub const SCRIM: Color = Color::from_rgba(0.027, 0.012, 0.016, 0.72);
-pub const ROOM_GROUND: Color = color!(0x0c0507);
+pub const SCRIM: Color = Color::from_rgba(0.02, 0.017, 0.019, 0.72);
+pub const ROOM_GROUND: Color = Color::from_rgb(0.048, 0.042, 0.045);
 pub const ROOM_PICKED: Color = Color::from_rgb(0.131, 0.046, 0.053);
-pub const CINEMA_SCRIM: Color = Color::from_rgba(0.012, 0.006, 0.009, 1.0);
-pub const DEEP_SCRIM: Color = Color::from_rgba(0.016, 0.008, 0.011, 0.92);
-pub const CHIP: Color = Color::from_rgba(0.027, 0.012, 0.016, 0.72);
+pub const CINEMA_SCRIM: Color = Color::from_rgba(0.012, 0.010, 0.011, 1.0);
+pub const DEEP_SCRIM: Color = Color::from_rgba(0.016, 0.014, 0.015, 0.92);
+pub const CHIP: Color = Color::from_rgba(0.028, 0.024, 0.026, 0.72);
 
 pub const FRAME_W: f32 = 108.0;
 pub const FRAME_H: f32 = 61.0;
@@ -418,7 +426,7 @@ pub fn frame(chosen: bool, lit: bool) -> impl Fn(&Theme, button::Status) -> butt
             Border { radius: FRAME_RADIUS.into(), ..Border::default() }
         };
         button::Style {
-            background: Some(Background::Color(if lit { Color::from_rgb(0.09, 0.07, 0.08) } else { Color::from_rgb(0.04, 0.02, 0.03) })),
+            background: Some(Background::Color(if lit { workspace::TILE_HOVER } else { workspace::PANEL })),
             text_color: INK,
             border: edge,
             shadow: Shadow::default(),
@@ -562,7 +570,7 @@ pub fn small(theme: &Theme, status: button::Status) -> button::Style {
 pub fn glyph(_: &Theme, status: button::Status) -> button::Style {
     let background = match status {
         button::Status::Hovered => workspace::HOVER,
-        button::Status::Pressed => GLASS_PICKED,
+        button::Status::Pressed => workspace::ITEM,
         _ => Color::TRANSPARENT,
     };
     button::Style {
@@ -602,13 +610,13 @@ pub fn ghost(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-pub const SLAB_SOLID: Color = Color::from_rgb(0.055, 0.025, 0.033);
-pub const GLASS: Color = Color::from_rgba(0.051, 0.02, 0.031, 0.66);
-pub const GLASS_LIT: Color = Color::from_rgba(0.075, 0.03, 0.043, 0.78);
+pub const SLAB_SOLID: Color = Color::from_rgb(0.055, 0.048, 0.052);
+pub const GLASS: Color = Color::from_rgba(0.055, 0.048, 0.052, 0.66);
+pub const GLASS_LIT: Color = Color::from_rgba(0.11, 0.098, 0.103, 0.78);
 pub const GLASS_EDGE: Color = Color::TRANSPARENT;
 pub const GLASS_EDGE_LIT: Color = Color::TRANSPARENT;
 pub const GLASS_PICKED: Color = Color::from_rgba(0.231, 0.071, 0.086, 0.82);
-pub const GROUND_VEIL: Color = Color::from_rgba(0.051, 0.02, 0.031, 0.88);
+pub const GROUND_VEIL: Color = Color::from_rgba(0.035, 0.030, 0.033, 0.86);
 
 pub fn slab(_: &Theme) -> container::Style {
     container::Style {
@@ -624,7 +632,7 @@ pub fn switch_row() -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(Color { a: if lit { 0.82 } else { 0.62 }, ..GLASS })),
+            background: Some(Background::Color(if lit { workspace::TILE_HOVER } else { workspace::PANEL })),
             text_color: INK,
             border: border(if lit { GLASS_EDGE_LIT } else { GLASS_EDGE }, 12.0),
             shadow: Shadow::default(),
@@ -692,10 +700,16 @@ pub fn small_hot(_: &Theme, status: button::Status) -> button::Style {
 pub fn corner(bad: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let edge = if bad { Color::from_rgba(0.886, 0.282, 0.282, 0.22) } else { Color::from_rgba(1.0, 1.0, 1.0, 0.06) };
-        let ground = if bad { Color::from_rgba(0.18, 0.05, 0.06, 1.0) } else { Color::from_rgba(0.047, 0.02, 0.027, 1.0) };
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = if bad {
+            if lit { Color::from_rgba(0.24, 0.09, 0.10, 0.96) } else { Color::from_rgba(0.18, 0.05, 0.06, 0.96) }
+        } else if lit {
+            workspace::HOVER
+        } else {
+            workspace::ITEM
+        };
         button::Style {
-            background: Some(Background::Color(if lit { Color { r: ground.r + 0.06, g: ground.g + 0.04, b: ground.b + 0.04, a: 1.0 } } else { ground })),
+            background: Some(Background::Color(fill)),
             text_color: INK,
             border: border(edge, 8.0),
             shadow: Shadow::default(),
@@ -707,7 +721,7 @@ pub fn corner(bad: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 pub fn notification(hovered: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let mut style = bubble(theme);
-        style.background = Some(Background::Color(Color::from_rgba(0.075, 0.035, 0.05, if hovered { 0.92 } else { 0.8 })));
+        style.background = Some(Background::Color(Color::from_rgba(0.055, 0.048, 0.052, if hovered { 0.92 } else { 0.82 })));
         style.border = border(Color::from_rgba(1.0, 1.0, 1.0, if hovered { 0.18 } else { 0.1 }), CARD_RADIUS);
         style.shadow = Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.28), offset: iced::Vector::new(0.0, 5.0), blur_radius: 16.0 };
         style
@@ -718,7 +732,7 @@ pub fn notice_action(primary: bool) -> impl Fn(&Theme, button::Status) -> button
     move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.22 } else { 0.0 }))),
+            background: Some(Background::Color(if lit { workspace::HOVER } else { Color::TRANSPARENT })),
             text_color: if primary || lit { INK } else { MUTED },
             border: border(Color::TRANSPARENT, 6.0),
             ..button::Style::default()
@@ -766,7 +780,7 @@ pub fn badge_of(colour: Color) -> impl Fn(&Theme) -> container::Style {
 pub fn asking(_: &Theme) -> container::Style {
     container::Style {
         text_color: None,
-        background: Some(Background::Color(color!(0x170e11))),
+        background: Some(Background::Color(Color::from_rgba(0.055, 0.048, 0.052, 0.94))),
         border: border(Color::from_rgba(1.0, 1.0, 1.0, 0.06), CARD_RADIUS),
         shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.55), offset: iced::Vector::new(0.0, 24.0), blur_radius: 60.0 },
         snap: true,
@@ -815,7 +829,7 @@ pub fn screen_bare(_: &Theme) -> container::Style {
 pub fn stage(_: &Theme) -> container::Style {
     container::Style {
         text_color: None,
-        background: Some(Background::Color(color!(0x0c0507))),
+        background: Some(Background::Color(Color::from_rgba(0.042, 0.037, 0.040, 0.94))),
         border: border(Color::from_rgba(1.0, 1.0, 1.0, 0.05), CARD_RADIUS),
         shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.6), offset: iced::Vector::new(0.0, 30.0), blur_radius: 80.0 },
         snap: true,
@@ -825,7 +839,7 @@ pub fn stage(_: &Theme) -> container::Style {
 pub fn bubble(_: &Theme) -> container::Style {
     container::Style {
         text_color: None,
-        background: Some(Background::Color(Color::from_rgba(0.047, 0.02, 0.027, 0.97))),
+        background: Some(Background::Color(Color::from_rgba(0.045, 0.040, 0.043, 0.92))),
         border: border(Color::from_rgba(1.0, 1.0, 1.0, 0.06), 10.0),
         shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.45), offset: iced::Vector::new(0.0, 8.0), blur_radius: 24.0 },
         snap: true,

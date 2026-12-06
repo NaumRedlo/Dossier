@@ -1,5 +1,11 @@
 # The duel system of Dossier and the 1984 bot
 
+## Choosing a game client
+
+Select osu!stable or osu!lazer before joining the rated queue. The server pairs players within the selected client. Direct invitations also identify the client. A server that predates client selection offers only the stable queue.
+
+For a lazer duel, create a realtime multiplayer room in osu!lazer. Both players submit the same official room link in Dossier. The host sets the selected beatmap and required mods in lazer. Dossier checks the official room events and scores. The stable room continues to use Bancho.
+
 ## Current behaviour: 7 November 2026
 
 The model learns from OWC, user collections and balance reviewers' decisions. The published version assesses new maps from mirrors separately from the catalogue. A nine-slot pool takes seven maps from the catalogue and up to two that Kamerton found among new ranked maps, only in slots where its auto admission is open; if the found maps do not fit the corridor, the generator takes one, then none, and builds the pool from the catalogue alone. New maps are not admitted to the catalogue automatically and do not become training labels. Training maps, maps already in the catalogue and quarantined maps are excluded from the new source.

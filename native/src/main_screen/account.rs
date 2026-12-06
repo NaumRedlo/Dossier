@@ -38,7 +38,7 @@ impl Main {
     }
 
     pub fn has_telegram(&self) -> bool {
-        self.account.as_ref().is_none_or(|me| me.telegram)
+        self.signed_in() && self.account.as_ref().is_some_and(|me| me.telegram)
     }
 
     pub(super) fn sign_in_layer(&self) -> Element<'_, Message> {
@@ -46,17 +46,15 @@ impl Main {
             return Space::new().width(Length::Fill).height(Length::Fill).into();
         }
         let w = &self.words;
-        let linking = matches!(self.pairing, Pairing::Linking { .. });
+        let linking = self.signed_in();
         let (title, how) = if linking { ("link-telegram", "link-telegram-how") } else { ("sign-in", "sign-in-how") };
         let mut left = column![ui::title(w.t(title)), ui::why(w.t(how))].spacing(6).width(Length::Fill);
         match &self.pairing {
-            Pairing::Waiting { code, .. } | Pairing::Linking { code, .. } => {
+            Pairing::Linking { code, .. } => {
                 left = left.push(container(text(code.clone()).font(theme::MONO_BOLD).size(26.0).color(ui::faded(INK))).padding(Padding::ZERO.top(12.0)));
-                if !linking {
-                    left = left.push(ui::cap(w.t("code-lasts")));
-                }
-                left = left.push(container(row![ui::dot(8.0), ui::mono_small(w.t("waiting-confirm"), MUTED)].spacing(8).align_y(iced::Center)).padding(Padding::ZERO.top(10.0)));
+                left = left.push(container(ui::mono_small(w.t("waiting-confirm"), MUTED)).padding(Padding::ZERO.top(10.0)));
             }
+            Pairing::Waiting { .. } => {}
             Pairing::Unavailable => {
                 left = left.push(container(ui::cap(w.t("no-pairing-yet"))).padding(Padding::ZERO.top(12.0)));
             }
@@ -65,16 +63,17 @@ impl Main {
             }
         }
         let mut sides = row![left].spacing(24).align_y(iced::Top);
-        if let (Some(qr), Pairing::Waiting { .. } | Pairing::Linking { .. }) = (&self.qr, &self.pairing) {
+        if let (Some(qr), Pairing::Linking { .. }) = (&self.qr, &self.pairing) {
             sides = sides.push(ui::qr(qr));
         }
-        let waiting = matches!(self.pairing, Pairing::Waiting { .. } | Pairing::Linking { .. });
-        let mut bottom = row![ui::primary(w.t("open-telegram"), waiting.then_some(Message::OpenTelegram))].spacing(4).align_y(iced::Center);
-        if matches!(self.pairing, Pairing::Waiting { osu: true, .. }) {
-            bottom = bottom.push(ui::quiet(w.t("sign-in-osu"), Some(Message::OpenOsu)));
-        }
+        let waiting = matches!(self.pairing, Pairing::Linking { .. });
+        let bottom = if linking {
+            row![ui::primary(w.t("open-telegram"), waiting.then_some(Message::OpenTelegram)),
+                 ui::quiet(w.t("copy-link"), waiting.then_some(Message::CopyLink))]
+        } else {
+            row![ui::primary(w.t("sign-in-osu"), matches!(self.pairing, Pairing::Waiting { .. }).then_some(Message::OpenOsu))]
+        }.spacing(4).align_y(iced::Center);
         let bottom = bottom
-            .push(ui::quiet(w.t("copy-link"), waiting.then_some(Message::CopyLink)))
             .push(ui::grow())
             .push(ui::quiet(w.t("later-word"), Some(Message::LaterSignIn)));
         let card = ui::sheet(sides.into(), Some(bottom.into()));
@@ -106,12 +105,13 @@ impl Main {
     pub(super) fn menu_head(&self) -> Element<'_, Message> {
         use crate::billing;
         let w = &self.words;
+        let animate_badge = self.menu_open.value() && !self.billing.shown && self.can_animate_badge();
         let name = self.account.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.settings.linked_as.trim_start_matches('@').to_owned());
         let handle = self.account.as_ref().map(|a| a.username.clone()).filter(|u| !u.is_empty()).map(|u| format!("@{u}"));
         let (title, under) = if self.signed_in() {
             let chat = self.chat_name();
             let mut under = handle.unwrap_or(if chat == "—" { w.t("linked-status") } else { chat });
-            if let Some(me) = &self.account {
+            if let Some(me) = self.account.as_ref().filter(|me| me.telegram && me.telegram_id != 0) {
                 under = format!("{under}  ID {}", me.telegram_id);
             }
             (if name.is_empty() { w.t("signed-in") } else { name }, under)
@@ -126,16 +126,16 @@ impl Main {
                     .filter(|badge| badge.show_badge && badge.tier.rank.is_some())
                     .map_or(INK, |badge| crate::badge::name_colour(badge.tier.rank, badge.stage));
                 let mut named = row![text(title).font(theme::SANS_SEMI).size(17.0).wrapping(text::Wrapping::None).color(ui::faded(name_ink))].spacing(5).align_y(iced::Center);
-                if let Some(badge) = worn.filter(|badge| badge.show_badge) {
-                    named = named.push(crate::badge::mark(badge.tier.rank, badge.stage, 20.0));
+                if let Some(badge) = worn.filter(|badge| badge.active && badge.show_badge) {
+                    named = named.push(crate::badge::shimmering(badge.tier.rank, badge.stage, 20.0, animate_badge));
                 }
                 let mut lines = column![named].spacing(3).width(Length::Fill);
-                if let Some(badge) = worn.filter(|badge| badge.show_title && !badge.title.name.is_empty()) {
+                if let Some(badge) = worn.filter(|badge| badge.active && badge.show_title && !badge.title.name.is_empty()) {
                     lines = lines.push(text(billing::tier_name(&badge.title.name, w)).font(theme::SANS_SEMI).size(12.5).wrapping(text::Wrapping::None).color(ui::faded(crate::badge::title_colour(badge.title.rank, badge.stage))));
                 }
                 let lines = lines.push(ui::mono_small(under, MUTED));
                 match self.online.filter(|_| self.signed_in()) {
-                    Some(online) => lines.push(row![ui::dot(7.0), ui::mono_small(w.n("online-now", u64::from(online)), MUTED)].spacing(6).align_y(iced::Center)),
+                    Some(online) => lines.push(ui::mono_small(w.n("online-now", u64::from(online)), MUTED)),
                     None => lines,
                 }
             },
@@ -171,7 +171,7 @@ impl Main {
                 let badge = container(text(said).font(theme::SANS_SEMI).size(12.5).color(ui::faded(ink)))
                     .padding([3, 10])
                     .style(move |_| container::Style { background: Some(iced::Background::Color(Color { a: fill.a * k, ..fill })), border: iced::Border { radius: 12.0.into(), ..iced::Border::default() }, ..container::Style::default() });
-                let mut head = row![crate::badge::mark(Some(self.billing.rank_of(&held.plan)), self.billing.stage(), 22.0), text(billing::plan_name_for(&held.plan, w)).font(theme::SANS_SEMI).size(20.0).color(ui::faded(INK)), badge, ui::grow()].spacing(10).align_y(iced::Center);
+                let mut head = row![crate::badge::shimmering(Some(self.billing.rank_of(&held.plan)), self.billing.stage(), 22.0, animate_badge), text(billing::plan_name_for(&held.plan, w)).font(theme::SANS_SEMI).size(20.0).color(ui::faded(INK)), badge, ui::grow()].spacing(10).align_y(iced::Center);
                 let left = billing::left(held, self.now_unix);
                 if let Some((days, _)) = left {
                     head = head.push(text(w.n("billing-days", days as u64)).font(theme::MONO_BOLD).size(13.0).color(ui::faded(INK)));
@@ -211,20 +211,14 @@ impl Main {
                 self.pairing = Pairing::Asking;
                 let server = self.settings.server.clone();
                 let name = self.settings.device.clone();
-                ui::in_thread(move || Message::PairAsked(bot::pair(&server, &name).map(|p| (p.code, p.link, p.osu))))
+                ui::in_thread(move || Message::PairAsked(bot::pair(&server, &name).map(|p| (p.code, p.osu))))
             }
-            Message::PairAsked(Ok((code, link, osu))) => {
-                let link = if link.is_empty() {
-                    format!("https://t.me/OneNineEightFourGlobalBot?start=pair-{}", bot::tidy(&code))
-                } else {
-                    link
-                };
-                self.qr = crate::first_run::qr_for(&link);
-                self.pairing = Pairing::Waiting { code: bot::pretty(&code), link, osu };
+            Message::PairAsked(Ok((code, osu))) => {
+                self.pairing = if osu { Pairing::Waiting { code } } else { Pairing::Unavailable };
                 Task::none()
             }
             Message::OpenOsu => {
-                if let Pairing::Waiting { code, osu: true, .. } = &self.pairing {
+                if let Pairing::Waiting { code } = &self.pairing {
                     crate::links::open(&bot::osu_link(&self.settings.server, code));
                 }
                 Task::none()
@@ -269,7 +263,7 @@ impl Main {
             Message::Events(turn, _) if turn != self.events_turn => Task::none(),
             Message::Events(_, heard) => {
                 use crate::events::{Heard, Topic};
-                let home = self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels && self.duels.duel.is_none() && self.duels.watching.is_none();
+                let home = self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels && self.duels.duel.is_none();
                 let mut tasks = Vec::new();
                 let changed = match heard {
                     Heard::Connected(online) => {
@@ -329,13 +323,13 @@ impl Main {
             }
             Message::Polled(_) => Task::none(),
             Message::OpenTelegram => {
-                if let Pairing::Waiting { link, .. } | Pairing::Linking { link, .. } = &self.pairing {
+                if let Pairing::Linking { link, .. } = &self.pairing {
                     crate::links::open(link);
                 }
                 Task::none()
             }
             Message::CopyLink => match &self.pairing {
-                Pairing::Waiting { link, .. } | Pairing::Linking { link, .. } => iced::clipboard::write(link.clone()),
+                Pairing::Linking { link, .. } => iced::clipboard::write(link.clone()),
                 _ => Task::none(),
             },
             Message::OpenDonate => {
@@ -360,6 +354,15 @@ impl Main {
                 self.sharing = sharing::State::default();
                 self.menu = None;
                 self.menu_open = Animation::new(false).duration(MENU_OPEN).easing(crate::motion::CURVE);
+                self.community = None;
+                self.community_card = None;
+                self.community_person = None;
+                self.community_asked = None;
+                self.everyone.clear();
+                if self.overlay == Overlay::Community {
+                    self.community = Some(self.first_community());
+                    return self.community_task(true);
+                }
                 Task::none()
             }
             Message::Known(Ok(me)) => {

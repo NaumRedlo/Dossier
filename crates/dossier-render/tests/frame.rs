@@ -1350,7 +1350,7 @@ ApproachRate:5
 ";
 
 #[test]
-fn replay_hud_is_hidden_from_the_first_frame_of_a_break() {
+fn replay_hud_fades_out_and_in_during_a_break() {
     let map = beatmap(BREAK_MAP);
     let replay = replay_over(vec![dossier_replay::ReplayFrame {
         time_ms: 2000,
@@ -1363,15 +1363,22 @@ fn replay_hud_is_hidden_from_the_first_frame_of_a_break() {
     let bare = Scene::new(&state, Skin::default().with_font(font())).bare();
     let layout = Layout::new(640, 480);
 
-    for time in [3000.0, 6000.0, 9000.0] {
+    let full_before = corner_ink(&scene.frame(2999.0, &layout), true, false);
+    let mid_fade_out = corner_ink(&scene.frame(3200.0, &layout), true, false);
+    let mid_fade_in = corner_ink(&scene.frame(8800.0, &layout), true, false);
+    let full_after = corner_ink(&scene.frame(9001.0, &layout), true, false);
+
+    assert!(full_before > 0, "HUD visible before break");
+    assert!(mid_fade_out > 0 && mid_fade_out < full_before, "HUD fades out smoothly: {mid_fade_out} vs {full_before}");
+    assert!(mid_fade_in > 0 && mid_fade_in < full_after, "HUD fades in smoothly: {mid_fade_in} vs {full_after}");
+    assert!(full_after > 0, "HUD visible after break");
+
+    for time in [3400.0, 6000.0, 8600.0] {
         assert_eq!(
             scene.frame(time, &layout).data(),
             bare.frame(time, &layout).data(),
-            "{time} ms"
+            "all HUD elements are hidden in the middle of the break at {time} ms"
         );
-    }
-    for time in [2999.0, 9001.0] {
-        assert!(corner_ink(&scene.frame(time, &layout), true, false) > 0, "{time} ms");
     }
 }
 

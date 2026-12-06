@@ -149,16 +149,19 @@ pub fn pixels(rank: Option<usize>, stage: u8) -> Vec<u8> {
     out
 }
 
-pub fn picture(rank: Option<usize>, stage: u8) -> image::Handle {
-    static KEPT: OnceLock<Mutex<HashMap<(usize, u8), image::Handle>>> = OnceLock::new();
+fn picture(rank: Option<usize>, stage: u8) -> crate::film::Frame {
+    static KEPT: OnceLock<Mutex<HashMap<(usize, u8), crate::film::Frame>>> = OnceLock::new();
     let key = (rank.unwrap_or(0).min(TINTS.len() - 1), stage.clamp(1, 4));
     let mut kept = KEPT.get_or_init(|| Mutex::new(HashMap::new())).lock().expect("the badge pictures are not poisoned");
-    kept.entry(key).or_insert_with(|| image::Handle::from_rgba(SIDE, SIDE, pixels(Some(key.0), key.1))).clone()
+    kept.entry(key).or_insert_with(|| {
+        let handle = image::Handle::from_rgba(SIDE, SIDE, pixels(Some(key.0), key.1));
+        crate::film::Frame::of_handle(crate::film::reel(), &handle).expect("the badge picture is RGBA")
+    }).clone()
 }
 
 pub fn mark<'a, Message: 'a>(rank: Option<usize>, stage: u8, size: f32) -> Element<'a, Message> {
     iced::widget::container(
-        image(picture(rank, stage))
+        image(picture(rank, stage).still())
             .width(size)
             .height(size)
             .content_fit(iced::ContentFit::Contain)
@@ -168,6 +171,14 @@ pub fn mark<'a, Message: 'a>(rank: Option<usize>, stage: u8, size: f32) -> Eleme
     .width(size)
     .height(size)
     .into()
+}
+
+pub(crate) fn shimmering<'a, Message: 'a>(rank: Option<usize>, stage: u8, size: f32, animate: bool) -> Element<'a, Message> {
+    if !animate {
+        return mark(rank, stage, size);
+    }
+    let amount = [0.09, 0.15, 0.22, 0.29][usize::from(stage.clamp(1, 4) - 1)];
+    crate::film::sheen(picture(rank, stage), size, ui::fade(), amount)
 }
 
 #[cfg(test)]
@@ -226,7 +237,7 @@ mod tests {
             assert!(((own - base + 540.0) % 360.0 - 180.0).abs() < 25.0, "the title keeps the hue of its tier at rank {rank}");
         }
         assert_eq!(title_colour(None, 1), TINTS[0]);
-        assert_eq!(picture(Some(9), 9).id(), picture(Some(4), 4).id(), "pictures are made once and kept");
+        assert_eq!(picture(Some(9), 9).still().id(), picture(Some(4), 4).still().id(), "pictures are made once and kept");
         for rank in 0..TINTS.len() {
             let tinted = name_colour(Some(rank), 4);
             let (hue, _, light) = hsl(tinted);

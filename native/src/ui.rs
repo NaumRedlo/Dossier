@@ -216,7 +216,7 @@ pub fn mix(from: Color, to: Color, k: f32) -> Color {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
-    Dot,
+    Pending,
     Tick,
     Cross,
     None,
@@ -245,7 +245,7 @@ impl Sign {
     }
 
     pub fn breathing(breath: f32) -> Sign {
-        Sign { breath: breath.clamp(0.0, 1.0), ..Sign::settled(Glyph::Dot) }
+        Sign { breath: breath.clamp(0.0, 1.0), ..Sign::settled(Glyph::Pending) }
     }
 }
 
@@ -256,13 +256,11 @@ impl<Message> canvas::Program<Message> for Sign {
 
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let centre = Point::new(GLYPH / 2.0, GLYPH / 2.0);
         let ink = Color { a: ACCENT.a * self.alpha, ..ACCENT };
-        let halo = Color { a: theme::ACCENT_SOFT.a * self.alpha * (1.0 + self.breath * 0.6), ..theme::ACCENT_SOFT };
         match self.glyph {
-            Glyph::Dot => {
-                frame.fill(&Path::circle(centre, 6.0 + 2.0 * self.grown + 2.5 * self.breath), halo);
-                frame.fill(&Path::circle(centre, 4.0 * self.grown), ink);
+            Glyph::Pending => {
+                let colour = dim(MUTED, self.alpha * (0.65 + 0.35 * self.breath));
+                frame.stroke(&Path::line(Point::new(2.0, 7.0), Point::new(12.0, 7.0)), stroke(colour, 1.5));
             }
             Glyph::Tick => {
                 let reach = self.grown;
@@ -824,7 +822,7 @@ pub fn ledger_with<'a, Message: Clone + 'a>(
     for line in lines {
         let (which, colour, face, before) = match line.mood {
             Mood::Done => (Glyph::Tick, MUTED, theme::MONO, INK),
-            Mood::Now => (Glyph::Dot, INK, theme::MONO_BOLD, FAINT),
+            Mood::Now => (Glyph::Pending, INK, theme::MONO_BOLD, FAINT),
             Mood::Todo => (Glyph::None, FAINT, theme::MONO, FAINT),
             Mood::Failed => (Glyph::Cross, ACCENT, theme::MONO_BOLD, INK),
         };
@@ -2626,26 +2624,6 @@ impl<Message> canvas::Program<Message> for Ring {
     }
 }
 
-pub struct Dot {
-    pub alpha: f32,
-}
-
-pub fn dot<'a, Message: 'a>(side: f32) -> Element<'a, Message> {
-    Canvas::new(Dot { alpha: fade() }).width(side).height(side).into()
-}
-
-impl<Message> canvas::Program<Message> for Dot {
-    type State = ();
-
-    fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        frame.fill(&Path::circle(centre, bounds.width / 2.0 + 3.0), dim(Color { a: 0.16, ..ACCENT }, self.alpha));
-        frame.fill(&Path::circle(centre, bounds.width / 2.0 - 1.0), dim(ACCENT, self.alpha));
-        vec![frame.into_geometry()]
-    }
-}
-
 pub struct Thread {
     pub fraction: f32,
     pub alpha: f32,
@@ -3886,7 +3864,7 @@ pub fn top_faded<'a, Message: 'a>(at: f32, full: f32, reach: f32, place: impl Fn
         let strip: Element<'a, Message> = if alpha < 0.01 {
             Space::new().width(Length::Fill).height(to - from).into()
         } else {
-            band(container(place(alpha)).width(Length::Fill).height(full), from, to)
+            band(container(place(alpha)).width(Length::Fill), from, to)
         };
         strips = strips.push(strip);
     }
@@ -4050,7 +4028,7 @@ pub fn glass_deep<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, pic
 pub fn glass_clear<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let alpha = fade();
     container(content).style(move |_| container::Style {
-        background: Some(iced::Background::Color(Color::from_rgba(0.06, 0.024, 0.038, 0.97 * alpha))),
+        background: Some(iced::Background::Color(Color::from_rgba(0.045, 0.040, 0.043, 0.86 * alpha))),
         border: iced::Border { radius: 18.0.into(), ..iced::Border::default() },
         shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.2 * alpha), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
         ..container::Style::default()
@@ -4092,7 +4070,7 @@ fn glass_of<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: 
         content: content.into(),
         picture,
         window,
-        tint: Color::from_rgba(0.06, 0.024, 0.038, depth * alpha),
+        tint: Color::from_rgba(0.048, 0.042, 0.045, depth * alpha),
         edge: Color::TRANSPARENT,
         radius: 18.0,
         alpha,
@@ -4134,7 +4112,12 @@ pub fn glass_piece(pixels: &[u8], wide: u32, high: u32, bounds: Rectangle, windo
                 let seen = upper + (lower - upper) * down;
                 out.push((seen * (1.0 - depth) + tint[channel] * 255.0 * depth).round().clamp(0.0, 255.0) as u8);
             }
-            let inside = if *near_x < r && *near_y < r { (r - ((r - near_x).powi(2) + (r - near_y).powi(2)).sqrt() - 0.5).clamp(0.0, 1.0) } else { (near_x.min(*near_y) - 0.5).clamp(0.0, 1.0) };
+            let distance = if *near_x < r && *near_y < r {
+                r - (r - near_x).hypot(r - near_y)
+            } else {
+                near_x.min(*near_y)
+            };
+            let inside = (distance + 0.5).clamp(0.0, 1.0);
             out.push((inside * 255.0).round() as u8);
         }
     }
@@ -4196,12 +4179,6 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Glass<'_, Mes
         use iced::advanced::image::Renderer as _;
         use iced::advanced::Renderer as _;
         let bounds = layout.bounds();
-        let solid = Color { a: self.alpha, ..theme::GROUND };
-        if self.picture.is_some() {
-            renderer.with_layer(bounds, |renderer| {
-                renderer.fill_quad(iced::advanced::renderer::Quad { bounds, border: iced::Border { radius: self.radius.into(), ..iced::Border::default() }, ..iced::advanced::renderer::Quad::default() }, solid);
-            });
-        }
         let baked = self.picture.as_ref().and_then(|picture| glass_cut(picture, bounds, self.window, self.radius, [self.tint.r, self.tint.g, self.tint.b], self.depth.clamp(0.0, 1.0)));
         let fill = if baked.is_some() { Color::TRANSPARENT } else { self.tint };
         if let Some(piece) = baked {
@@ -4214,10 +4191,12 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Glass<'_, Mes
             });
         }
         renderer.with_layer(bounds, |renderer| {
-            renderer.fill_quad(
-                iced::advanced::renderer::Quad { bounds, border: iced::Border { color: self.edge, width: 1.0, radius: self.radius.into() }, ..iced::advanced::renderer::Quad::default() },
-                fill,
-            );
+            if fill.a > 0.0 || self.edge.a > 0.0 {
+                renderer.fill_quad(
+                    iced::advanced::renderer::Quad { bounds, border: theme::edge(self.edge, 1.0, self.radius), ..iced::advanced::renderer::Quad::default() },
+                    fill,
+                );
+            }
             self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
         });
     }
@@ -5593,9 +5572,9 @@ fn close_style(radius: iced::border::Radius) -> impl Fn(&Theme, button::Status) 
     let k = fade();
     move |_, status| {
         let fill = match status {
-            button::Status::Hovered => Color::from_rgba(0.32, 0.075, 0.092, 0.82 * k),
-            button::Status::Pressed => Color::from_rgba(0.42, 0.1, 0.12, 0.92 * k),
-            _ => Color::from_rgba(0.18, 0.044, 0.055, 0.72 * k),
+            button::Status::Hovered => Color { a: theme::workspace::HOVER.a * k, ..theme::workspace::HOVER },
+            button::Status::Pressed => Color::from_rgba(0.20, 0.18, 0.185, 0.92 * k),
+            _ => Color::from_rgba(theme::workspace::ITEM.r, theme::workspace::ITEM.g, theme::workspace::ITEM.b, 0.68 * k),
         };
         button::Style { background: Some(iced::Background::Color(fill)), text_color: INK, border: iced::Border { radius, ..iced::Border::default() }, ..button::Style::default() }
     }
@@ -6414,6 +6393,47 @@ impl<'a, Message: 'a> From<Flip<'a, Message>> for Element<'a, Message> {
 mod glass_tests {
     use super::*;
 
+    #[cfg(feature = "gpu-tests")]
+    #[test]
+    fn panels_keep_their_fill_at_the_edge_and_draw_coloured_borders() {
+        use iced::Background;
+
+        let fill = Color::from_rgb(0.65, 0.36, 0.25);
+        let gradient = iced::gradient::Linear::new(0.0).add_stop(0.0, fill).add_stop(1.0, fill);
+        let panel = |background, edge| {
+            container(Space::new().width(56).height(48)).style(move |_| container::Style {
+                background: Some(background),
+                border: iced::Border { color: edge, width: 3.0, radius: 12.0.into() },
+                ..container::Style::default()
+            })
+        };
+        let size = Size::new(264.0, 64.0);
+        let white = image::Handle::from_rgba(8, 8, vec![255; 8 * 8 * 4]);
+        let page: Element<'_, ()> = container(iced::widget::row![
+            panel(Background::Color(fill), Color::TRANSPARENT),
+            panel(Background::Gradient(gradient.into()), Color::TRANSPARENT),
+            panel(Background::Color(fill), theme::ACCENT),
+            glass(Space::new().width(56).height(48), Some(white), size),
+        ].spacing(8)).padding(8).style(|_| container::Style {
+            background: Some(Background::Color(theme::GROUND)),
+            ..container::Style::default()
+        }).into();
+        let mut screen = iced_test::Simulator::with_size(crate::settings(), size, page);
+        let directory = tempfile::tempdir().expect("a folder for the panel snapshot");
+        let shot = screen.snapshot(&theme::theme()).expect("a GPU snapshot");
+        let file = crate::gallery::write_snapshot(&shot, &directory.path().join("panels")).expect("the panel snapshot");
+        let picture = ::image::open(file).expect("the panel pixels").to_rgba8();
+        let scale = picture.width() / size.width as u32;
+        let at = |x, y| *picture.get_pixel(x * scale, y * scale);
+        for left in [8, 72, 200] {
+            let centre = at(left + 8, 32);
+            let edge = at(left + 1, 32);
+            assert!(edge.0.into_iter().zip(centre.0).all(|(a, b)| a.abs_diff(b) <= 1), "panel at {left} has a rim: {edge:?} over {centre:?}");
+            assert_ne!(at(left, 8), centre, "panel at {left} lost its rounded corner");
+        }
+        assert_ne!(at(137, 32), at(144, 32), "the coloured border is still visible");
+    }
+
     #[test]
     fn the_picture_in_a_glass_panel_is_cut_to_its_rounded_shape_and_taken_from_where_the_panel_stands() {
         let (wide, high) = (96u32, 60u32);
@@ -6436,9 +6456,9 @@ mod glass_tests {
         for inside in [(210, 1), (1, 100), (418, 100), (210, 198), (18, 18), (401, 181), (6, 6)] {
             assert_eq!(at(&left, inside.0, inside.1)[3], 255, "{inside:?} is inside the rounded shape");
         }
-        let edge = at(&left, 6, 5);
+        let edge = at(&left, 5, 5);
         assert!(edge[3] > 0 && edge[3] < 255 && edge[0] > 150, "the edge of the corner is soft and keeps its colour: {edge:?}");
-        assert_eq!((at(&left, 5, 5)[3], at(&left, 210, 0)[3], at(&left, 419, 100)[3]), (0, 0, 0), "the picture ends a point inside the edge line, so nothing of it shows outside the panel");
+        assert_eq!((at(&left, 4, 4)[3], at(&left, 210, 0)[3], at(&left, 419, 100)[3]), (0, 255, 255), "the straight sides keep their fill and the corners stay rounded");
         assert!(at(&left, 210, 100)[0] > 150 && at(&left, 210, 100)[2] < 60, "a panel on the left shows the left of the scene");
         let right = glass_piece(&pixels, wide, high, Rectangle::new(Point::new(820.0, 84.0), Size::new(420.0, 200.0)), window, 18.0, [0.0, 0.0, 0.0], 0.0).unwrap();
         assert!(at(&right, 210, 100)[2] > 150 && at(&right, 210, 100)[0] < 60, "a panel on the right shows the right of the scene");

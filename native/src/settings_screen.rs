@@ -117,6 +117,7 @@ pub fn moved(kept: &[String], all: &[Tile], what: Tile, before: Option<Tile>) ->
 
 pub struct Ground<'a> {
     pub words: &'a Words,
+    pub analyzing_folder: bool,
     pub settings: &'a Settings,
     pub machine: ui::Machine,
     pub machine_name: String,
@@ -208,6 +209,7 @@ pub enum Message {
     Source(usize, bool),
     RemoveSource(usize),
     AddFolder,
+    FolderPicked(Option<PathBuf>),
     Added(Option<Source>),
     OpenRenders,
     PickRenders,
@@ -237,6 +239,8 @@ pub enum Message {
     AddedSkin(Option<PathBuf>),
     OpenSkinsFolder,
     Music(f32),
+    SpectatorMusic(f32),
+    SpectatorHitsounds(f32),
     Dim(f32),
     Blur(f32),
     Hud(bool),
@@ -280,7 +284,7 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         .direction(ui::hidden_bar())
         .width(Length::Fill)
         .height(Length::Fill);
-    let rolled = crate::glide::brim(crate::glide::edged(rolled, iced::widget::Id::new("settings-tiles"))).both();
+    let rolled = crate::glide::brim(crate::glide::edged(rolled, iced::widget::Id::new("settings-tiles"))).bottom();
     column![rolled].width(Length::Fill).height(Length::Fill).into()
 }
 
@@ -581,7 +585,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 if badge.owned.len() > 1 {
                     let mut choice = row![].spacing(8);
                     for tier in &badge.owned {
-                        let on = tier.offer == badge.title.offer;
+                        let on = badge.show_title && tier.offer == badge.title.offer;
                         let ink = crate::badge::title_colour(tier.rank, if on { badge.stage } else { 1 });
                         choice = choice.push(
                             button(text(crate::billing::tier_name(&tier.name, w)).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(ink)))
@@ -764,7 +768,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                     .align_y(iced::Center),
                 );
             }
-            rows.push(line(ground, "add-folder", "+", w.t("add-folder"), String::new(), false, Some(Message::AddFolder)))
+            rows.push(line(ground, "add-folder", "+", w.t(if ground.analyzing_folder { "folder-analyzing" } else { "add-folder" }), String::new(), false, (!ground.analyzing_folder).then_some(Message::AddFolder)))
                 .push(container(pill(ground, "exported-only", w.t("exported-only"), s.exported_only, Message::ExportedOnly(!s.exported_only))).padding(Padding::ZERO.top(8.0)))
                 .width(Length::Fixed(360.0))
                 .into()
@@ -860,6 +864,8 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 column![
                     slide(ground, "music", w.t("music"), percent(s.music_level), s.music_level, Vec::new(), Message::Music),
                     slide(ground, "hits", w.t("hitsounds"), percent(s.hitsound_level), s.hitsound_level, Vec::new(), Message::Hitsounds),
+                    slide(ground, "spectator-music", w.t("spectator-music"), percent(s.spectator_music_level), s.spectator_music_level, Vec::new(), Message::SpectatorMusic),
+                    slide(ground, "spectator-hits", w.t("spectator-hitsounds"), percent(s.spectator_hitsound_level), s.spectator_hitsound_level, Vec::new(), Message::SpectatorHitsounds),
                     slide(ground, "player", w.t("player-sound"), percent(s.player_level), s.player_level, Vec::new(), Message::PlayerLevel),
                     slide(ground, "preview", w.t("preview-sound"), percent(s.preview_level), s.preview_level, Vec::new(), Message::PreviewLevel),
                 ]
@@ -967,13 +973,13 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             }
             let mut legend = column![].spacing(5);
             for (key, size, colour) in parts {
-                let dot = container(Space::new().width(8.0).height(8.0)).style(move |_| container::Style {
+                let swatch = container(Space::new().width(12.0).height(3.0)).style(move |_| container::Style {
                     background: Some(iced::Background::Color(iced::Color { a: k, ..colour })),
                     border: iced::Border { radius: 4.0.into(), ..iced::Border::default() },
                     ..container::Style::default()
                 });
                 legend = legend.push(
-                    row![dot, text(w.t(key)).font(theme::SANS).size(12.0).color(ui::faded(MUTED)), ui::grow(), text(w.mb(size)).font(theme::MONO).size(12.0).color(ui::faded(INK))]
+                    row![swatch, text(w.t(key)).font(theme::SANS).size(12.0).color(ui::faded(MUTED)), ui::grow(), text(w.mb(size)).font(theme::MONO).size(12.0).color(ui::faded(INK))]
                         .spacing(8)
                         .align_y(iced::Center),
                 );
@@ -1231,18 +1237,9 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let k = ui::fade();
     let on = s.worker_on;
     let (green, gold) = (theme::HIT_100, theme::GRADE_S);
-    let dot = move |colour: iced::Color| -> Element<'a, Message> {
-        container(Space::new().width(7.0).height(7.0))
-            .style(move |_| container::Style {
-                background: Some(iced::Background::Color(iced::Color { a: k * colour.a, ..colour })),
-                border: iced::Border { radius: 4.0.into(), ..iced::Border::default() },
-                ..container::Style::default()
-            })
-            .into()
-    };
     let small = |words: String, colour: iced::Color| -> Element<'a, Message> { text(words).font(theme::SANS).size(11.0).color(ui::faded(colour)).into() };
     let (said, colour) = worker_said(w, ground.worker, on);
-    let mut state = row![dot(colour), text(ui::shortened(said, 40)).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(colour))]
+    let mut state = row![text(ui::shortened(said, 40)).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(colour))]
         .spacing(8)
         .align_y(iced::Center)
         .width(Length::Fill);
@@ -1318,7 +1315,6 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             let name = if worker.mine { format!("{}  {}", worker.name, w.t("farm-this")) } else { worker.name.clone() };
             farm = farm.push(
                 row![
-                    dot(colour),
                     text(ui::shortened(name, 30)).font(theme::SANS).size(12.0).wrapping(text::Wrapping::None).color(ui::faded(if worker.mine { INK } else { MUTED })),
                     ui::grow(),
                     small(said, colour),
@@ -1358,9 +1354,9 @@ fn short(kind: Kind) -> &'static str {
     }
 }
 
-pub async fn pick_folder() -> Option<Source> {
+pub async fn pick_folder() -> Option<PathBuf> {
     let picked = rfd::AsyncFileDialog::new().pick_folder().await?;
-    sources::read(picked.path())
+    Some(picked.path().to_path_buf())
 }
 
 pub async fn pick_skin() -> Option<PathBuf> {

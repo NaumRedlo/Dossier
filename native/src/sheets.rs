@@ -1,6 +1,6 @@
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use crate::button::{self, button};
-use iced::widget::{column, container, image, row, scrollable, stack, text, Space};
+use iced::widget::{column, container, row, scrollable, stack, text, Space};
 use iced::{mouse, Background, Border, Color, Element, Length, Padding, Point, Radians, Rectangle, Renderer, Shadow, Theme};
 
 use crate::community::{wire, Person};
@@ -18,9 +18,7 @@ const RULE: f32 = 40.0;
 const ROW_MOD: f32 = 16.0;
 const TURNING: f32 = 16.0;
 const MAPPER_FACE: f32 = 20.0;
-const SOFT_WIDE: u32 = 480;
-const SOFT_KEPT: usize = 8;
-const HOVERED: Color = Color::from_rgb(0.102, 0.071, 0.078);
+const HOVERED: Color = theme::workspace::HOVER;
 const PICKED: Color = Color::from_rgb(0.137, 0.106, 0.075);
 const OWN: Color = Color::from_rgb(0.702, 0.227, 0.227);
 const SOFT_INK: Color = Color::from_rgb(0.886, 0.804, 0.792);
@@ -48,7 +46,7 @@ fn blend(over: Color, a: f32) -> Color {
 
 fn well(k: f32, radius: f32) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.26 * k))),
+        background: Some(Background::Color(Color { a: theme::workspace::PANEL.a * k, ..theme::workspace::PANEL })),
         border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k), 1.0, radius),
         ..container::Style::default()
     }
@@ -80,7 +78,7 @@ pub(crate) fn board_high(rows: usize) -> f32 {
 }
 
 fn edged<'a>(rolled: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    crate::glide::brim(rolled).on(theme::SLAB_SOLID).both().high(EDGE).into()
+    crate::glide::brim(rolled).on(theme::SLAB_SOLID).bottom().high(EDGE).into()
 }
 
 fn worth_said(w: &Words, play: &wire::Play, by_score: bool) -> String {
@@ -119,56 +117,6 @@ fn framed(chosen: bool, you: bool) -> (Color, Option<Color>, f32) {
     }
 }
 
-thread_local! {
-    static SOFT: std::cell::RefCell<std::collections::HashMap<iced::advanced::image::Id, image::Handle>> = std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-fn soft(handle: &image::Handle) -> Option<image::Handle> {
-    let image::Handle::Rgba { width, height, pixels, .. } = handle else {
-        return None;
-    };
-    let id = handle.id();
-    if let Some(made) = SOFT.with(|kept| kept.borrow().get(&id).cloned()) {
-        return Some(made);
-    }
-    let (wide, high) = (*width as usize, *height as usize);
-    if wide == 0 || high == 0 || pixels.len() < wide * high * 4 {
-        return None;
-    }
-    let small_wide = (SOFT_WIDE as usize).min(wide);
-    let small_high = ((small_wide as f32 * high as f32 / wide as f32).round() as usize).max(1);
-    let mut out = vec![0u8; small_wide * small_high * 4];
-    for y in 0..small_high {
-        let (top, bottom) = (y * high / small_high, ((y + 1) * high / small_high).max(y * high / small_high + 1));
-        for x in 0..small_wide {
-            let (left, right) = (x * wide / small_wide, ((x + 1) * wide / small_wide).max(x * wide / small_wide + 1));
-            let mut sum = [0u64; 4];
-            for row in top..bottom {
-                for column in left..right {
-                    let at = (row * wide + column) * 4;
-                    for channel in 0..4 {
-                        sum[channel] += u64::from(pixels[at + channel]);
-                    }
-                }
-            }
-            let count = ((bottom - top) * (right - left)) as u64;
-            let at = (y * small_wide + x) * 4;
-            for channel in 0..4 {
-                out[at + channel] = (sum[channel] / count) as u8;
-            }
-        }
-    }
-    let made = image::Handle::from_rgba(small_wide as u32, small_high as u32, out);
-    SOFT.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        if kept.len() > SOFT_KEPT {
-            kept.clear();
-        }
-        kept.insert(id, made.clone());
-    });
-    Some(made)
-}
-
 fn board_line<'a>(ground: &Ground<'a>, said: &'a wire::BoardRow, by_score: bool, chosen: bool) -> Element<'a, Message> {
     let w = ground.words;
     let k = ui::fade();
@@ -199,7 +147,7 @@ fn board_line<'a>(ground: &Ground<'a>, said: &'a wire::BoardRow, by_score: bool,
         .width(Length::Fill)
         .style(move |_, status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let fill = if chosen { Some(Color { a: k, ..PICKED }) } else { lit.then_some(Color { a: k, ..HOVERED }) };
+            let fill = if chosen { Some(Color { a: k, ..PICKED }) } else { lit.then_some(Color { a: HOVERED.a * k, ..HOVERED }) };
             button::Style {
                 background: fill.map(Background::Color),
                 text_color: INK,
@@ -224,7 +172,7 @@ fn cover_back<'a>(ground: &Ground<'a>, scored: &Scored) -> Element<'a, Message> 
     let k = ui::fade();
     let top = iced::border::Radius { top_left: 15.0, top_right: 15.0, bottom_right: 0.0, bottom_left: 0.0 };
     let under = container(Space::new().width(Length::Fill).height(HEAD - ui::PICTURE_SAFE)).style(move |_| container::Style {
-        background: Some(Background::Color(Color { a: k, ..Color::from_rgb(0.106, 0.067, 0.078) })),
+        background: Some(Background::Color(Color { a: k, ..Color::from_rgb(0.065, 0.058, 0.062) })),
         border: Border { radius: top, ..Border::default() },
         ..container::Style::default()
     });
@@ -232,8 +180,7 @@ fn cover_back<'a>(ground: &Ground<'a>, scored: &Scored) -> Element<'a, Message> 
     match scored.map.sharp_cover().and_then(|url| ground.pictures.get(&screen::wide(&url))) {
         Some(handle) => {
             let shown = scored.map.sharp_cover().map_or(1.0, |url| ground.picture_shown(&screen::wide(&url)));
-            let picture = soft(handle).unwrap_or_else(|| handle.clone());
-            stack![container(under).height(HEAD), container(ui::under_veil(picture, top, COVER_SEEN * shown, Background::Gradient(into_body.into()))).width(Length::Fill).height(HEAD)].into()
+            stack![container(under).height(HEAD), container(ui::under_veil(handle.clone(), top, COVER_SEEN * shown, Background::Gradient(into_body.into()))).width(Length::Fill).height(HEAD)].into()
         }
         None => container(under).height(HEAD).into(),
     }
@@ -468,12 +415,14 @@ fn waiting_card<'a>(ground: &Ground<'a>, you: &'a Person) -> Element<'a, Message
 
 fn worn_line<'a>(ground: &Ground<'a>, you: &'a Person) -> Element<'a, Message> {
     let w = ground.words;
-    let Some(worn) = ground.catalog.shown_title(you) else {
+    let (name, colour) = if let Some((worn, title)) = screen::worn_sub_title(ground, you) {
+        (crate::billing::tier_name(&title.name, w), crate::badge::title_colour(title.rank, worn.stage))
+    } else if let Some(worn) = ground.catalog.shown_title(you) {
+        (worn.name(w.lang()).to_owned(), screen::title_colour_for(ground, you, worn))
+    } else {
         return caption(w.t("title-none-worn"));
     };
     let pattern = w.with("title-worn-now", &[("title", "\u{0000}".to_owned())]);
-    let name = worn.name(w.lang()).to_owned();
-    let colour = worn.rarity.colour();
     if let Some((before, after)) = pattern.split_once('\u{0000}') {
         let mut pieces = row![].spacing(0).align_y(iced::Center);
         if !before.is_empty() {

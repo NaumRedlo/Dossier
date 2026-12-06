@@ -45,6 +45,11 @@ impl Layer {
         transformation: Transformation,
     ) {
         let bounds = quad.bounds * transformation;
+        let border_width = if quad.border.color.a > 0.0 {
+            quad.border.width * transformation.scale_factor()
+        } else {
+            0.0
+        };
 
         let quad = Quad {
             position: [bounds.x, bounds.y],
@@ -52,7 +57,7 @@ impl Layer {
             border_color: color::pack(quad.border.color),
             border_radius: (quad.border.radius * transformation.scale_factor())
                 .into(),
-            border_width: quad.border.width * transformation.scale_factor(),
+            border_width,
             shadow_color: color::pack(quad.shadow.color),
             shadow_offset: (quad.shadow.offset * transformation.scale_factor())
                 .into(),

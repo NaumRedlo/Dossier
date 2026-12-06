@@ -36,7 +36,10 @@ fn main() -> Result<(), String> {
         let backdrop = ui::backdrop_handle();
         let mut screen = iced_test::Simulator::with_size(dossier_native::settings(), size, ui::scaled(gallery::main_frame(&main, &backdrop), factor));
         let coords: Vec<f32> = args.map(|arg| arg.parse().expect("coordinate")).collect();
-        if action == "scroll-drag" && coords.len() == 5 {
+        if action == "after" && coords.len() == 1 && (0.0..=10_000.0).contains(&coords[0]) {
+            screen.simulate([Event::Window(window::Event::RedrawRequested(std::time::Instant::now()))]);
+            std::thread::sleep(std::time::Duration::from_secs_f32(coords[0] / 1_000.0));
+        } else if action == "scroll-drag" && coords.len() == 5 {
             screen.point_at(Point::new(450.0, 400.0));
             screen.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -coords[0] } })]);
             let start = std::time::Instant::now();
@@ -63,7 +66,7 @@ fn main() -> Result<(), String> {
         } else if action == "scroll" {
             screen.point_at(Point::new(coords.get(1).copied().unwrap_or(450.0), coords.get(2).copied().unwrap_or(400.0)));
             screen.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -coords.first().copied().unwrap_or(350.0) } })]);
-        } else { return Err("Use drag x y to-x to-y, hover x y, scroll pixels [x y], or scroll-drag pixels x y to-x to-y".into()); }
+        } else { return Err("Use after milliseconds, drag x y to-x to-y, hover x y, scroll pixels [x y], or scroll-drag pixels x y to-x to-y".into()); }
         let start = std::time::Instant::now();
         for n in 0..60 {
             screen.simulate([Event::Window(window::Event::RedrawRequested(start + std::time::Duration::from_millis(n * 16)))]);

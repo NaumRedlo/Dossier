@@ -74,6 +74,7 @@ pub struct Player {
     fresh: bool,
     ffmpeg: PathBuf,
     fps: f64,
+    source_size: (u32, u32),
     size: (u32, u32),
     sound: Option<Sound>,
     procs: Arc<Mutex<Vec<Child>>>,
@@ -120,6 +121,7 @@ impl Player {
             fresh: true,
             ffmpeg: ffmpeg.to_path_buf(),
             fps: media.fps.max(1.0),
+            source_size: (media.width.max(1), media.height.max(1)),
             size: display_size(media.width, media.height),
             sound: None,
             procs: Arc::new(Mutex::new(Vec::new())),
@@ -148,6 +150,7 @@ impl Player {
             fresh: false,
             ffmpeg: PathBuf::new(),
             fps: 60.0,
+            source_size: (WIDTH, HEIGHT),
             size: (WIDTH, HEIGHT),
             sound: None,
             procs: Arc::new(Mutex::new(Vec::new())),
@@ -350,10 +353,23 @@ impl Player {
     fn spawn_video(&self, from_ms: i64, tx: SyncSender<(i64, Vec<u8>)>) {
         let shown = self.shown_fps();
         let (width, height) = self.size;
-        let mut child = match crate::checks::quiet(&self.ffmpeg)
+        let mut filters: Vec<String> = Vec::new();
+        if (width, height) != self.source_size {
+            filters.push(format!("scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"));
+        }
+        if (self.fps - shown).abs() > 0.01 {
+            filters.push(format!("fps={shown:.6}"));
+        }
+        let mut command = crate::checks::quiet(&self.ffmpeg);
+        command
             .args(["-hide_banner", "-loglevel", "error", "-ss", &seconds(from_ms), "-i"])
             .arg(&self.path)
-            .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-vf", &format!("scale={width}:{height},fps={shown:.6}"), "-"])
+            .args(["-an", "-sws_flags", "lanczos+accurate_rnd+full_chroma_int"]);
+        if !filters.is_empty() {
+            command.args(["-vf", &filters.join(",")]);
+        }
+        let mut child = match command
+            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .stdin(Stdio::null())
@@ -397,16 +413,70 @@ impl Player {
     }
 
     fn spawn_sound(&self, from_ms: i64, held: bool) -> Option<Sound> {
+        Some(AudioSource {
+            ffmpeg: self.ffmpeg.clone(), path: self.path.clone(), level: self.level.clone(),
+            muted: self.muted.clone(), rate: self.rate, pitch: false, procs: self.procs.clone(), stop: self.stop.clone(),
+        }.play(from_ms, held))
+    }
+}
+
+struct AudioSource {
+    ffmpeg: PathBuf,
+    path: PathBuf,
+    level: Arc<AtomicU32>,
+    muted: Arc<AtomicBool>,
+    rate: f32,
+    pitch: bool,
+    procs: Arc<Mutex<Vec<Child>>>,
+    stop: Arc<AtomicBool>,
+}
+
+pub(crate) struct Song {
+    sound: Sound,
+    level: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    procs: Arc<Mutex<Vec<Child>>>,
+}
+
+impl Song {
+    pub fn start(ffmpeg: &Path, path: &Path, from_ms: i64, rate: f32, pitch: bool, level: f32) -> Self {
+        let procs = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let level = Arc::new(AtomicU32::new(level.clamp(0.0, 1.0).to_bits()));
+        let source = AudioSource {
+            ffmpeg: ffmpeg.into(), path: path.into(), rate, pitch, procs: procs.clone(), stop: stop.clone(),
+            level: level.clone(), muted: Arc::new(AtomicBool::new(false)),
+        };
+        Self { sound: source.play(from_ms, false), level, stop, procs }
+    }
+
+    pub fn set_level(&self, level: f32) {
+        self.level.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn at(&self) -> Option<f64> {
+        self.sound.heard.said().map(|(at, _)| at)
+    }
+}
+
+impl Drop for Song {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Ok(mut children) = self.procs.lock() {
+            for child in children.iter_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+impl AudioSource {
+    fn play(self, from_ms: i64, held: bool) -> Sound {
         let (commands, receiver) = std::sync::mpsc::channel();
         let heard = Arc::new(Heard { at_us: AtomicI64::new(NOT_YET), stamp_us: AtomicI64::new(0) });
         let sound = Sound { commands, heard: heard.clone() };
-        let ffmpeg = self.ffmpeg.clone();
-        let path = self.path.clone();
-        let procs = self.procs.clone();
-        let stop_flag = self.stop.clone();
-        let level_setting = self.level.clone();
-        let muted_setting = self.muted.clone();
-        let speed_setting = self.rate;
+        let Self { ffmpeg, path, level: level_setting, muted: muted_setting, rate: speed_setting, pitch, procs, stop: stop_flag } = self;
         thread::spawn(move || {
             let _finished = SoundFinished(heard.clone());
             let host = cpal::default_host();
@@ -420,7 +490,7 @@ impl Player {
             args.push(path.to_string_lossy().into_owned());
             if (speed_setting - 1.0).abs() > 0.001 {
                 args.push("-af".to_owned());
-                args.push(format!("atempo={:.3}", speed_setting));
+                args.push(if pitch { format!("aresample=44100,asetrate={},aresample={}", (44100.0 * speed_setting).round(), rate.0) } else { format!("atempo={speed_setting:.3}") });
             }
             for part in ["-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ac"] {
                 args.push(part.to_owned());
@@ -516,7 +586,7 @@ impl Player {
             }
             Some(())
         });
-        Some(sound)
+        sound
     }
 }
 
@@ -537,7 +607,7 @@ fn steady(rate: f32) -> f32 {
 fn display_size(width: u32, height: u32) -> (u32, u32) {
     let width = width.max(1);
     let height = height.max(1);
-    let scale = (1280.0 / width as f64).min(720.0 / height as f64).min(1.0);
+    let scale = (1920.0 / width as f64).min(1080.0 / height as f64).min(1.0);
     let even = |side: u32| ((side as f64 * scale).round() as u32).max(2) & !1;
     (even(width), even(height))
 }
@@ -637,6 +707,7 @@ mod tests {
         assert_eq!((media.width, media.height, media.fps), (1200, 800, 120.0));
         let mut player = Player::still(&path, media.length_ms, 0);
         player.ffmpeg = ffmpeg;
+        player.source_size = (media.width, media.height);
         player.size = display_size(media.width, media.height);
         player.fps = media.fps;
         player.stop.store(false, Ordering::Relaxed);
@@ -644,7 +715,7 @@ mod tests {
         player.spawn_video(0, tx);
         let frames: Vec<_> = rx.into_iter().collect();
         assert_eq!(frames.len(), 12, "the reader waits for room and loses no frame");
-        assert!(frames.iter().all(|(_, rgba)| rgba.len() == 1080 * 720 * 4));
+        assert!(frames.iter().all(|(_, rgba)| rgba.len() == 1200 * 800 * 4));
         assert_eq!(frames[1].0, 16);
         assert_eq!(frames.last().unwrap().0, 183);
         player.close();
@@ -789,7 +860,8 @@ mod tests {
         player.fps = 120.0;
         player.rate = 2.0;
         assert_eq!(player.shown_fps(), 30.0);
-        assert_eq!(display_size(1920, 1080), (1280, 720));
+        assert_eq!(display_size(1920, 1080), (1920, 1080));
+        assert_eq!(display_size(2560, 1440), (1920, 1080));
         assert_eq!(display_size(640, 480), (640, 480));
     }
 

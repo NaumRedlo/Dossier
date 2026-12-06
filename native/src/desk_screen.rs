@@ -2473,7 +2473,7 @@ fn band_name(w: &Words, band: usize) -> String {
 }
 
 fn band_pill<'a>(said: String, on: bool, k: f32) -> Element<'a, Message> {
-    let fill = ui::faded(if on { ui::mix(ACCENT, theme::GROUND, 0.7) } else { iced::color!(0x201319) });
+    let fill = ui::faded(if on { ui::mix(ACCENT, theme::GROUND, 0.7) } else { workspace::ITEM });
     container(strong(said, 12.0 * k, if on { INK } else { MUTED })).padding([4.0 * k, 6.0 * k]).style(move |_| container::Style {
         background: Some(Background::Color(fill)),
         border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()
@@ -2501,7 +2501,7 @@ fn status_pill<'a>(w: &Words, status: &str, k: f32) -> Element<'a, Message> {
         "graveyard" | "wip" | "pending" => (MUTED, status),
         _ => (FAINT, "unknown"),
     };
-    let fill = ui::faded(iced::color!(0x201319));
+    let fill = ui::faded(workspace::ITEM);
     container(strong(w.t(&format!("desk-status-{key}")), 12.0 * k, colour)).padding([3.0 * k, 8.0 * k]).style(move |_| container::Style {
         background: Some(Background::Color(fill)),
         border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default()
@@ -2570,7 +2570,7 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
             row![strong(w.with("desk-band-count", &[("count", count.to_string())]), 14.0 * k, ink), words(if extra > 0 { format!("+{extra}") } else { String::new() }, 12.0 * k, ink), Space::new().width(Length::Fill), words(w.with("desk-band-need", &[("count", ENOUGH.to_string())]), 12.0 * k, FAINT)].spacing(4).align_y(Alignment::Center),
             bar(count as f32 / ENOUGH as f32, ink),
         ].spacing(6),
-        crate::glide::brim(scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)).on(Color { a: 1.0, ..workspace::SURFACE }).both().high(44.0 * k),
+        crate::glide::brim(scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)).on(Color { a: 1.0, ..workspace::SURFACE }).bottom().high(44.0 * k),
         search,
         more,
     ].spacing(12).into()
@@ -2988,7 +2988,7 @@ fn people_list<'a>(w: &Words, state: &'a State, owner: bool, k: f32) -> Element<
             let inside = row![strong(said, 14.0 * k, if asking { BAD } else { INK }), glyph(Icon::Close, 13.0 * k, if asking { BAD } else { MUTED })].spacing(8).align_y(Alignment::Center);
             line = line.push(button(inside).padding([6.0 * k, 12.0 * k]).style(ui::button_faded(move |_, status| {
                 let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style { background: Some(Background::Color(if asking || lit { ui::mix(ACCENT, theme::GROUND, 0.82) } else { LIT })), text_color: INK, border: Border { radius: 8.0.into(), ..Border::default() }, ..button::Style::default() }
+                button::Style { background: Some(Background::Color(if asking { ui::mix(ACCENT, theme::GROUND, 0.82) } else if lit { workspace::HOVER } else { workspace::ITEM })), text_color: INK, border: Border { radius: 8.0.into(), ..Border::default() }, ..button::Style::default() }
             })).on_press_maybe((!state.posting).then(|| Message::Revoke(held.player, role.clone()))));
         }
         let row_fill = ui::faded(ROW);
@@ -3325,11 +3325,7 @@ fn due_text(w: &Words, due: &desk::Due, now: i64) -> String {
 
 fn presence_line<'a>(w: &Words, seat: Option<&crate::duels::Seat>, k: f32) -> Element<'a, Message> {
     let Some(on) = seat.and_then(|seat| seat.present) else { return Space::new().into() };
-    let colour = ui::faded(if on { GOOD } else { BAD });
-    let dot = container(Space::new()).width(8.0 * k).height(8.0 * k).style(move |_| container::Style {
-        background: Some(Background::Color(colour)), border: Border { radius: 4.0.into(), ..Border::default() }, ..container::Style::default()
-    });
-    row![dot, words(w.t(if on { "desk-present" } else { "desk-absent" }), 12.0 * k, MUTED)].spacing(6).align_y(Alignment::Center).into()
+    words(w.t(if on { "desk-present" } else { "desk-absent" }), 12.0 * k, if on { GOOD } else { BAD })
 }
 
 fn duel_state(w: &Words, duel: &desk::Stuck) -> String {
@@ -3422,7 +3418,7 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
         }
         about
     };
-    if let Some(due) = &duel.deadline {
+    if let Some(due) = duel.deadline.as_ref().filter(|due| due.kind != "room_join" || duel.state == "WAITING_PLAYERS") {
         about = about.push(words(due_text(w, due, now), 13.0 * k, UNSURE));
     }
     let watch = row![glyph(Icon::Eye, 16.0 * k, INK), words(w.t("desk-watch"), 14.0 * k, INK)].spacing(8).align_y(Alignment::Center);
@@ -3445,7 +3441,7 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
     let mut body = column![head, warning, block(strong(w.t("desk-happened"), 16.0 * k, INK), story.into(), k),
         labelled_k(k, w.t("desk-reason"), field_kk(k, w.t("desk-reason-hint"), &state.reason, Message::Reason))].spacing(16);
     let room_match = duel.room.as_ref().and_then(|room| room.match_id);
-    if (duel.stuck || duel.state == "VERIFYING") && (room_match.is_some() || matches!(duel.reason.as_str(), "verifying" | "absent" | "disconnect" | "aborting")) {
+    if duel.client == crate::duels::Client::Stable && (duel.stuck || duel.state == "VERIFYING") && (room_match.is_some() || matches!(duel.reason.as_str(), "verifying" | "absent" | "disconnect" | "aborting")) {
         let numbers = !state.match_id.is_empty() && !state.game_id.is_empty();
         let mut matched = row![container(labelled_k(k, w.t("desk-match"), field_kk(k, String::new(), &state.match_id, Message::MatchId))).width(Length::Fill)].spacing(8).align_y(Alignment::End);
         if let Ok(found) = state.match_id.parse::<i64>() {
@@ -3502,7 +3498,7 @@ fn people_view<'a>(w: &Words, state: &'a State, roles: &[String], k: f32) -> Ele
 }
 
 fn meta_pill<'a>(value: String, k: f32) -> Element<'a, Message> {
-    let fill = ui::faded(iced::color!(0x201319));
+    let fill = ui::faded(workspace::ITEM);
     container(strong(value, 13.0 * k, INK)).padding([4.0 * k, 9.0 * k]).style(move |_| container::Style {
         background: Some(Background::Color(fill)),
         border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()

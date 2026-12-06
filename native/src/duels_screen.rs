@@ -1,3 +1,5 @@
+pub mod archive;
+
 use iced::widget::{column, container, row, scrollable, text, Space};
 use iced::{color, Alignment, Color, Element, Length, Padding};
 
@@ -21,9 +23,13 @@ const PAGE_WIDTH: f32 = 1480.0;
 pub struct State {
     pub me: Option<Me>,
     pub live: Live,
+    pub archive: archive::State,
     pub mine: Vec<Duel>,
     pub player: Option<i64>,
     pub searching: Option<i64>,
+    pub client: crate::duels::Client,
+    pub lazer_supported: bool,
+    pub room_link: String,
     pub loading: bool,
     pub behind: bool,
     pub acting: bool,
@@ -38,10 +44,8 @@ pub struct State {
     pub asked: std::collections::HashSet<i64>,
     pub acked: Option<String>,
     pub linked: bool,
-    pub hearing: Option<i64>,
     pub rated: std::collections::HashMap<String, (Option<String>, Option<String>)>,
     pub closed: Option<String>,
-    pub fetching: bool,
     pub watching: Option<Running>,
     pub broadcast: crate::duels::Broadcast,
     pub rounds: std::collections::HashMap<i64, u32>,
@@ -51,16 +55,10 @@ pub struct State {
     pub roles: Vec<String>,
     pub played_ms: Option<i64>,
     pub hovered: Option<(i64, std::time::Instant)>,
-    pub heard_at: Option<std::time::Instant>,
-    pub rested: Option<i64>,
-    pub rested_at: Option<std::time::Instant>,
-    pub tempos: std::collections::HashMap<i64, f32>,
-    pub timed: std::collections::HashSet<i64>,
     pub moments: Moments,
     pub chimed: Option<String>,
 }
 
-pub const DWELL: std::time::Duration = std::time::Duration::from_millis(500);
 pub const MEET: f32 = 4.7;
 pub const REVEAL: f32 = 1.9;
 pub const TURN: f32 = 1.0;
@@ -79,19 +77,25 @@ pub struct Moments {
     pub turn_at: Option<std::time::Instant>,
     pub sent: Option<String>,
     pub sent_at: Option<std::time::Instant>,
+    pub clock_visible: bool,
+    pub clock_from: f32,
+    pub clock_at: Option<std::time::Instant>,
+    pub clock_deadline: Option<i64>,
 }
 
 pub fn since(at: Option<std::time::Instant>) -> f32 {
     at.map_or(f32::MAX, |at| at.elapsed().as_secs_f32())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    pub lazer_supported: bool,
     pub queue: Option<crate::duels::Queue>,
     pub me: Me,
     pub live: Live,
     pub mine: Vec<Duel>,
     pub notices: Vec<crate::duels::Notice>,
+    pub server_clock: Option<(i64, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +103,10 @@ pub enum Message {
     Loaded(Result<Snapshot, String>),
     Roles(Result<Vec<String>, String>),
     Search,
+    SelectClient(crate::duels::Client),
+    RoomLink(String),
+    SubmitRoom,
+    OpenRoom(i64),
     Cancel,
     Queued(Result<Option<crate::duels::Queue>, String>),
     Answer(String, u32, bool),
@@ -106,6 +114,7 @@ pub enum Message {
     Again,
     Changed,
     Watch(String),
+    Archive(archive::Message),
     Spectate(Running),
     Staged(i64, Option<std::sync::Arc<crate::duel_watch::Stage>>),
     Read(Result<Duel, String>),
@@ -118,8 +127,6 @@ pub enum Message {
     Copy(String),
     Rate(String, Option<String>, Option<String>),
     Close,
-    Download(Vec<i64>),
-    Downloaded(Result<usize, String>),
     Open,
     Stay,
     Leave,
@@ -128,29 +135,27 @@ pub enum Message {
     Frame,
     Clock,
     Profile(i64),
-    Tempo(i64, Option<f32>),
-    PreviewEnded,
     Choose(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Load,
-    Queue(bool),
+    Queue(bool, crate::duels::Client),
     Answer(String, u32, bool),
     Read(String),
+    ArchivePage(Option<String>),
+    ArchiveResult(String),
     Act(String, &'static str, serde_json::Value, Option<u32>),
     Feedback(String, serde_json::Value),
     Cover(i64),
-    Hear(Option<i64>),
     Copy(String),
     Link(bool),
     Playing(Option<(String, u32)>),
-    Download(Vec<i64>),
-    Invite(i64),
+    Invite(i64, crate::duels::Client),
+    OpenRoom(i64),
     Tell(Vec<(&'static str, String)>, Vec<i64>),
     Order(crate::duels::Order),
-    Tempo(i64),
     Stage(i64),
     Chime,
 }
@@ -207,7 +212,7 @@ impl State {
 
     pub fn update(&mut self, message: Message, now: i64) -> Vec<Effect> {
         let mut effects = self.step(message, self.server_now(now));
-        self.observe();
+        self.observe(self.server_now(now));
         effects.extend(self.chime());
         effects
     }
@@ -224,7 +229,7 @@ impl State {
         Some(Effect::Chime)
     }
 
-    fn observe(&mut self) {
+    fn observe(&mut self, now: i64) {
         let instant = std::time::Instant::now();
         let Some(duel) = self.shown() else {
             self.moments = Moments::default();
@@ -232,6 +237,7 @@ impl State {
         };
         let phase = phase_of(&duel.state);
         let turns = duel.draft.len();
+        let deadline = display_seconds_left(duel, now).map(|left| now + left);
         if self.moments.duel.as_deref() != Some(duel.id.as_str()) {
             self.moments = Moments {
                 duel: Some(duel.id.clone()),
@@ -239,10 +245,19 @@ impl State {
                 phase_at: Some(instant),
                 met_at: (phase == Phase::Room).then_some(instant),
                 turns,
+                clock_visible: deadline.is_some(),
+                clock_from: if deadline.is_some() { 1.0 } else { 0.0 },
+                clock_deadline: deadline,
                 ..Moments::default()
             };
             return;
         }
+        if self.moments.clock_visible != deadline.is_some() {
+            self.moments.clock_from = self.clock_mix();
+            self.moments.clock_visible = deadline.is_some();
+            self.moments.clock_at = Some(instant);
+        }
+        if deadline.is_some() { self.moments.clock_deadline = deadline; }
         if self.moments.phase != Some(phase) {
             self.moments.from = self.moments.phase;
             self.moments.phase = Some(phase);
@@ -255,10 +270,17 @@ impl State {
         }
     }
 
+    pub fn clock_mix(&self) -> f32 {
+        let target = if self.moments.clock_visible { 1.0 } else { 0.0 };
+        let t = (since(self.moments.clock_at) / 0.35).clamp(0.0, 1.0);
+        self.moments.clock_from + (target - self.moments.clock_from) * (1.0 - (1.0 - t).powi(3))
+    }
+
     pub fn animating(&self) -> bool {
         let moments = &self.moments;
         let phase_time = since(moments.phase_at);
-        since(moments.met_at) < MEET
+        since(moments.clock_at) < 0.35
+            || since(moments.met_at) < MEET
             || (moments.phase == Some(Phase::Reveal) && phase_time < REVEAL)
             || (moments.phase == Some(Phase::Ready) && moments.from == Some(Phase::Draft) && phase_time < ROUND)
             || (moments.phase == Some(Phase::Result) && moments.from.is_some_and(|from| from != Phase::Result) && phase_time < RESULT)
@@ -268,6 +290,7 @@ impl State {
 
     fn step(&mut self, message: Message, now: i64) -> Vec<Effect> {
         match message {
+            Message::Archive(message) => self.archive.update(message).into_iter().collect(),
             Message::Clock => Vec::new(),
             Message::Roles(Ok(roles)) => {
                 self.roles = roles;
@@ -279,16 +302,37 @@ impl State {
                 Vec::new()
             }
             Message::Loaded(Ok(snapshot)) => {
+                if let Some((server_ms, local_ms)) = snapshot.server_clock {
+                    self.set_clock(server_ms, local_ms);
+                }
                 self.loading = false;
                 self.failed = None;
                 self.player = snapshot.me.player.or(self.player);
                 self.me = Some(snapshot.me);
                 self.live = snapshot.live;
                 self.mine = snapshot.mine;
+                self.lazer_supported = snapshot.lazer_supported;
+                if !self.lazer_supported { self.client = crate::duels::Client::Stable; }
                 if !self.acting {
                     self.searching = snapshot.queue.as_ref().and_then(crate::duels::Queue::since_unix);
+                    if let Some(queue) = &snapshot.queue { self.client = if self.lazer_supported { queue.client } else { crate::duels::Client::Stable }; }
                 }
                 let mut effects = self.follow();
+                if let Some(held) = &self.watching {
+                    if let Some(fresh) = self.live.running.iter().find(|duel| duel.id == held.id) {
+                        if fresh.beatmap_id != held.beatmap_id {
+                            self.broadcast = Default::default();
+                            self.rounds.clear();
+                            self.heard_states.clear();
+                            self.watch_stage = None;
+                            self.watch_asked = None;
+                        }
+                        self.watching = Some(fresh.clone());
+                        effects.extend(self.ask_stage());
+                    } else {
+                        effects.extend(self.step(Message::Unwatch, now));
+                    }
+                }
                 if std::mem::take(&mut self.behind) {
                     self.loading = true;
                     effects.push(Effect::Load);
@@ -306,19 +350,35 @@ impl State {
                 self.failed = Some(why);
                 Vec::new()
             }
+            Message::OpenRoom(id) if id > 0 => vec![Effect::OpenRoom(id)],
+            Message::RoomLink(link) => {
+                self.room_link = link;
+                Vec::new()
+            }
+            Message::SubmitRoom if !self.room_link.trim().is_empty() => {
+                self.step(Message::Act("external-room", serde_json::json!({ "match": self.room_link.trim() })), now)
+            }
+            Message::SelectClient(client) if !self.acting && self.searching.is_none() && (client == crate::duels::Client::Stable || self.lazer_supported) => {
+                self.client = client;
+                Vec::new()
+            }
             Message::Search if !self.acting && self.searching.is_none() => {
                 self.acting = true;
-                vec![Effect::Queue(true)]
+                vec![Effect::Queue(true, self.client)]
             }
             Message::Cancel if !self.acting && self.searching.is_some() => {
                 self.acting = true;
-                vec![Effect::Queue(false)]
+                vec![Effect::Queue(false, self.client)]
             }
             Message::Queued(said) => {
                 self.acting = false;
                 match said {
                     Ok(queue) => {
+                        if let Some((server_ms, local_ms)) = queue.as_ref().and_then(|q| q.server_clock) {
+                            self.set_clock(server_ms, local_ms);
+                        }
                         self.searching = queue.as_ref().and_then(crate::duels::Queue::since_unix);
+                        if let Some(queue) = &queue { self.client = if self.lazer_supported { queue.client } else { crate::duels::Client::Stable }; }
                         self.failed = None;
                     }
                     Err(why) => {
@@ -410,6 +470,7 @@ impl State {
                 }
             }
             Message::Heard(crate::duels::Heard::Event { duel, .. }) if self.duel.as_ref().is_some_and(|held| held.id == duel) => self.read(duel),
+            Message::Heard(crate::duels::Heard::Event { duel, .. }) if self.watching.as_ref().is_some_and(|held| held.id == duel) => self.step(Message::Changed, now),
             Message::Heard(crate::duels::Heard::Connected) => {
                 self.linked = true;
                 let mut effects = match self.duel.as_ref().map(|duel| duel.id.clone()) {
@@ -434,10 +495,12 @@ impl State {
             Message::Heard(crate::duels::Heard::Frames { duel, player, round, frames }) if self.watching.as_ref().is_some_and(|held| held.id == duel) => {
                 let round = round.unwrap_or_default();
                 let seen = self.rounds.entry(player).or_default();
-                if round > *seen {
-                    *seen = round;
+                if round < *seen {
+                    return Vec::new();
                 }
-                self.broadcast.take(player, round, &frames, std::time::Instant::now());
+                *seen = round;
+                let rate = self.watching.as_ref().map_or(1.0, |game| crate::duel_watch::player_mods(game, self.heard_states.get(&player)).speed_multiplier());
+                self.broadcast.take_at_rate(player, round, &frames, std::time::Instant::now(), rate);
                 Vec::new()
             }
             Message::Heard(crate::duels::Heard::Witness { duel, player, state }) if self.watching.as_ref().is_some_and(|held| held.id == duel) => {
@@ -446,6 +509,9 @@ impl State {
             }
             Message::Heard(_) => Vec::new(),
             Message::Watch(id) => {
+                if self.watching.as_ref().is_some_and(|held| held.id == id) {
+                    return Vec::new();
+                }
                 let Some(running) = self.live.running.iter().find(|duel| duel.id == id).cloned() else { return Vec::new() };
                 self.watch(running)
             }
@@ -463,6 +529,9 @@ impl State {
                 let Some(previous) = self.watching.take() else { return Vec::new() };
                 self.watch_stage = None;
                 self.watch_asked = None;
+                self.broadcast = Default::default();
+                self.rounds.clear();
+                self.heard_states.clear();
                 let mut effects = vec![Effect::Order(crate::duels::Order::Unwatch(previous.id))];
                 if self.linked && self.current().filter(|_| self.stage() == Stage::Busy).is_none() {
                     self.linked = false;
@@ -477,21 +546,6 @@ impl State {
                 self.moments.sent = Some(slot.clone());
                 self.moments.sent_at = Some(std::time::Instant::now());
                 self.step(Message::Act("draft-actions", serde_json::json!({ "slot": slot })), now)
-            }
-            Message::Frame => {
-                if let Some((beatmap, since)) = self.hovered {
-                    if self.hearing != Some(beatmap) && self.rested != Some(beatmap) && since.elapsed() >= DWELL {
-                        self.hearing = Some(beatmap);
-                        self.heard_at = Some(std::time::Instant::now());
-                        return vec![Effect::Hear(Some(beatmap))];
-                    }
-                }
-                if let Some(watching) = &mut self.watching {
-                    if let Some(fresh) = self.live.running.iter().find(|duel| duel.id == watching.id) {
-                        *watching = fresh.clone();
-                    }
-                }
-                self.ask_stage()
             }
             Message::Act(action, body) if !self.acting => {
                 let Some(duel) = &self.duel else { return Vec::new() };
@@ -522,40 +576,8 @@ impl State {
                 }
                 Vec::new()
             }
-            Message::Hover(Some(beatmap)) => {
-                if self.hovered.is_some_and(|(held, _)| held == beatmap) {
-                    return Vec::new();
-                }
-                self.hovered = Some((beatmap, std::time::Instant::now()));
-                self.rested = None;
-                let mut effects = Vec::new();
-                if self.hearing.is_some_and(|heard| heard != beatmap) {
-                    self.hearing = None;
-                    effects.push(Effect::Hear(None));
-                }
-                if self.timed.insert(beatmap) {
-                    effects.push(Effect::Tempo(beatmap));
-                }
-                effects
-            }
-            Message::Hover(None) => {
-                self.hovered = None;
-                self.rested = None;
-                if self.hearing.take().is_some() {
-                    return vec![Effect::Hear(None)];
-                }
-                Vec::new()
-            }
-            Message::Tempo(beatmap, bpm) => {
-                if let Some(bpm) = bpm.filter(|bpm| *bpm > 20.0 && *bpm < 400.0) {
-                    self.tempos.insert(beatmap, bpm);
-                }
-                Vec::new()
-            }
-            Message::PreviewEnded => {
-                self.rested = self.hearing.take();
-                self.rested_at = Some(std::time::Instant::now());
-                self.heard_at = None;
+            Message::Hover(beatmap) => {
+                self.hovered = beatmap.map(|id| (id, std::time::Instant::now()));
                 Vec::new()
             }
             Message::Copy(text) => vec![Effect::Copy(text)],
@@ -586,18 +608,7 @@ impl State {
             }
             Message::Challenge(player) if !self.acting => {
                 self.acting = true;
-                vec![Effect::Invite(player)]
-            }
-            Message::Download(sets) if !self.fetching => {
-                self.fetching = true;
-                vec![Effect::Download(sets)]
-            }
-            Message::Downloaded(said) => {
-                self.fetching = false;
-                if let Err(why) = said {
-                    self.failed = Some(why);
-                }
-                Vec::new()
+                vec![Effect::Invite(player, self.client)]
             }
             Message::Close => {
                 self.closed = self.duel.as_ref().map(|duel| duel.id.clone());
@@ -605,10 +616,10 @@ impl State {
                 self.rated.clear();
                 self.loading = true;
                 if self.keeps_link() {
-                    return vec![Effect::Hear(None), Effect::Load];
+                    return vec![Effect::Load];
                 }
                 self.linked = false;
-                vec![Effect::Hear(None), Effect::Link(false), Effect::Load]
+                vec![Effect::Link(false), Effect::Load]
             }
             _ => Vec::new(),
         }
@@ -618,9 +629,16 @@ impl State {
         local + self.clock_offset
     }
 
+    pub fn searching_local(&self) -> Option<i64> {
+        self.searching.map(|since| since - self.clock_offset)
+    }
+
     fn set_clock(&mut self, server_ms: i64, local_ms: i64) {
         let offset = server_ms - local_ms;
-        let smoothed = self.clock_offset_ms.map_or(offset, |held| (held * 3 + offset) / 4);
+        let smoothed = match self.clock_offset_ms {
+            Some(held) if (offset - held).abs() <= 10_000 => (held * 3 + offset) / 4,
+            _ => offset,
+        };
         self.clock_offset_ms = Some(smoothed);
         if (smoothed - self.clock_offset * 1000).abs() > 750 {
             self.clock_offset = (smoothed as f64 / 1000.0).round() as i64;
@@ -761,7 +779,7 @@ impl State {
     }
 
     pub fn lively(&self) -> bool {
-        self.hovered.is_some() || self.hearing.is_some()
+        self.hovered.is_some_and(|(_, at)| at.elapsed().as_millis() < 200)
     }
 
     pub fn clock_running(&self) -> bool {
@@ -769,7 +787,7 @@ impl State {
     }
 
     pub fn polling(&self) -> bool {
-        self.searching.is_some() || self.current().is_some() || self.duel.is_some()
+        self.watching.is_some() || self.searching.is_some() || self.current().is_some() || self.duel.is_some()
     }
 }
 
@@ -780,6 +798,14 @@ pub fn seconds_left(duel: &Duel, now: i64) -> Option<i64> {
         .filter_map(crate::clock::parse_rfc3339_seconds)
         .map(|at| (at - now).max(0))
         .min()
+}
+
+pub fn display_seconds_left(duel: &Duel, now: i64) -> Option<i64> {
+    if matches!(phase_of(&duel.state), Phase::Playing | Phase::Result) { return None; }
+    duel.deadlines.iter().filter(|deadline| deadline.kind != "room_linger" && deadline.kind != "playing")
+        .filter_map(|deadline| deadline.at.as_deref())
+        .filter_map(crate::clock::parse_rfc3339_seconds)
+        .map(|at| (at - now).max(0)).min()
 }
 
 pub fn clock(seconds: i64) -> String {
@@ -814,7 +840,7 @@ pub(crate) fn bold<'a, M: 'a>(said: String, size: f32, colour: Color) -> Element
 }
 
 const FACES: [Color; 8] = [color!(0x4f72c4), color!(0x2f8a8a), color!(0xa04878), color!(0xb0682c), color!(0x7a5ac8), color!(0x4a8a3a), color!(0x8a6a2a), color!(0xc0504a)];
-pub(crate) const ROW: Color = theme::workspace::TILE;
+pub(crate) const ROW: Color = theme::workspace::ITEM;
 pub(crate) const OUTLINE: Color = Color { a: 0.45, ..FAINT };
 
 fn face_colour(name: &str) -> Color {
@@ -823,7 +849,7 @@ fn face_colour(name: &str) -> Color {
 }
 
 pub(crate) fn person<'a, M: 'a>(name: &str, side: f32) -> Element<'a, M> {
-    face(name, side, 2.0)
+    face(name, side, 0.0)
 }
 
 pub(crate) fn player_face<'a, M: 'a>(name: &str, osu_id: Option<i64>, side: f32) -> Element<'a, M> {
@@ -925,13 +951,13 @@ pub(crate) fn outlined<'a, M: Clone + 'a>(inside: Element<'a, M>, on: Option<M>)
 }
 
 pub(crate) fn outlined_wide<'a, M: Clone + 'a>(inside: Element<'a, M>, on: Option<M>) -> Element<'a, M> {
-    let (row_fill, edge) = (fa(ROW), fa(OUTLINE));
+    let (item_fill, hover_fill) = (fa(theme::workspace::ITEM), fa(theme::workspace::HOVER));
     let made = crate::button::button(inside).padding([0, 12]).style(move |_, status| {
         let lit = matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed);
         iced::widget::button::Style {
-            background: Some(iced::Background::Color(if lit { row_fill } else { Color::TRANSPARENT })),
+            background: Some(iced::Background::Color(if lit { hover_fill } else { item_fill })),
             text_color: INK,
-            border: iced::Border { color: edge, width: 1.0, radius: theme::CONTROL_RADIUS.into() },
+            border: iced::Border { radius: theme::CONTROL_RADIUS.into(), ..iced::Border::default() },
             ..iced::widget::button::Style::default()
         }
     });
@@ -950,10 +976,59 @@ fn find_button<'a>(w: &Words, on: Option<Message>) -> Element<'a, Message> {
     }
 }
 
+fn client_toggle<'a>(w: &Words, state: &State) -> Element<'a, Message> {
+    let k = ui::fade();
+    let idle = state.stage() == Stage::Idle && !state.acting;
+    let active = match state.client {
+        crate::duels::Client::Stable => 0,
+        crate::duels::Client::Lazer => 1,
+    };
+    let make = |client: crate::duels::Client, label: &'static str, supported: bool| -> Element<'a, Message> {
+        let on = state.client == client;
+        let press = (idle && supported).then_some(Message::SelectClient(client));
+        let ink = if on { INK } else if supported { MUTED } else { FAINT };
+        let btn = crate::button::button(
+            text(label).font(theme::SANS_SEMI).size(12.5).wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding([5, 12])
+        .style(ui::button_faded(move |_, status| {
+            let lit = supported && idle && matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed);
+            iced::widget::button::Style {
+                background: (!on && lit).then_some(iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))),
+                text_color: if lit { INK } else { ink },
+                border: iced::Border { radius: 8.0.into(), ..iced::Border::default() },
+                ..iced::widget::button::Style::default()
+            }
+        }))
+        .on_press_maybe(press);
+        if supported { btn.into() } else { ui::tip(btn, w.t("duels-lazer-unavailable")) }
+    };
+    let line = row![
+        make(crate::duels::Client::Stable, "osu!stable", true),
+        make(crate::duels::Client::Lazer, "osu!lazer", state.lazer_supported),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center);
+    let pill = ui::Pill {
+        fill: Color::from_rgba(0.886, 0.282, 0.282, 0.22),
+        edge: Color::from_rgba(0.886, 0.282, 0.282, 0.52),
+        radius: 8.0,
+        underline: None,
+    };
+    container(ui::sliding(line, active, pill))
+        .padding(3)
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.34 * k))),
+            border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.07 * k), 1.0, 11.0),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 fn action<'a>(w: &Words, state: &State, now: i64) -> Element<'a, Message> {
     let busy = state.acting;
     match state.stage() {
-        Stage::Idle => row![find_button(w, (!busy).then_some(Message::Search))].into(),
+        Stage::Idle => find_button(w, (!busy).then_some(Message::Search)),
         Stage::Searching => {
             let since = state.searching.map_or(0, |at| (now - at).max(0));
             strip(vec![
@@ -975,6 +1050,7 @@ fn action<'a>(w: &Words, state: &State, now: i64) -> Element<'a, Message> {
                 Stage::Challenging => (w.with("duels-challenge-sent", &[("name", name.clone())]), w.t("duels-friendly")),
                 _ => (w.with("duels-busy", &[("name", name.clone())]), format!("{}:{}", duel.wins.a, duel.wins.b)),
             };
+            let note = if stage != Stage::Busy { format!("{} · {}", note, client_name(duel.client)) } else { note };
             let mut parts: Vec<Element<'a, Message>> = vec![
                 player_face(&name, them.map(|person| person.osu_user_id), 48.0),
                 column![strong(heading, 18.0, INK), words(note, 14.0, FAINT)].spacing(3).width(Length::Fill).into(),
@@ -996,13 +1072,20 @@ fn action<'a>(w: &Words, state: &State, now: i64) -> Element<'a, Message> {
     }
 }
 
+pub(crate) fn client_name(client: crate::duels::Client) -> &'static str {
+    match client { crate::duels::Client::Stable => "osu!stable", crate::duels::Client::Lazer => "osu!lazer" }
+}
+
 pub(crate) fn tally<'a>(value: u32, label: String, colour: Color) -> Element<'a, Message> {
     column![bold(value.to_string(), 28.0, colour), words(label, 14.0, FAINT)].spacing(2).into()
 }
 
-pub(crate) fn standing<'a>(w: &Words, me: Option<&Me>) -> Element<'a, Message> {
+pub(crate) fn standing<'a>(w: &Words, me: Option<&Me>, toggle: Element<'a, Message>) -> Element<'a, Message> {
+    let top_row = |lead: Element<'a, Message>| -> Element<'a, Message> {
+        row![lead, Space::new().width(Length::Fill), toggle].spacing(12).align_y(Alignment::Center).into()
+    };
     let Some(me) = me else {
-        return column![words(w.t("duels-rating"), 15.0, FAINT), bold("…".to_owned(), 96.0, INK)].spacing(8).into();
+        return column![top_row(words(w.t("duels-rating"), 15.0, FAINT)), bold("…".to_owned(), 96.0, INK)].spacing(8).into();
     };
     let tallies = row![tally(me.won, w.t("duels-won"), WON), tally(me.lost, w.t("duels-lost"), LOST)].spacing(30);
     if me.rating.calibrating {
@@ -1016,7 +1099,7 @@ pub(crate) fn standing<'a>(w: &Words, me: Option<&Me>) -> Element<'a, Message> {
         });
         let line = row(marks.collect::<Vec<Element<'a, Message>>>()).spacing(6);
         return column![
-            ui::told(words(w.t("duels-calibration"), 15.0, FAINT), w.t("duels-calibration-note"), 15.0),
+            top_row(ui::told(words(w.t("duels-calibration"), 15.0, FAINT), w.t("duels-calibration-note"), 15.0)),
             row![bold(filled.to_string(), 96.0, INK), container(strong(w.with("duels-calibration-out-of", &[("needed", me.rating.needed.to_string())]), 24.0, MUTED)).padding(Padding { bottom: 16.0, ..Padding::ZERO })].spacing(16).align_y(Alignment::End),
             line,
         ].spacing(14).into();
@@ -1024,7 +1107,7 @@ pub(crate) fn standing<'a>(w: &Words, me: Option<&Me>) -> Element<'a, Message> {
     let rating = me.rating.rating.map(|value| w.lang().group(value.max(0) as u64)).unwrap_or_default();
     let spread = me.rating.rd.map(|rd| format!("± {rd}")).unwrap_or_default();
     column![
-        words(w.t("duels-rating"), 15.0, FAINT),
+        top_row(words(w.t("duels-rating"), 15.0, FAINT)),
         row![bold(rating, 96.0, INK), container(strong(spread, 24.0, MUTED)).padding(Padding { bottom: 16.0, ..Padding::ZERO })].spacing(16).align_y(Alignment::End),
         tallies,
     ].spacing(14).into()
@@ -1034,14 +1117,6 @@ fn seats(duel: &Running) -> Vec<(String, Option<String>)> {
     duel.players.iter().map(|seat| (seat.name.clone().unwrap_or_default(), seat.side.clone())).collect()
 }
 
-pub(crate) fn pair<'a>(duel: &Running, size: f32) -> Element<'a, Message> {
-    let mut faces: Vec<Element<'a, Message>> = Vec::new();
-    for (at, seat) in duel.players.iter().enumerate() {
-        faces.push(row![Space::new().width(at as f32 * size * 0.72), player_face(seat.name.as_deref().unwrap_or_default(), seat.osu_id, size)].into());
-    }
-    iced::widget::Stack::with_children(faces).width(size * (1.0 + 0.72 * (duel.players.len().max(1) - 1) as f32)).height(size).into()
-}
-
 pub(crate) fn names<'a>(w: &Words, duel: &Running, size: f32) -> Element<'a, Message> {
     let people = seats(duel);
     let mut line = row![].spacing(5).align_y(Alignment::Center);
@@ -1049,6 +1124,7 @@ pub(crate) fn names<'a>(w: &Words, duel: &Running, size: f32) -> Element<'a, Mes
         if at > 0 {
             line = line.push(words(w.t("duels-and"), size - 1.0, FAINT));
         }
+        line = line.push(player_face(name, duel.players[at].osu_id, size + 8.0));
         line = line.push(strong(name.clone(), size, INK));
     }
     line.into()
@@ -1063,75 +1139,85 @@ fn ago(w: &Words, seconds: Option<i64>) -> String {
     }
 }
 
-fn watch_button<'a>(duel: &Running) -> Element<'a, Message> {
-    let inside = row![glyph(Icon::Eye, 14.0, MUTED), words(duel.watching.to_string(), 13.0, MUTED)].spacing(5).align_y(Alignment::Center);
+fn watch_button<'a>(duel: &Running, active: bool) -> Element<'a, Message> {
+    let ink = if active { theme::ACCENT } else { MUTED };
+    let inside = row![glyph(Icon::Eye, 14.0, ink), words(duel.watching.to_string(), 13.0, ink)].spacing(5).align_y(Alignment::Center);
     let row_fill = fa(ROW);
     crate::button::button(container(inside).center_y(28.0)).padding([0, 8]).style(move |_, status| {
         let lit = matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed);
         iced::widget::button::Style {
-            background: Some(iced::Background::Color(if lit { row_fill } else { Color::TRANSPARENT })),
+            background: Some(iced::Background::Color(if lit || active { row_fill } else { Color::TRANSPARENT })),
             text_color: INK,
             border: iced::Border { radius: theme::CONTROL_RADIUS.into(), ..iced::Border::default() },
             ..iced::widget::button::Style::default()
         }
-    }).on_press(Message::Watch(duel.id.clone())).into()
+    }).on_press(if active { Message::Unwatch } else { Message::Watch(duel.id.clone()) }).into()
 }
 
-fn live_panel<'a>(w: &Words, live: &Live) -> Element<'a, Message> {
-    if live.running.is_empty() && live.finished.is_empty() {
+fn running_panel<'a>(w: &Words, state: &State) -> Element<'a, Message> {
+    let live = &state.live;
+    let mut list = column![strong(w.t("duels-running"), 17.0, INK)].spacing(12);
+    if live.running.is_empty() {
         let quiet = column![
-            glyph(Icon::Eye, 56.0, FAINT),
-            strong(w.t("duels-quiet"), 18.0, INK),
-            text(w.t("duels-quiet-note")).font(theme::SANS).size(14.0).color(fa(FAINT)).align_x(iced::alignment::Horizontal::Center),
+            glyph(Icon::Eye, 44.0, FAINT),
+            strong(w.t("duels-quiet"), 16.0, INK),
+            text(w.t("duels-quiet-note"))
+                .font(theme::SANS)
+                .size(13.0)
+                .color(fa(FAINT))
+                .align_x(iced::alignment::Horizontal::Center),
         ]
-        .spacing(12)
+        .spacing(8)
         .align_x(Alignment::Center)
         .max_width(260.0);
-        let held = container(quiet).center_x(Length::Fill).padding(Padding { top: 40.0, right: 22.0, bottom: 44.0, left: 22.0 }).style(slab_faded());
-        return container(held).width(LIVE_WIDTH).into();
+        list = list.push(container(quiet).center_x(Length::Fill).padding(Padding { top: 14.0, right: 6.0, bottom: 16.0, left: 6.0 }));
+    } else {
+        let mut rows = column![].spacing(12);
+        for duel in &live.running {
+            let note = duel.title.clone().filter(|title| !title.is_empty()).or_else(|| duel.slot.clone()).unwrap_or_else(|| w.t("duels-drafting"));
+            rows = rows.push(row![
+                column![names(w, duel, 14.0), ui::marquee(vec![ui::piece(note, theme::SANS, 12.0, FAINT)])].spacing(2).width(Length::Fill),
+                bold(format!("{}:{}", duel.wins.a, duel.wins.b), 15.0, INK),
+                watch_button(duel, state.watching.as_ref().is_some_and(|held| held.id == duel.id)),
+            ].spacing(10).align_y(Alignment::Center));
+        }
+        list = list.push(scrollable(rows).direction(ui::hidden_bar()));
     }
-    let live_mark = fa(LOST);
+    container(list).padding(22.0).width(Length::Fill).style(slab_faded()).into()
+}
+
+fn finished_panel<'a>(w: &Words, state: &State) -> Element<'a, Message> {
+    let live = &state.live;
     let header = row![
-        strong(w.t("duels-running"), 17.0, INK),
+        strong(w.t("duels-finished"), 17.0, INK),
         Space::new().width(Length::Fill),
-        container(Space::new().width(8).height(8)).style(move |_| container::Style { background: Some(iced::Background::Color(live_mark)), border: iced::Border { radius: 4.0.into(), ..iced::Border::default() }, ..container::Style::default() }),
-        words(live.running.len().to_string(), 14.0, FAINT),
-    ].spacing(6).align_y(Alignment::Center);
+        ui::small_button(w.t("duels-history"), Message::Archive(archive::Message::Open)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
     let mut list = column![header].spacing(12);
-    if live.running.is_empty() {
-        list = list.push(words(w.t("duels-running-none"), 14.0, FAINT));
-    }
-    for duel in &live.running {
-        let note = duel.title.clone().filter(|title| !title.is_empty()).or_else(|| duel.slot.clone()).unwrap_or_else(|| w.t("duels-drafting"));
-        list = list.push(row![
-            container(pair(duel, 26.0)).width(46),
-            column![names(w, duel, 14.0), ui::marquee(vec![ui::piece(note, theme::SANS, 12.0, FAINT)])].spacing(2).width(Length::Fill),
-            bold(format!("{}:{}", duel.wins.a, duel.wins.b), 15.0, INK),
-            watch_button(duel),
-        ].spacing(10).align_y(Alignment::Center));
-    }
-    list = list.push(Space::new().height(10)).push(strong(w.t("duels-finished"), 17.0, INK));
     if live.finished.is_empty() {
         list = list.push(words(w.t("duels-finished-none"), 14.0, FAINT));
+    } else {
+        let mut rows = column![].spacing(10);
+        for duel in live.finished.iter().take(6) {
+            rows = rows.push(archive::match_row(w, duel, ago(w, duel.seconds_ago)));
+        }
+        list = list.push(scrollable(rows).direction(ui::hidden_bar()));
     }
-    for duel in live.finished.iter().take(6) {
-        list = list.push(row![
-            container(names(w, duel, 14.0)).width(Length::Fill),
-            bold(format!("{}:{}", duel.wins.a, duel.wins.b), 15.0, INK),
-            container(words(ago(w, duel.seconds_ago), 12.0, FAINT)).width(56).align_x(iced::alignment::Horizontal::Right),
-        ].spacing(10).align_y(Alignment::Center).height(30));
-    }
-    let held = container(scrollable(list).direction(crate::ui::hidden_bar())).padding(22.0).width(Length::Fill).style(slab_faded());
-    container(held).width(LIVE_WIDTH).into()
+    container(list).padding(22.0).width(Length::Fill).style(slab_faded()).into()
+}
+
+fn live_panels<'a>(w: &Words, state: &State) -> Element<'a, Message> {
+    column![running_panel(w, state), finished_panel(w, state)].spacing(16).width(Length::Fill).into()
 }
 
 fn ways<'a>(w: &Words, stacked: bool) -> Element<'a, Message> {
-    let tile_fill = fa(ROW);
     let tile = |mark: Icon, title: &str, note: &str| -> Element<'a, Message> {
         container(column![glyph(mark, 20.0, MUTED), strong(w.t(title), 16.0, INK), words(w.t(note), 14.0, FAINT)].spacing(8))
             .padding(18)
             .width(Length::Fill)
-            .style(move |_| container::Style { background: Some(iced::Background::Color(tile_fill)), border: iced::Border { radius: 14.0.into(), ..iced::Border::default() }, ..container::Style::default() })
+            .style(slab_faded())
             .into()
     };
     let tiles = [
@@ -1144,22 +1230,36 @@ fn ways<'a>(w: &Words, stacked: bool) -> Element<'a, Message> {
 
 pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Message> {
     let now = state.server_now(now);
+    let grown = home_scale(wide);
+    if let Some(history) = state.archive.view(w) {
+        let page = container(scrollable(history).direction(ui::hidden_bar()))
+            .padding(32).width(Length::Fill).max_width(PAGE_WIDTH).style(slab_faded());
+        return ui::scaled(container(page).padding(40).center_x(Length::Fill).height(Length::Fill), grown).into();
+    }
     if let Some(duel) = state.shown() {
         return crate::duel_view::view(state, duel, w, now, wide);
     }
-    if let Some(running) = &state.watching {
-        return crate::duel_watch::view(state, running, w, wide);
-    }
-    let grown = home_scale(wide);
     let wide = wide / grown;
-    let hero = container(column![standing(w, state.me.as_ref()), action(w, state, now)].spacing(28)).padding(32).width(Length::Fill).style(slab_faded());
+    let hero = container(column![standing(w, state.me.as_ref(), client_toggle(w, state)), action(w, state, now)].spacing(28)).padding(32).width(Length::Fill).style(slab_faded());
     let roomy = wide >= ROOMY;
     let top: Element<'a, Message> = if roomy { row![hero, ways(w, true)].spacing(16).into() } else { column![hero, ways(w, false)].spacing(16).into() };
     let mut left = column![top].spacing(16).width(Length::Fill);
     if let Some(why) = state.failed.as_ref().or(state.roles_failed.as_ref()) {
         left = left.push(row![glyph(Icon::Warn, 16.0, LOST), words(w.with("duels-failed", &[("reason", why.clone())]), 14.0, MUTED)].spacing(8).align_y(Alignment::Center));
     }
-    let page = container(row![left, live_panel(w, &state.live)].spacing(28).height(Length::Fill)).max_width(PAGE_WIDTH);
+    let content_width = (wide - 80.0).clamp(1.0, PAGE_WIDTH);
+    let stacked = content_width < 820.0;
+    let left_width = if stacked { content_width } else { content_width - LIVE_WIDTH - 28.0 };
+    if let Some(running) = &state.watching {
+        left = column![crate::duel_watch::view(state, running, w, left_width), left].spacing(16).width(Length::Fill);
+    }
+    let directory = live_panels(w, state);
+    let body: Element<'a, Message> = if stacked {
+        scrollable(column![left, directory].spacing(16)).direction(ui::hidden_bar()).into()
+    } else {
+        row![scrollable(left).direction(ui::hidden_bar()).width(Length::Fill), scrollable(container(directory).width(LIVE_WIDTH)).direction(ui::hidden_bar()).width(LIVE_WIDTH).height(Length::Fill)].spacing(28).height(Length::Fill).into()
+    };
+    let page = container(body).width(Length::Fill).max_width(PAGE_WIDTH);
     let home = container(page).padding(Padding { top: 8.0, right: 40.0, bottom: 28.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill);
     ui::scaled(home, grown).into()
 }
@@ -1221,7 +1321,7 @@ mod tests {
 
     #[test]
     fn a_change_the_server_tells_during_a_load_is_loaded_again_and_never_lost() {
-        let snapshot = || Snapshot { queue: None, me: Me::default(), live: Live::default(), mine: Vec::new(), notices: Vec::new() };
+        let snapshot = || Snapshot::default();
         let mut state = State::default();
         assert_eq!(state.update(Message::Changed, 0), vec![Effect::Load]);
         assert!(state.update(Message::Changed, 0).is_empty(), "one load at a time");
@@ -1254,6 +1354,20 @@ mod tests {
     }
 
     #[test]
+    fn display_clock_ignores_housekeeping_and_playing_deadlines() {
+        let at = 1_792_756_800;
+        let mut duel = duel("WAITING_READY", &[]);
+        assert!(display_seconds_left(&duel, at).is_some());
+        duel.deadlines[0].kind = "room_linger".into();
+        assert_eq!(display_seconds_left(&duel, at), None);
+        duel.deadlines[0].kind = "playing".into();
+        assert_eq!(display_seconds_left(&duel, at), None);
+        duel.deadlines[0].kind = "draft".into();
+        duel.state = "PLAYING".into();
+        assert_eq!(display_seconds_left(&duel, at), None);
+    }
+
+    #[test]
     fn timers_follow_the_server_clock_without_flickering_between_seconds() {
         let mut state = State::default();
         state.set_clock(1_000_000 + 3_400, 1_000_000);
@@ -1271,9 +1385,80 @@ mod tests {
     }
 
     #[test]
+    fn lazer_room_link_is_sent_as_an_external_room_action() {
+        let mut state = State::default();
+        state.duel = Some(duel("WAITING_ROOM", &["external_room"]));
+        assert!(state.update(Message::SubmitRoom, 100).is_empty());
+        state.update(Message::RoomLink(" https://osu.ppy.sh/multiplayer/rooms/123 ".into()), 100);
+        assert_eq!(state.update(Message::SubmitRoom, 100), vec![Effect::Act("d".into(), "external-room", serde_json::json!({"match": "https://osu.ppy.sh/multiplayer/rooms/123"}), Some(3))]);
+    }
+
+    #[test]
+    fn older_servers_only_allow_stable() {
+        let mine: crate::duels::Mine = serde_json::from_str(r#"{"duels":[],"queue":null}"#).unwrap();
+        assert!(!mine.supported_clients.contains(&crate::duels::Client::Lazer));
+        let mut state = State::default();
+        state.update(Message::SelectClient(crate::duels::Client::Lazer), 100);
+        assert_eq!(state.update(Message::Search, 100), vec![Effect::Queue(true, crate::duels::Client::Stable)]);
+        state.acting = false;
+        assert_eq!(state.update(Message::Challenge(42), 100), vec![Effect::Invite(42, crate::duels::Client::Stable)]);
+    }
+
+    #[test]
+    fn invitations_use_selected_client_and_room_opens_by_id() {
+        let mut state = State { lazer_supported: true, ..Default::default() };
+        state.update(Message::SelectClient(crate::duels::Client::Lazer), 100);
+        assert_eq!(state.update(Message::Challenge(42), 100), vec![Effect::Invite(42, crate::duels::Client::Lazer)]);
+        assert_eq!(state.update(Message::OpenRoom(123), 100), vec![Effect::OpenRoom(123)]);
+        assert!(state.update(Message::OpenRoom(0), 100).is_empty());
+    }
+
+    #[test]
+    fn selected_client_is_sent_and_restored_from_queue() {
+        use crate::duels::Client;
+        let mut state = State { lazer_supported: true, ..Default::default() };
+        state.update(Message::SelectClient(Client::Lazer), 100);
+        assert_eq!(state.update(Message::Search, 100), vec![Effect::Queue(true, Client::Lazer)]);
+        state.update(Message::Queued(Ok(Some(crate::duels::Queue { since: "1970-01-01T00:01:40Z".into(), status: "waiting".into(), client: Client::Lazer, server_clock: None }))), 100);
+        state.update(Message::SelectClient(Client::Stable), 101);
+        assert_eq!(state.client, Client::Lazer);
+        assert_eq!(state.update(Message::Cancel, 101), vec![Effect::Queue(false, Client::Lazer)]);
+    }
+
+    #[test]
+    fn queue_timer_handles_skewed_pc_clock() {
+        let mut state = State::default();
+        // Server time is 100s; PC clock is 5 minutes ahead (400s).
+        let queue = crate::duels::Queue {
+            since: "1970-01-01T00:01:40Z".into(),
+            status: "waiting".into(),
+            client: crate::duels::Client::Stable,
+            server_clock: Some((100_000, 400_000)),
+        };
+        state.update(Message::Queued(Ok(Some(queue))), 400);
+        assert_eq!(state.clock_offset, -300);
+        assert_eq!(state.server_now(400) - state.searching.unwrap(), 0);
+        assert_eq!(state.server_now(415) - state.searching.unwrap(), 15);
+        assert_eq!(state.searching_local(), Some(400));
+
+        // PC clock jumps to 5 minutes behind server (server 200s, local -100s -> 1000s vs 700s).
+        state.update(
+            Message::Loaded(Ok(Snapshot {
+                queue: Some(crate::duels::Queue { since: "1970-01-01T00:16:30Z".into(), status: "waiting".into(), ..Default::default() }),
+                server_clock: Some((1_000_000, 700_000)),
+                ..Default::default()
+            })),
+            700,
+        );
+        assert_eq!(state.clock_offset, 300);
+        assert_eq!(state.server_now(700) - state.searching.unwrap(), 10);
+        assert_eq!(state.searching_local(), Some(690));
+    }
+
+    #[test]
     fn server_queue_restores_search_after_an_offer_and_clears_it_after_cancellation() {
-        let queue = crate::duels::Queue { since: "1970-01-01T00:01:40Z".into(), status: "waiting".into() };
-        let snapshot = |queue| Snapshot { queue, me: Me::default(), live: Live::default(), mine: Vec::new(), notices: Vec::new() };
+        let queue = crate::duels::Queue { since: "1970-01-01T00:01:40Z".into(), status: "waiting".into(), ..Default::default() };
+        let snapshot = |queue| Snapshot { queue, ..Default::default() };
         let mut state = State::default();
         state.update(Message::Loaded(Ok(snapshot(Some(queue.clone())))), 130);
         assert_eq!(state.searching, Some(100));
@@ -1281,7 +1466,7 @@ mod tests {
         assert!(state.update(Message::Search, 130).is_empty());
         state.update(Message::Loaded(Ok(snapshot(None))), 140);
         assert_eq!(state.stage(), Stage::Idle);
-        assert_eq!(state.update(Message::Search, 140), vec![Effect::Queue(true)]);
+        assert_eq!(state.update(Message::Search, 140), vec![Effect::Queue(true, crate::duels::Client::Stable)]);
         state.update(Message::Loaded(Ok(snapshot(None))), 141);
         state.update(Message::Queued(Ok(Some(queue))), 142);
         assert_eq!(state.searching, Some(100), "retries retain the server's original queue time");
@@ -1294,9 +1479,9 @@ mod tests {
     fn the_stage_follows_the_current_duel_and_the_queue() {
         let mut state = State { player: Some(1), ..State::default() };
         assert_eq!(state.stage(), Stage::Idle);
-        assert_eq!(state.update(Message::Search, 100), vec![Effect::Queue(true)]);
+        assert_eq!(state.update(Message::Search, 100), vec![Effect::Queue(true, crate::duels::Client::Stable)]);
         assert!(state.update(Message::Search, 100).is_empty());
-        state.update(Message::Queued(Ok(Some(crate::duels::Queue { since: "1970-01-01T00:01:40Z".into(), status: "waiting".into() }))), 100);
+        state.update(Message::Queued(Ok(Some(crate::duels::Queue { since: "1970-01-01T00:01:40Z".into(), status: "waiting".into(), ..Default::default() }))), 100);
         assert_eq!((state.stage(), state.searching), (Stage::Searching, Some(100)));
         state.mine = vec![duel("MATCH_OFFERED", &["accept", "decline"])];
         assert_eq!(state.stage(), Stage::Offer);
@@ -1339,7 +1524,7 @@ mod tests {
     fn a_running_duel_is_followed_linked_read_acknowledged_and_closed() {
         use crate::duels::{Entry, PoolView};
         let mut state = State { player: Some(1), ..State::default() };
-        let snapshot = |mine: Vec<Duel>, notices: Vec<crate::duels::Notice>| Snapshot { queue: None, me: Me::default(), live: Live::default(), mine, notices };
+        let snapshot = |mine: Vec<Duel>, notices: Vec<crate::duels::Notice>| Snapshot { mine, notices, ..Default::default() };
         let effects = state.update(Message::Loaded(Ok(snapshot(vec![duel("PREPARING", &[])], Vec::new()))), 0);
         assert_eq!(effects, vec![Effect::Link(true), Effect::Read("d".into())]);
         let mut full = duel("PREPARING", &["pool_ack"]);
@@ -1354,7 +1539,7 @@ mod tests {
         done.id = "d".into();
         let effects = state.update(Message::Read(Ok(done)), 0);
         assert!(effects.contains(&Effect::Link(false)) && state.shown().is_some());
-        assert_eq!(state.update(Message::Close, 0), vec![Effect::Hear(None), Effect::Link(false), Effect::Load]);
+        assert_eq!(state.update(Message::Close, 0), vec![Effect::Link(false), Effect::Load]);
         assert!(state.shown().is_none());
     }
 
@@ -1365,13 +1550,28 @@ mod tests {
         playing.id = "live".into();
         let mut old = duel("COMPLETED", &[]);
         old.id = "old".into();
-        let effects = state.update(Message::Loaded(Ok(Snapshot { queue: None, me: Me::default(), live: Live::default(), mine: vec![old.clone(), playing.clone()], notices: Vec::new() })), 0);
+        let effects = state.update(Message::Loaded(Ok(Snapshot { mine: vec![old.clone(), playing.clone()], ..Default::default() })), 0);
         assert!(effects.contains(&Effect::Link(true)), "the played duel is picked over the finished one: {effects:?}");
         state.reading = false;
         let effects = state.update(Message::Read(Ok(old)), 0);
         assert!(!effects.contains(&Effect::Link(false)) && state.linked);
-        assert_eq!(state.update(Message::Close, 0), vec![Effect::Hear(None), Effect::Load]);
+        assert_eq!(state.update(Message::Close, 0), vec![Effect::Load]);
         assert!(state.linked);
+    }
+
+    #[test]
+    fn spectators_follow_map_changes_and_leave_when_the_duel_ends() {
+        let mut state = State::default();
+        let mut game = Running { id: "watched".into(), state: "PLAYING".into(), beatmap_id: Some(11), ..Default::default() };
+        state.update(Message::Spectate(game.clone()), 0);
+        state.heard_states.insert(1, serde_json::json!({"score": 200}));
+        game.beatmap_id = Some(12);
+        let snapshot = |running| Message::Loaded(Ok(Snapshot { live: Live { running, ..Default::default() }, ..Default::default() }));
+        assert!(state.update(snapshot(vec![game]), 0).contains(&Effect::Stage(12)));
+        assert!(state.heard_states.is_empty());
+        assert_eq!(state.watching.as_ref().unwrap().beatmap_id, Some(12));
+        assert!(state.update(snapshot(vec![]), 0).contains(&Effect::Order(crate::duels::Order::Unwatch("watched".into()))));
+        assert!(state.watching.is_none());
     }
 
     #[test]
@@ -1393,23 +1593,23 @@ mod tests {
     #[test]
     fn challenges_and_notices_become_effects() {
         let mut state = State { player: Some(1), ..State::default() };
-        assert_eq!(state.update(Message::Challenge(3), 0), vec![Effect::Invite(3)]);
+        assert_eq!(state.update(Message::Challenge(3), 0), vec![Effect::Invite(3, crate::duels::Client::Stable)]);
         state.acting = false;
         let notice = crate::duels::Notice { id: 9, duel: "d".into(), sequence: 1, payload: serde_json::json!({ "kind": "invitation", "by": 2 }) };
-        let effects = state.update(Message::Loaded(Ok(Snapshot { queue: None, me: Me::default(), live: Live::default(), mine: vec![duel("INVITED", &["accept"])], notices: vec![notice] })), 0);
+        let effects = state.update(Message::Loaded(Ok(Snapshot { mine: vec![duel("INVITED", &["accept"])], notices: vec![notice], ..Default::default() })), 0);
         assert_eq!(effects.last(), Some(&Effect::Tell(vec![("duels-told-invitation", "ssnowy".into())], vec![9])));
     }
 
     #[test]
     fn a_found_opponent_chimes_once_for_each_offer() {
         let mut state = State { player: Some(1), ..State::default() };
-        let offered = |id: &str| Message::Loaded(Ok(Snapshot { queue: None, me: Me::default(), live: Live::default(),
-            mine: vec![Duel { id: id.into(), ..duel("MATCH_OFFERED", &["accept", "decline"]) }], notices: Vec::new() }));
+        let offered = |id: &str| Message::Loaded(Ok(Snapshot {
+            mine: vec![Duel { id: id.into(), ..duel("MATCH_OFFERED", &["accept", "decline"]) }], ..Default::default() }));
         assert!(state.update(offered("d"), 0).contains(&Effect::Chime));
         assert!(!state.update(offered("d"), 1).contains(&Effect::Chime));
         assert!(state.update(offered("e"), 2).contains(&Effect::Chime));
-        let waiting = Message::Loaded(Ok(Snapshot { queue: None, me: Me::default(), live: Live::default(),
-            mine: vec![Duel { id: "f".into(), ..duel("MATCH_OFFERED", &[]) }], notices: Vec::new() }));
+        let waiting = Message::Loaded(Ok(Snapshot {
+            mine: vec![Duel { id: "f".into(), ..duel("MATCH_OFFERED", &[]) }], ..Default::default() }));
         assert!(!state.update(waiting, 3).contains(&Effect::Chime), "an offer already answered does not chime");
     }
 

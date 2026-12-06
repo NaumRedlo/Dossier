@@ -528,7 +528,7 @@ impl Main {
                 Task::none()
             }
             Message::ToTelegram => {
-                let Some(id) = self.sharing.open else {
+                let Some(id) = self.sharing.opened().filter(|got| self.has_telegram() && got.storage != "app").map(|got| got.id) else {
                     return Task::none();
                 };
                 if !self.sharing.passing.insert(id) {
@@ -962,9 +962,6 @@ impl Main {
             .spacing(2)
             .align_x(iced::alignment::Horizontal::Center);
         let mut named = row![].spacing(6).align_y(iced::Center);
-        if !got.seen {
-            named = named.push(ui::dot(7.0));
-        }
         named = named.push(text(got.player.clone()).font(theme::SANS_SEMI).size(theme::LEAD).wrapping(text::Wrapping::None).color(ui::faded(INK)));
         for acronym in got.mods.iter().filter(|acronym| crate::modicons::shown(acronym)) {
             named = named.push(mod_badge(acronym));

@@ -23,7 +23,7 @@ const UNDER_SIZE: f32 = 11.5;
 const KEYS_ROOM: f32 = 16.0;
 const LINES_ROOM: f32 = 4.0;
 const RADIUS: f32 = 8.0;
-const FILL: Color = Color::from_rgb(0.102, 0.063, 0.078);
+const FILL: Color = Color::from_rgb(0.065, 0.058, 0.062);
 
 type Para = <Renderer as text::Renderer>::Paragraph;
 

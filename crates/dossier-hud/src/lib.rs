@@ -109,7 +109,7 @@ pub struct Notice {
 #[serde(default)]
 pub struct Profile {
     pub name: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", with = "base64_bytes")]
     pub avatar: Vec<u8>,
     pub pp: f64,
     pub rank: u64,
@@ -120,7 +120,65 @@ pub struct Profile {
     pub level: f64,
 }
 
-pub const PROFILE_AVATAR_SIDE: u32 = 24;
+pub const PROFILE_AVATAR_SIDE: u32 = 72;
+pub const PROFILE_AVATAR_MAX_BYTES: usize = 18 * 1024;
+
+mod base64_bytes {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+            let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        }
+        serializer.serialize_str(&out)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let raw = text.as_bytes();
+        if raw.len() % 4 != 0 {
+            return Err(D::Error::custom("invalid base64 length"));
+        }
+        let val = |byte: u8| -> Option<u32> {
+            match byte {
+                b'A'..=b'Z' => Some(u32::from(byte - b'A')),
+                b'a'..=b'z' => Some(u32::from(byte - b'a' + 26)),
+                b'0'..=b'9' => Some(u32::from(byte - b'0' + 52)),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                _ => None,
+            }
+        };
+        let mut out = Vec::with_capacity(raw.len() / 4 * 3);
+        for chunk in raw.chunks_exact(4) {
+            let a = val(chunk[0]).ok_or_else(|| D::Error::custom("invalid base64"))?;
+            let b = val(chunk[1]).ok_or_else(|| D::Error::custom("invalid base64"))?;
+            let c = if chunk[2] == b'=' { None } else { Some(val(chunk[2]).ok_or_else(|| D::Error::custom("invalid base64"))?) };
+            let d = if chunk[3] == b'=' { None } else { Some(val(chunk[3]).ok_or_else(|| D::Error::custom("invalid base64"))?) };
+            out.push(((a << 2) | (b >> 4)) as u8);
+            if let Some(c) = c {
+                out.push((((b & 15) << 4) | (c >> 2)) as u8);
+                if let Some(d) = d {
+                    out.push((((c & 3) << 6) | d) as u8);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -731,16 +789,27 @@ mod tests {
 
     #[test]
     fn the_profile_avatar_fits_the_initial_badge_and_draws_inside_a_circle() {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, PROFILE_AVATAR_SIDE, PROFILE_AVATAR_SIDE);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            let pixels = [12u8, 144, 217].repeat(PROFILE_AVATAR_SIDE.pow(2) as usize);
+            writer.write_image_data(&pixels).unwrap();
+        }
         let mut profile = Profile { name: "Player".into(), ..Profile::default() };
         let initial = plates::profile(&profile, Lang::En);
-        profile.avatar = [12, 144, 217, 255].repeat(PROFILE_AVATAR_SIDE.pow(2) as usize);
+        profile.avatar = encoded;
         let photo = plates::profile(&profile, Lang::En);
         assert_eq!(photo.measure(), initial.measure());
-        let mut canvas = draw::Canvas::new(36.0, 36.0, 1.0).unwrap();
+        let mut canvas = draw::Canvas::new(36.0, 36.0, 2.0).unwrap();
         canvas.avatar(0.0, 0.0, 36.0, &profile.avatar);
         assert_eq!(canvas.pixmap.pixel(0, 0).unwrap().alpha(), 0);
-        assert_eq!(canvas.pixmap.pixel(18, 18).unwrap().blue(), 217);
-        assert!(serde_json::to_vec(&profile).unwrap().len() < dossier_overlay::MAX_FRAME_BYTES);
+        assert_eq!(canvas.pixmap.pixel(36, 36).unwrap().blue(), 217);
+        let wire = serde_json::to_vec(&profile).unwrap();
+        assert!(wire.len() < context::MAX_FRAME_BYTES);
+        assert_eq!(serde_json::from_slice::<Profile>(&wire).unwrap().avatar, profile.avatar);
         profile.avatar.truncate(1);
         assert_eq!(plates::profile(&profile, Lang::En), initial);
     }

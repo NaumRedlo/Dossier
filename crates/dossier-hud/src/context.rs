@@ -1,5 +1,4 @@
 use crate::{Card, Context, Lang, Look, Notice, Profile};
-pub use dossier_overlay::MAX_FRAME_BYTES;
 use dossier_overlay::View;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -7,6 +6,7 @@ use std::{
     path::Path,
 };
 
+pub const MAX_FRAME_BYTES: usize = 32 * 1024;
 pub const MAX_BYTES: usize = 64 * 1024;
 pub const TTL_MS: u64 = 15_000;
 

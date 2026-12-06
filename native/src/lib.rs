@@ -138,6 +138,10 @@ pub fn floor_in(minimum: Size, room: Size) -> Size {
     Size::new(minimum.width.min(room.width), minimum.height.min(room.height))
 }
 
+fn initial_window(room: Size, scale: f32) -> Size {
+    Size::new((1100.0 * scale).min(room.width), (850.0 * scale).min(room.height))
+}
+
 pub enum Screen {
     FirstRun(FirstRun),
     Main(Main),
@@ -499,7 +503,12 @@ impl App {
                 frames::mark("window", std::time::Instant::now(), &format!("monitor {}x{}", monitor.width, monitor.height));
                 let room = room_on(monitor);
                 let minimum = floor_in(minimum_window(self.chosen_scale()), room);
-                let fit = Size::new(self.viewport.width.max(minimum.width.min(room.width)).min(room.width), self.viewport.height.max(minimum.height.min(room.height)).min(room.height));
+                let requested = if first && std::env::var_os("DOSSIER_WINDOW").is_none() {
+                    initial_window(room, self.scale_factor())
+                } else {
+                    self.viewport
+                };
+                let fit = Size::new(requested.width.max(minimum.width).min(room.width), requested.height.max(minimum.height).min(room.height));
                 refit_window((fit != self.viewport).then_some(fit), minimum)
             }
             Message::IntroTick(now) => {
@@ -702,6 +711,15 @@ mod workspace_tests {
         assert_eq!(floor_in(MINIMUM, room_on(Size::new(1920.0, 1080.0))), MINIMUM);
         assert!(may_measure(false, false, true) && may_measure(true, true, false));
         assert!(!may_measure(true, false, false) && !may_measure(true, true, true));
+    }
+
+    #[test]
+    fn initial_window_uses_available_room_without_outgrowing_the_screen() {
+        assert_eq!(initial_window(room_on(Size::new(1920.0, 1080.0)), 1.0), Size::new(1100.0, 850.0));
+        let small = initial_window(room_on(Size::new(1024.0, 600.0)), 1.0);
+        assert!((small.width - 962.56).abs() < 0.01 && (small.height - 540.0).abs() < 0.01);
+        let large = initial_window(room_on(Size::new(2560.0, 1440.0)), 1.2);
+        assert!((large.width - 1320.0).abs() < 0.01 && (large.height - 1020.0).abs() < 0.01);
     }
 
     #[cfg(feature = "gpu-tests")]

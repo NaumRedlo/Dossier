@@ -223,6 +223,7 @@ fn held_up() -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Stuck {
+    pub client: crate::duels::Client,
     pub id: String,
     pub state: String,
     pub reason: String,

@@ -40,7 +40,7 @@ pub(super) fn slot_row<'a>(pool: &'a Pool, at: usize, selected: bool, choosing: 
                         Some((done, Some(total))) if total > 0 => words.with("pool-fetch-size", &[("done", megabytes(words, done)), ("total", megabytes(words, total))]),
                         _ => words.t("pool-from-mirror"),
                     };
-                    row![ui::dot(8.0), faded_text(said, 12.0, INK)].spacing(6).align_y(iced::Center).into()
+                    faded_text(said, 12.0, INK)
                 }
                 (Ail::Well, false) => faded_text(words.t("pool-measuring"), 12.0, FAINT),
                 (Ail::Well, true) => ui::moving_text(slot.artist.clone(), theme::SANS, 12.0, MUTED),
@@ -272,7 +272,7 @@ pub(super) fn fetching_card<'a>(fetching: &'a Fetching, words: &'a Words) -> Ele
         let mark: Element<'a, Message> = if at < stage {
             glyph(Icon::Check, 14.0, ACCENT)
         } else if at == stage {
-            container(container(Space::new()).width(7.0).height(7.0).style({ let dot = ui::faded(ACCENT); move |_| container::Style { background: Some(Background::Color(dot)), border: Border { radius: 3.5.into(), ..Border::default() }, ..container::Style::default() } })).center(14.0).into()
+            glyph(Icon::Clock, 14.0, MUTED)
         } else {
             Space::new().width(14.0).into()
         };
@@ -306,8 +306,7 @@ pub(super) fn candidate_card<'a>(candidate: &'a Candidate, _editor: &'a Editor, 
     for (at, difficulty) in found.difficulties.iter().enumerate() {
         let lit = candidate.choice == Some(at);
         let colour = crate::dossier::star_colour(difficulty.stars as f32);
-        let dot = container(Space::new()).width(9.0).height(9.0).style(move |_| container::Style { background: Some(Background::Color(colour)), border: Border { radius: 4.5.into(), ..Border::default() }, ..container::Style::default() });
-        let line = row![dot, wrapped_semi(difficulty.version.clone(), 13.5, INK), container(mono(stars_of(words, difficulty.stars), 13.0, colour)).width(48.0).align_x(iced::Right)].spacing(10).align_y(iced::Center);
+        let line = row![wrapped_semi(difficulty.version.clone(), 13.5, INK), container(mono(stars_of(words, difficulty.stars), 13.0, colour)).width(48.0).align_x(iced::Right)].spacing(10).align_y(iced::Center);
         let made: Element<'a, Message> = if many {
             button(line).padding([8, 12]).width(Length::Fill).style(ui::button_faded(row_style(lit))).on_press(Message::Choose(at)).into()
         } else {

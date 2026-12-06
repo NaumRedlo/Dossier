@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
@@ -183,8 +183,18 @@ pub struct Bonus {
     pub winner: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Client {
+    #[default]
+    Stable,
+    Lazer,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Duel {
+    #[serde(default)]
+    pub client: Client,
     #[serde(default)]
     pub viewer: Option<i64>,
     pub id: String,
@@ -283,6 +293,10 @@ pub(crate) fn call<T: serde::de::DeserializeOwned>(account: &Account, method: re
 }
 
 pub(crate) fn call_within<T: serde::de::DeserializeOwned>(account: &Account, method: reqwest::Method, path: &str, body: Option<Value>, operation: Option<&str>, patience: Option<std::time::Duration>) -> Result<T, Failure> {
+    call_timed(account, method, path, body, operation, patience).map(|(value, _, _)| value)
+}
+
+fn call_timed<T: serde::de::DeserializeOwned>(account: &Account, method: reqwest::Method, path: &str, body: Option<Value>, operation: Option<&str>, patience: Option<std::time::Duration>) -> Result<(T, Option<i64>, i64), Failure> {
     let client = crate::bot::client().map_err(|why| Failure::Network(why.to_string()))?;
     let mut request = client
         .request(method, format!("{}{path}", account.server))
@@ -297,17 +311,26 @@ pub(crate) fn call_within<T: serde::de::DeserializeOwned>(account: &Account, met
     if let Some(body) = body {
         request = request.json(&body);
     }
+    let before = crate::clock::now_millis();
     let response = request.send().map_err(|why| Failure::Network(why.to_string()))?;
+    let after = crate::clock::now_millis();
+    let local_ms = before + (after - before) / 2;
+    let header_ms = response
+        .headers()
+        .get(reqwest::header::DATE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(crate::clock::parse_http_date_millis);
     let code = response.status().as_u16();
     let text = response.text().map_err(|why| Failure::Network(why.to_string()))?;
     if !(200..300).contains(&code) {
         return Err(refused(code, &text));
     }
-    serde_json::from_str(&text).map_err(|why| Failure::Unreadable(why.to_string()))
+    let parsed = serde_json::from_str(&text).map_err(|why| Failure::Unreadable(why.to_string()))?;
+    Ok((parsed, header_ms, local_ms))
 }
 
-pub fn invite(account: &Account, opponent: i64, operation: &str) -> Result<Duel, Failure> {
-    call(account, reqwest::Method::POST, "/render/duels/invitations", Some(json!({ "opponent_id": opponent })), Some(operation))
+pub fn invite(account: &Account, opponent: i64, client: Client, operation: &str) -> Result<Duel, Failure> {
+    call(account, reqwest::Method::POST, "/render/duels/invitations", Some(json!({ "opponent_id": opponent, "client": client })), Some(operation))
 }
 
 pub fn act(account: &Account, duel: &str, action: &str, body: Value, version: Option<u32>, operation: &str) -> Result<Duel, Failure> {
@@ -328,8 +351,12 @@ pub fn read(account: &Account, duel: &str) -> Result<Duel, Failure> {
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Queue {
+    #[serde(default)]
+    pub client: Client,
     pub since: String,
     pub status: String,
+    #[serde(skip)]
+    pub server_clock: Option<(i64, i64)>,
 }
 
 impl Queue {
@@ -341,17 +368,37 @@ impl Queue {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Mine {
     #[serde(default)]
+    pub supported_clients: Vec<Client>,
+    #[serde(default)]
     pub duels: Vec<Duel>,
     #[serde(default)]
     pub queue: Option<Queue>,
+    #[serde(default)]
+    pub server_time: Option<String>,
+    #[serde(skip)]
+    pub server_clock: Option<(i64, i64)>,
+}
+
+fn stamp_mine((mut mine, header_ms, local_ms): (Mine, Option<i64>, i64)) -> Mine {
+    let server_clock = mine
+        .server_time
+        .as_deref()
+        .and_then(crate::clock::parse_rfc3339_millis)
+        .or(header_ms)
+        .map(|server_ms| (server_ms, local_ms));
+    mine.server_clock = server_clock;
+    if let Some(queue) = mine.queue.as_mut() {
+        queue.server_clock = server_clock;
+    }
+    mine
 }
 
 pub fn mine(account: &Account) -> Result<Mine, Failure> {
-    call(account, reqwest::Method::GET, "/render/duels", None, None)
+    call_timed(account, reqwest::Method::GET, "/render/duels", None, None, None).map(stamp_mine)
 }
 
-pub fn queue(account: &Account, enter: bool, operation: &str) -> Result<Mine, Failure> {
-    call(account, if enter { reqwest::Method::POST } else { reqwest::Method::DELETE }, "/render/duels/queue", None, Some(operation))
+pub fn queue(account: &Account, enter: bool, client: Client, operation: &str) -> Result<Mine, Failure> {
+    call_timed(account, if enter { reqwest::Method::POST } else { reqwest::Method::DELETE }, "/render/duels/queue", enter.then(|| json!({ "client": client })), Some(operation), None).map(stamp_mine)
 }
 
 pub fn notices(account: &Account) -> Result<Vec<Notice>, Failure> {
@@ -401,7 +448,7 @@ pub struct Seat {
     pub name: Option<String>,
     #[serde(default)]
     pub present: Option<bool>,
-    #[serde(default)]
+    #[serde(default, alias = "osu_user_id")]
     pub osu_id: Option<i64>,
 }
 
@@ -443,6 +490,44 @@ pub struct Live {
     pub running: Vec<Running>,
     #[serde(default)]
     pub finished: Vec<Running>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ArchivePage {
+    pub duels: Vec<Running>,
+    pub next: Option<String>,
+    #[serde(default)]
+    pub limited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RecordedRound {
+    #[serde(flatten)]
+    pub round: Round,
+    pub title: Option<String>,
+}
+
+pub fn archive(account: &Account, before: Option<&str>) -> Result<ArchivePage, Failure> {
+    let path = match before {
+        Some(id) => format!("/render/duels/archive?before={id}"),
+        None => "/render/duels/archive".into(),
+    };
+    match call(account, reqwest::Method::GET, &path, None, None) {
+        Err(Failure::Status(404)) if before.is_none() => live(account).map(|live| ArchivePage { duels: live.finished, next: None, limited: true }),
+        result => result,
+    }
+}
+
+pub fn recorded_rounds(account: &Account, id: &str) -> Result<Vec<RecordedRound>, Failure> {
+    #[derive(Deserialize)]
+    struct ResultSheet {
+        rounds: Vec<RecordedRound>,
+    }
+    match call::<ResultSheet>(account, reqwest::Method::GET, &format!("/render/duels/archive/{id}"), None, None) {
+        Ok(result) => Ok(result.rounds),
+        Err(Failure::Status(404)) => read(account, id).map(|duel| duel.rounds.into_iter().map(|round| RecordedRound { round, title: None }).collect()),
+        Err(why) => Err(why),
+    }
 }
 
 pub fn me(account: &Account) -> Result<Me, Failure> {
@@ -712,6 +797,10 @@ pub struct Broadcast {
 
 impl Broadcast {
     pub fn take(&mut self, player: i64, round: u32, frames: &[(i32, f32, f32, u32)], now: Instant) -> usize {
+        self.take_at_rate(player, round, frames, now, 1.0)
+    }
+
+    pub fn take_at_rate(&mut self, player: i64, round: u32, frames: &[(i32, f32, f32, u32)], now: Instant, rate: f64) -> usize {
         let track = self.tracks.entry((player, round)).or_insert(Track { frames: Vec::new(), anchor: None });
         let restarted = frames.first().zip(track.frames.last()).is_some_and(|(first, last)| i64::from(first.0) < last.time_ms - RESTART_MS);
         if restarted {
@@ -727,7 +816,7 @@ impl Broadcast {
             track.frames.push(dossier_replay::ReplayFrame { time_ms: time, x, y, keys: dossier_replay::Keys((keys & 0xFF) as u8) });
         }
         if let Some(newest) = track.frames.last().map(|frame| frame.time_ms).filter(|_| track.frames.len() > before) {
-            let drifted = track.anchor.is_none_or(|(time, heard)| (time + now.saturating_duration_since(heard).as_millis() as i64 - newest).abs() > DRIFT_MS);
+            let drifted = track.anchor.is_none_or(|(time, heard)| (time + (now.saturating_duration_since(heard).as_secs_f64() * 1000.0 * rate) as i64 - newest).abs() > DRIFT_MS);
             if drifted {
                 track.anchor = Some((newest, now));
             }
@@ -736,12 +825,27 @@ impl Broadcast {
     }
 
     pub fn until(&self, player: i64, round: u32, now: Instant) -> Option<i64> {
+        self.until_at_rate(player, round, now, 1.0)
+    }
+
+    pub(crate) fn until_at_rate(&self, player: i64, round: u32, now: Instant, rate: f64) -> Option<i64> {
         let (time, heard) = self.tracks.get(&(player, round))?.anchor?;
-        Some(time + now.saturating_duration_since(heard).as_millis() as i64 - WATCH_DELAY_MS)
+        let elapsed = now.saturating_duration_since(heard).as_secs_f64() * 1000.0 - WATCH_DELAY_MS as f64;
+        Some(time + (elapsed * rate).round() as i64)
+    }
+
+    pub fn play_time(&self, player: i64, round: u32, now: Instant, rate: f64) -> Option<i64> {
+        let frames = &self.tracks.get(&(player, round))?.frames;
+        let time = self.until_at_rate(player, round, now, rate)?;
+        (time >= frames.first()?.time_ms).then_some(time.min(frames.last()?.time_ms))
     }
 
     pub fn visible(&self, player: i64, round: u32, now: Instant) -> &[dossier_replay::ReplayFrame] {
-        let (Some(track), Some(until)) = (self.tracks.get(&(player, round)), self.until(player, round, now)) else {
+        self.visible_at_rate(player, round, now, 1.0)
+    }
+
+    pub fn visible_at_rate(&self, player: i64, round: u32, now: Instant, rate: f64) -> &[dossier_replay::ReplayFrame] {
+        let (Some(track), Some(until)) = (self.tracks.get(&(player, round)), self.play_time(player, round, now, rate)) else {
             return &[];
         };
         &track.frames[..track.frames.partition_point(|frame| frame.time_ms <= until)]
@@ -776,6 +880,19 @@ mod tests {
     }
 
     #[test]
+    fn double_time_uses_real_seconds_for_delay_and_freezes_at_the_last_frame() {
+        let start = Instant::now();
+        let mut broadcast = Broadcast::default();
+        for n in 0..=4 {
+            broadcast.take_at_rate(1, 2, &[(1500 * n, 2.0, 3.0, 0)], start + Duration::from_secs(n as u64), 1.5);
+        }
+        let now = start + Duration::from_secs(5);
+        assert_eq!(broadcast.play_time(1, 2, now, 1.5), Some(3000));
+        assert_eq!(broadcast.visible_at_rate(1, 2, now, 1.5).len(), 3);
+        assert_eq!(broadcast.play_time(1, 2, now + Duration::from_secs(30), 1.5), Some(6000));
+    }
+
+    #[test]
     fn a_restarted_map_starts_a_fresh_take_and_late_frames_move_the_clock() {
         let start = Instant::now();
         let mut seen = Broadcast::default();
@@ -789,6 +906,14 @@ mod tests {
         assert_eq!(seen.until(4, 1, stalled), Some(1_000 - WATCH_DELAY_MS), "a gap longer than the drift moves the clock to the newest frame");
         seen.take(4, 1, &[(1_016, 6.0, 6.0, 0)], stalled + Duration::from_millis(300));
         assert_eq!(seen.until(4, 1, stalled + Duration::from_millis(300)), Some(1_300 - WATCH_DELAY_MS), "small jitter does not jerk the clock");
+    }
+
+    #[test]
+    fn live_seats_accept_both_player_id_field_names() {
+        for field in ["osu_id", "osu_user_id"] {
+            let seat: super::Seat = serde_json::from_value(serde_json::json!({field: 1984})).unwrap();
+            assert_eq!(seat.osu_id, Some(1984));
+        }
     }
 
     #[test]

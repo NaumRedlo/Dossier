@@ -61,7 +61,7 @@ impl Main {
         for line in lines {
             rows = rows.push(line);
         }
-        crate::glide::brim(scrollable(container(rows).padding(Padding { top: 34.0, right: 28.0, bottom: 24.0, left: 28.0 })).direction(ui::hidden_bar()).width(Length::Fill).height(Length::Fill)).into()
+        scrollable(container(rows).padding(Padding { top: 34.0, right: 28.0, bottom: 24.0, left: 28.0 })).direction(ui::hidden_bar()).width(Length::Fill).height(Length::Fill).into()
     }
 
     pub(super) fn videos_view(&self) -> Element<'_, Message> {
@@ -181,19 +181,19 @@ impl Main {
     pub(super) fn video_bill<'a>(&'a self, video: &'a videos::Video) -> Bill<'a> {
         let w = &self.words;
         let sending_this = self.sending.as_ref().filter(|s| s.path == video.path);
-        let telegram: Element<'_, Message> = match sending_this {
-            Some(sending) if sending.over.is_none() => ui::progress(w.t("sending"), self.progress_shown, None),
-            _ => ui::primary(w.t("to-telegram"), Some(Message::SendVideo)),
-        };
-        let buttons = row![
+        let mut buttons = row![
             ui::grow(),
             ui::quiet(w.t("in-folder"), Some(Message::RevealVideo)),
             ui::quiet(w.t("delete"), Some(Message::AskDelete)),
-            ui::quiet(w.t("to-player"), sending_this.is_none_or(|s| s.over.is_some()).then_some(Message::Sharing(sharing::Message::Pick))),
-            telegram,
-        ]
-        .spacing(6)
-        .align_y(iced::Center);
+        ].spacing(6).align_y(iced::Center);
+        if self.signed_in() {
+            buttons = buttons.push(ui::quiet(w.t("to-player"), sending_this.is_none_or(|s| s.over.is_some()).then_some(Message::Sharing(sharing::Message::Pick))));
+        }
+        if sending_this.is_some_and(|sending| sending.over.is_none()) {
+            buttons = buttons.push(ui::progress(w.t("sending"), self.progress_shown, None));
+        } else if self.has_telegram() {
+            buttons = buttons.push(ui::primary(w.t("to-telegram"), Some(Message::SendVideo)));
+        }
         let at = self.open_video.unwrap_or(0);
         Bill {
             still: self.thumbs.get(&video.map_hash),

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iced::widget::shader::{self, Viewport};
 use iced::{mouse, wgpu, Element, Length, Rectangle};
@@ -79,15 +80,22 @@ pub fn show<'a, Message: 'a>(frame: &Frame, fit: Fit, opacity: f32) -> Element<'
 }
 
 pub fn show_rounded<'a, Message: 'a>(frame: &Frame, fit: Fit, opacity: f32, radius: f32) -> Element<'a, Message> {
-    shader::Shader::new(Showing { frame: frame.clone(), fit, opacity, radius: radius.max(0.0), shade: None }).width(Length::Fill).height(Length::Fill).into()
+    shader::Shader::new(Showing { frame: frame.clone(), fit, opacity, radius: radius.max(0.0), shade: None, sheen: 0.0 }).width(Length::Fill).height(Length::Fill).into()
 }
 
 pub fn show_rounded_right<'a, Message: 'a>(frame: &Frame, fit: Fit, opacity: f32, radius: f32) -> Element<'a, Message> {
-    shader::Shader::new(Showing { frame: frame.clone(), fit, opacity, radius: -radius.abs(), shade: None }).width(Length::Fill).height(Length::Fill).into()
+    shader::Shader::new(Showing { frame: frame.clone(), fit, opacity, radius: -radius.abs(), shade: None, sheen: 0.0 }).width(Length::Fill).height(Length::Fill).into()
 }
 
 pub fn show_cover<'a, Message: 'a>(frame: &Frame, opacity: f32, radius: f32, shade: iced::Color, floor: f32) -> Element<'a, Message> {
-    shader::Shader::new(Showing { frame: frame.clone(), fit: Fit::Cover, opacity, radius: -radius.abs(), shade: Some((shade, floor)) }).width(Length::Fill).height(Length::Fill).into()
+    shader::Shader::new(Showing { frame: frame.clone(), fit: Fit::Cover, opacity, radius: -radius.abs(), shade: Some((shade, floor)), sheen: 0.0 }).width(Length::Fill).height(Length::Fill).into()
+}
+
+pub(crate) fn sheen<'a, Message: 'a>(frame: Frame, size: f32, opacity: f32, amount: f32) -> Element<'a, Message> {
+    shader::Shader::new(Showing { frame, fit: Fit::Contain, opacity, radius: 0.0, shade: None, sheen: amount })
+        .width(size)
+        .height(size)
+        .into()
 }
 
 impl Frame {
@@ -105,14 +113,34 @@ struct Showing {
     opacity: f32,
     radius: f32,
     shade: Option<(iced::Color, f32)>,
+    sheen: f32,
+}
+
+#[derive(Default)]
+struct SheenClock {
+    start: Option<Instant>,
+    phase: f32,
 }
 
 impl<Message> shader::Program<Message> for Showing {
-    type State = ();
+    type State = SheenClock;
     type Primitive = Shown;
 
-    fn draw(&self, _state: &(), _cursor: mouse::Cursor, _bounds: Rectangle) -> Shown {
-        Shown { frame: self.frame.clone(), fit: self.fit, opacity: self.opacity.clamp(0.0, 1.0), radius: self.radius, shade: self.shade, turn: next() }
+    fn update(&self, state: &mut SheenClock, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<shader::Action<Message>> {
+        if self.sheen == 0.0 || self.opacity <= 0.001 {
+            return None;
+        }
+        let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
+            return None;
+        };
+        let start = *state.start.get_or_insert(*now);
+        let elapsed = now.saturating_duration_since(start).as_secs_f64();
+        state.phase = (elapsed / 0.8).fract() as f32;
+        Some(shader::Action::request_redraw_at(*now + Duration::from_millis(33)))
+    }
+
+    fn draw(&self, state: &SheenClock, _cursor: mouse::Cursor, _bounds: Rectangle) -> Shown {
+        Shown { frame: self.frame.clone(), fit: self.fit, opacity: self.opacity.clamp(0.0, 1.0), radius: self.radius, shade: self.shade, sheen: [state.phase, self.sheen], turn: next() }
     }
 }
 
@@ -123,6 +151,7 @@ pub struct Shown {
     opacity: f32,
     radius: f32,
     shade: Option<(iced::Color, f32)>,
+    sheen: [f32; 2],
     turn: u64,
 }
 
@@ -154,7 +183,7 @@ impl shader::Primitive for Shown {
         let linear = pipeline.texels.is_srgb();
         let channel = |c: f32| if linear { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } } else { c };
         let shade = self.shade.map_or([0.0; 4], |(c, floor)| [channel(c.r), channel(c.g), channel(c.b), floor.max(0.01)]);
-        pipeline.place(device, queue, self.frame.reel, self.turn, dest, uv, self.opacity, shape, shade);
+        pipeline.place(device, queue, self.frame.reel, self.turn, dest, uv, self.opacity, shape, shade, self.sheen);
     }
 
     fn draw(&self, pipeline: &Projector, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
@@ -198,6 +227,7 @@ struct Place {
     uv: vec4<f32>,
     look: vec4<f32>,
     shade: vec4<f32>,
+    sheen: vec4<f32>,
 };
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -234,7 +264,14 @@ fn fs(input: Out) -> @location(0) vec4<f32> {
     let t = clamp(input.local.x, 0.0, 1.0);
     let darkness = select(0.0, mix(0.94, place.shade.w, smoothstep(0.15, 1.0, t)), place.shade.w > 0.0);
     let kept = pow(1.0 - darkness, 2.2);
-    return vec4<f32>(colour.rgb, colour.a * place.look.x * inside * kept);
+    var face = colour.rgb;
+    if place.sheen.y > 0.0 {
+        let diagonal = dot(input.local - vec2<f32>(0.5), vec2<f32>(0.866, 0.5));
+        let centre = mix(-0.99, 0.99, place.sheen.x);
+        let amount = (1.0 - smoothstep(0.02, 0.30, abs(diagonal - centre))) * place.sheen.y;
+        face = mix(face, vec3<f32>(1.0), amount);
+    }
+    return vec4<f32>(face, colour.a * place.look.x * inside * kept);
 }
 ";
 
@@ -393,7 +430,7 @@ impl Projector {
         );
     }
 
-    fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, reel: u64, turn: u64, dest: [f32; 4], uv: [f32; 4], opacity: f32, shape: [f32; 3], shade: [f32; 4]) {
+    fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, reel: u64, turn: u64, dest: [f32; 4], uv: [f32; 4], opacity: f32, shape: [f32; 3], shade: [f32; 4], sheen: [f32; 2]) {
         let tick = self.tick;
         let Some(reel) = self.reels.get_mut(&reel) else {
             return;
@@ -406,7 +443,7 @@ impl Projector {
         if reel.uses.len() <= reel.used {
             let place = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dossier film"),
-                size: std::mem::size_of::<[f32; 16]>() as u64,
+                size: std::mem::size_of::<[f32; 20]>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -421,8 +458,8 @@ impl Projector {
             });
             reel.uses.push((place, bind_group));
         }
-        let values: [f32; 16] = [dest[0], dest[1], dest[2], dest[3], uv[0], uv[1], uv[2], uv[3], opacity, shape[0], shape[1], shape[2], shade[0], shade[1], shade[2], shade[3]];
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let values = [dest, uv, [opacity, shape[0], shape[1], shape[2]], shade, [sheen[0], sheen[1], 0.0, 0.0]];
+        let bytes: Vec<u8> = values.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         queue.write_buffer(&reel.uses[reel.used].0, 0, &bytes);
         reel.slots.insert(turn, reel.used);
         reel.used += 1;
@@ -432,6 +469,37 @@ impl Projector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shader::Program;
+
+    #[test]
+    fn the_sheen_repeats_while_other_pictures_need_no_redraw() {
+        let mut picture = Showing {
+            frame: Frame::new(reel(), 1, 1, vec![0; 4]),
+            fit: Fit::Contain,
+            opacity: 1.0,
+            radius: 0.0,
+            shade: None,
+            sheen: 0.2,
+        };
+        let start = Instant::now();
+        let redraw = |picture: &Showing, clock: &mut SheenClock, millis| {
+            let event = iced::Event::Window(iced::window::Event::RedrawRequested(start + Duration::from_millis(millis)));
+            let action: Option<shader::Action<()>> = picture.update(clock, &event, Rectangle::default(), mouse::Cursor::Unavailable);
+            action.is_some()
+        };
+        let mut clock = SheenClock::default();
+        assert!(redraw(&picture, &mut clock, 0));
+        assert!(redraw(&picture, &mut clock, 400));
+        assert_eq!(clock.phase, 0.5);
+        assert!(redraw(&picture, &mut clock, 1200));
+        assert_eq!(clock.phase, 0.5);
+
+        picture.opacity = 0.0;
+        assert!(!redraw(&picture, &mut clock, 1300));
+        picture.opacity = 1.0;
+        picture.sheen = 0.0;
+        assert!(!redraw(&picture, &mut clock, 1400));
+    }
 
     #[test]
     fn the_shader_is_wgsl_the_device_accepts() {

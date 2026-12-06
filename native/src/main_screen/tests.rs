@@ -487,10 +487,32 @@ fn horizontal_arrows_open_the_focused_carousel_group() {
         let _ = main.update(Message::Key(key.clone()));
         assert_eq!(main.chosen, Some(at));
         assert!(main.laid().rows.iter().any(|row| matches!(row, crate::carousel::Row::Head { first, open: true, .. } if *first == at)));
+        main.focus = Some(Focus::Head(at));
         let expected = main.jump_group(if key == Named::ArrowLeft { -1 } else { 1 });
         let _ = main.update(Message::Key(key));
         assert_eq!(main.chosen, expected.or(Some(at)), "an open group switches in the arrow's direction");
     }
+}
+
+#[test]
+fn vertical_arrows_choose_replays_on_the_same_map() {
+    use super::{Message, Overlay, select::Focus};
+    use iced::keyboard::key::Named;
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-rest").unwrap();
+    main.overlay = Overlay::None;
+    let laid = main.laid();
+    let pair = laid.order.iter().find_map(|first| {
+        laid.order.iter().find(|next| *next != first && main.entries()[**next].map_hash == main.entries()[*first].map_hash).map(|next| (*first, *next))
+    }).expect("two replays on the same map");
+    let _ = main.choose(pair.0);
+    main.focus = Some(Focus::Replay(pair.0));
+    let _ = main.update(Message::Key(Named::ArrowDown));
+    assert_eq!(main.chosen, Some(pair.1));
+    let _ = main.update(Message::Key(Named::ArrowUp));
+    assert_eq!(main.chosen, Some(pair.0));
+    let expected = main.jump_group(1);
+    let _ = main.update(Message::Key(Named::ArrowRight));
+    assert_eq!(main.chosen, expected.or(Some(pair.0)));
 }
 
 #[test]
@@ -899,9 +921,11 @@ fn the_refresh_button_is_there_for_a_guest_too_and_does_not_stay_running() {
     let state = |main: &super::Main| pulse(&main.community_ground(main.community.as_ref().unwrap(), false));
     assert_eq!(state(&main), Some(Pulse::Idle));
     let _ = main.update(super::Message::Community(crate::community_screen::Message::Again));
-    assert!(!main.refresh_asked, "a guest has no answer to wait for");
+    assert!(main.refresh_asked);
+    let _ = main.update(super::Message::CommunityArrived(Ok(Default::default())));
+    assert!(!main.refresh_asked);
     main.now = std::time::Instant::now();
-    assert_eq!(state(&main), Some(Pulse::Done), "the word says it is done at once");
+    assert_eq!(state(&main), Some(Pulse::Done), "the feed has arrived");
     main.refresh_answered = Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
     main.now = std::time::Instant::now();
     assert_eq!(state(&main), Some(Pulse::Idle), "and goes back to the resting one");
@@ -1006,13 +1030,14 @@ fn pool_best_plays_follow_the_own_profile_and_clear_when_it_is_removed() {
 }
 
 #[test]
-fn the_sidebar_hides_pools_and_comparing_for_now_and_opening_pools_still_loads_the_shelf() {
+fn the_sidebar_shows_pools_hides_comparing_and_opening_pools_loads_the_shelf() {
     use crate::community_screen::{Message as C, Section};
     use crate::sidebar::Entry;
     let mut main = feed_at_rest();
     main.pools.dir = std::env::temp_dir().join(format!("dossier-main-pools-{}", std::process::id()));
     let entries = main.community_entries();
-    assert!(!entries.iter().any(|entry| matches!(entry, Entry::Item { key: "pools" | "compare", .. })), "pools and comparing are switched off for now");
+    assert!(entries.iter().any(|entry| matches!(entry, Entry::Item { key: "pools", .. })), "pools are shown in the sidebar");
+    assert!(!entries.iter().any(|entry| matches!(entry, Entry::Item { key: "compare", .. })), "comparing is switched off for now");
     assert!(entries.iter().any(|entry| matches!(entry, Entry::Item { key: "duels", .. })));
     let _ = main.update(super::Message::Community(C::Go(Section::Pools, None)));
     assert_eq!(main.community_section, Section::Pools);
@@ -1152,7 +1177,7 @@ fn filter_switches_only_restart_the_timeline_transition() {
 }
 
 #[test]
-fn arrows_light_heads_and_replays_without_opening_anything_and_enter_opens() {
+fn vertical_arrows_scroll_through_collapsed_maps_and_enter_opens() {
     use super::select::Focus;
     let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-hover").unwrap();
     main.gallery = false;
@@ -1161,7 +1186,7 @@ fn arrows_light_heads_and_replays_without_opening_anything_and_enter_opens() {
     let chosen = main.chosen;
     let heads: Vec<usize> = rows.iter().filter_map(|row| match row { crate::carousel::Row::Head { first, open: false, .. } => Some(*first), _ => None }).collect();
     for _ in 0..rows.len() {
-        let _ = main.update(super::Message::Step(1));
+        let _ = main.update(super::Message::Key(iced::keyboard::key::Named::ArrowDown));
     }
     assert_eq!(main.laid().rows, rows, "no group opened on the way");
     assert_eq!(main.chosen, chosen);
@@ -1999,6 +2024,35 @@ fn people_list_virtualizes_offscreen_cards_and_pictures() {
 
     let _ = main.update(super::Message::Community(C::PeopleFilter(PeopleFilter::Dossier)));
     assert_eq!(main.people_offset, 0.0, "changing filter resets people scroll offset");
+}
+
+#[cfg(feature = "gpu-tests")]
+#[test]
+fn scrolling_keeps_the_window_background_under_navigation() {
+    use crate::{theme, ui};
+
+    let size = iced::Size::new(980.0, 460.0);
+    let folder = tempfile::tempdir().expect("a folder for the snapshots");
+    let backdrop = ui::backdrop_handle();
+    let pages = crate::gallery::main_states(crate::lang::Lang::En);
+    for (name, mut main) in pages.into_iter().filter(|(name, _)| matches!(name.as_str(), "main-community-people" | "main-prefs")) {
+        main.width = size.width;
+        main.height = size.height;
+        let view = crate::gallery::main_frame(&main, &backdrop);
+        let mut screen = iced_test::Simulator::with_size(crate::gallery::settings_once(), size, view);
+        screen.point_at(iced::Point::new(780.0, 350.0));
+        let capture = |screen: &mut iced_test::Simulator<'_, crate::Message>, moment: &str| {
+            let shot = screen.snapshot(&theme::theme()).expect("a GPU frame");
+            let file = crate::gallery::write_snapshot(&shot, &folder.path().join(format!("{name}-{moment}"))).expect("a frame file");
+            ::image::open(file).expect("frame pixels").to_rgba8()
+        };
+        let before = capture(&mut screen, "before");
+        screen.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -280.0 } })]);
+        let after = capture(&mut screen, "after");
+        let top = (before.width() * 96 * 4) as usize;
+        assert_ne!(&before.as_raw()[top..], &after.as_raw()[top..], "{name} should scroll");
+        assert_eq!(&before.as_raw()[..top], &after.as_raw()[..top], "{name} should keep the header background");
+    }
 }
 
 #[cfg(feature = "gpu-tests")]

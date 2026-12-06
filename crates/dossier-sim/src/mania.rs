@@ -106,6 +106,9 @@ impl Timeline {
             .iter()
             .any(|&(from, to)| time_ms >= from && time_ms <= to)
     }
+    pub fn breaks(&self) -> &[(f64, f64)] {
+        &self.breaks
+    }
     pub fn columns(&self) -> u8 {
         self.lanes.len() as u8
     }

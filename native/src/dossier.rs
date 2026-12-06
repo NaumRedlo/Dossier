@@ -528,7 +528,7 @@ fn outline(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: Some(Background::Color(if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
         text_color: INK,
-        border: crate::theme::edge(Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.36 } else { 0.18 }), 1.0, 10.0),
+        border: Border { radius: 10.0.into(), ..Border::default() },
         shadow: Shadow::default(),
         snap: true,
     }
@@ -669,9 +669,17 @@ fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> 
     if !card.handle.is_empty() {
         heading = heading.push(text(card.handle.clone()).font(theme::SANS).size(14.0).color(ui::faded(Color::from_rgb(0.737, 0.588, 0.596))));
     }
-    let worn: Element<'a, Message> = match ground.catalog.shown_title(you) {
-        Some(title) => screen::title_chip_for(ground, you, title),
-        None => text(w.t("no-title")).font(theme::SANS).size(12.5).color(ui::faded(FAINT)).into(),
+    let worn: Element<'a, Message> = if let Some((worn, title)) = screen::worn_sub_title(ground, you) {
+        text(crate::billing::tier_name(&title.name, w))
+            .font(theme::SANS_SEMI)
+            .size(13.0)
+            .wrapping(text::Wrapping::None)
+            .color(ui::faded(crate::badge::title_colour(title.rank, worn.stage)))
+            .into()
+    } else if let Some(title) = ground.catalog.shown_title(you) {
+        screen::title_chip_for(ground, you, title)
+    } else {
+        text(w.t("no-title")).font(theme::SANS).size(12.5).color(ui::faded(FAINT)).into()
     };
     heading = heading.push(worn);
     if card.level >= 1.0 {
@@ -1318,14 +1326,14 @@ pub fn wear_button_anywhere<'a>(ground: &Ground<'a>, you: &crate::community::Per
     if !you.you || !you.titles.iter().any(|code| *code == title.code) {
         return Space::new().width(0.0).into();
     }
-    let worn = you.title.as_deref() == Some(title.code.as_str());
+    let worn = crate::community_screen::worn_sub_title(ground, you).is_none() && you.title.as_deref() == Some(title.code.as_str());
     let (words, press) = if worn { (w.t("take-off-title"), Message::Wear(None)) } else { (w.t("wear-title"), Message::Wear(Some(title.code.clone()))) };
     ui::hover(
         button(text(words).font(theme::SANS_SEMI).size(11.5))
             .padding([4, 11])
             .style(ui::button_faded(ui::calm(chip_style(title.rarity.colour(), true, worn))))
             .on_press(press),
-        ui::Glow::tile(10.0).edge(Color { a: 0.45, ..title.rarity.colour() }),
+        ui::Glow::tile(theme::CONTROL_RADIUS).edge(Color { a: 0.45, ..title.rarity.colour() }),
     )
     .into()
 }

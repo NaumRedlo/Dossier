@@ -78,8 +78,6 @@ fn downloading(done: u64, total: u64) -> crate::ffmpeg::Step {
 pub fn states(lang: Lang) -> Vec<(String, FirstRun)> {
     let waiting = Pairing::Waiting {
         code: "K7QN-M4XZ".into(),
-        link: "https://t.me/onenineeightfour_bot?start=pair-K7QNM4XZ".into(),
-        osu: true,
     };
     let none: Vec<(Check, Option<Outcome>)> = Vec::new();
     let mut out = vec![
@@ -1040,8 +1038,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
         main
     };
     let mut signing = staged(Some(0));
-    signing.pairing = crate::main_screen::Pairing::Waiting { code: "K7QN-M4XZ".into(), link: "https://t.me/bot?start=pair-K7QNM4XZ".into(), osu: true };
-    signing.qr = crate::first_run::qr_for("https://t.me/bot?start=pair-K7QNM4XZ");
+    signing.pairing = crate::main_screen::Pairing::Waiting { code: "K7QN-M4XZ".into() };
     let mut idle = staged(Some(0));
     idle.resting = iced::Animation::new(true);
     let mut notifications = staged(Some(0));
@@ -1280,8 +1277,8 @@ fn community_states(
                     person.player = Some(at as i64 + 1);
                 }
             }
-            main.worn.insert(1, crate::bot::Worn { rank: Some(3), stage: 4, title: Some(crate::bot::BadgeTier { offer: "d".into(), name: "Советник".into(), rank: Some(3) }), title_tint: Some(3), title_stage: 4 });
-            main.worn.insert(2, crate::bot::Worn { rank: Some(1), stage: 2, title: None, title_tint: Some(1), title_stage: 2 });
+            main.worn.insert(1, crate::bot::Worn { rank: Some(3), name_rank: Some(3), stage: 4, title: Some(crate::bot::BadgeTier { offer: "d".into(), name: "Советник".into(), rank: Some(3) }), title_tint: Some(3), title_stage: 4 });
+            main.worn.insert(2, crate::bot::Worn { rank: Some(1), name_rank: Some(1), stage: 2, title: None, title_tint: Some(1), title_stage: 2 });
             main.worn.insert(3, crate::bot::Worn { rank: None, stage: 1, title: Some(crate::bot::BadgeTier { offer: "a".into(), name: "Сторонник".into(), rank: Some(0) }), ..Default::default() });
             main
         }),
@@ -1783,6 +1780,15 @@ fn duel_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
             main.duels = Box::new(staged_duels(false));
             main
         }),
+        ("main-community-duels-history".to_owned(), {
+            let mut main = community(crate::community_screen::Section::Duels, None);
+            main.duels = Box::new(staged_duels(false));
+            let rows = main.duels.live.finished.clone();
+            use crate::duels_screen::{archive, Message};
+            main.duels.update(Message::Archive(archive::Message::Open), 0);
+            main.duels.update(Message::Archive(archive::Message::Loaded(None, Ok(crate::duels::ArchivePage { duels: rows, next: None, limited: false }))), 0);
+            main
+        }),
         ("main-community-duels-calibrating".to_owned(), {
             let mut main = community(crate::community_screen::Section::Duels, None);
             main.duels = Box::new(staged_duels(false));
@@ -1816,9 +1822,6 @@ fn duel_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
             let beatmap = 1004;
             let now = std::time::Instant::now();
             main.duels.hovered = Some((beatmap, now - std::time::Duration::from_secs(2)));
-            main.duels.hearing = Some(beatmap);
-            main.duels.heard_at = Some(now - std::time::Duration::from_millis(1500));
-            main.duels.tempos.insert(beatmap, 120.0);
             main
         }),
         ("main-community-duel-draft".to_owned(), {

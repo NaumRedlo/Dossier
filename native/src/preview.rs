@@ -89,7 +89,7 @@ pub fn archive_addresses(set: i64) -> [String; 2] {
     [format!("https://osu.direct/api/d/{set}?noVideo=1"), format!("https://mirror.nekoha.moe/api4/download/{set}")]
 }
 
-fn archive(set: i64) -> Option<PathBuf> {
+pub(crate) fn archive(set: i64) -> Option<PathBuf> {
     let folder = crate::sources::own_root().join("cache").join("duel-maps");
     let path = folder.join(format!("{set}.osz"));
     if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {

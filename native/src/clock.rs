@@ -13,6 +13,14 @@ pub fn parse_rfc3339_millis(text: &str) -> Option<i64> {
     text.trim().parse::<Timestamp>().ok().map(|at| at.as_millisecond())
 }
 
+pub fn parse_http_date_millis(text: &str) -> Option<i64> {
+    jiff::fmt::rfc2822::parse(text.trim()).ok().map(|at| at.timestamp().as_millisecond())
+}
+
+pub fn now_millis() -> i64 {
+    Timestamp::now().as_millisecond()
+}
+
 pub fn parse_iso_or_naive_utc(text: &str) -> Option<i64> {
     let trimmed = text.trim();
     if let Some(seconds) = parse_rfc3339_seconds(trimmed) {
@@ -52,6 +60,8 @@ mod tests {
         assert_eq!(parse_rfc3339_seconds("2026-10-01T07:00:00-05:00"), Some(expected));
         assert_eq!(parse_rfc3339_seconds("2026-10-01T12:00:00.500Z"), Some(expected));
         assert_eq!(parse_rfc3339_millis("2026-10-01T12:00:00.250Z"), Some(expected * 1000 + 250));
+        assert_eq!(parse_http_date_millis("Thu, 01 Oct 2026 12:00:00 GMT"), Some(expected * 1000));
+        assert_eq!(parse_http_date_millis("not-a-date"), None);
         assert_eq!(parse_rfc3339_seconds("not-a-date"), None);
     }
 

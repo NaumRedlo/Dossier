@@ -122,7 +122,6 @@ impl Main {
         let job = |words: String, detail: String, fraction: f32| -> Element<'_, Message> {
             column![
                 row![
-                    ui::dot(8.0),
                     text(words).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(INK)),
                     container(text(detail.to_owned()).font(theme::SANS).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(MUTED))).width(Length::Fill).clip(true),
                     text(format!("{:.0}%", fraction * 100.0)).font(theme::MONO_BOLD).size(theme::CAPTION).color(ui::faded(INK)),

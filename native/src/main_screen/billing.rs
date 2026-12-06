@@ -1,6 +1,10 @@
 use super::*;
 
 impl Main {
+    pub(super) fn can_animate_badge(&self) -> bool {
+        !self.minimized && self.focus_lost.is_none() && !self.resting.value()
+    }
+
     pub(super) fn billing_layer(&self) -> Element<'_, Message> {
         if !self.billing.shown {
             return Space::new().width(Length::Fill).height(Length::Fill).into();
@@ -8,7 +12,8 @@ impl Main {
         let k = self.billing.fade.interpolate(0.0, 1.0, self.now);
         let eased = 1.0 - (1.0 - k).powi(3);
         ui::fading(k, || {
-            let card = crate::billing::sheet(&self.billing, &self.words, self.signed_in(), self.now_unix).map(Message::Billing);
+            let animate_badge = self.billing.fade.value() && self.can_animate_badge();
+            let card = crate::billing::sheet(&self.billing, &self.words, self.signed_in(), self.now_unix, animate_badge).map(Message::Billing);
             stack![
                 iced::widget::opaque(mouse_area(ui::veil(theme::SCRIM)).on_press(Message::Billing(crate::billing::Message::Close))),
                 ui::grown(container(ui::scaled(container(iced::widget::opaque(if crate::billing::warm(&self.billing, self.signed_in()) { ui::glass_warm(card, self.glass_picture(), iced::Size::new(self.width, self.height)) } else { ui::glass_deep(card, self.glass_picture(), iced::Size::new(self.width, self.height)) })).width(if crate::billing::wide(&self.billing, self.signed_in()) { (self.width - 80.0).clamp(theme::COLUMN, BILLING_SHEET) } else { theme::COLUMN }), (self.width / BILLING_WIDE).clamp(1.0, BILLING_GROWTH)))
@@ -27,16 +32,20 @@ impl Main {
         self.billing_epoch = self.billing_epoch.wrapping_add(1);
         self.billing_status_pending = false;
         self.billing_plans_pending = false;
+        self.worn_pending = false;
+        self.worn_asked = None;
     }
 
     pub(super) fn reset_billing(&mut self) {
         self.invalidate_billing_requests();
+        self.title_pending = false;
+        self.worn.clear();
         self.billing = crate::billing::State::new(String::new(), &self.billing.currency);
         self.settings.billing_email.clear();
     }
 
     pub(super) fn billing_asks(&mut self, plans: bool) -> Task<Message> {
-        if self.settings.token.is_empty() || (!plans && (self.billing.paying || self.billing.cancelling)) {
+        if self.settings.token.is_empty() || (!plans && (self.title_pending || self.billing.paying || self.billing.cancelling)) {
             return Task::none();
         }
         let pending = if plans { &mut self.billing_plans_pending } else { &mut self.billing_status_pending };
@@ -51,13 +60,54 @@ impl Main {
         }
     }
 
+    pub(super) fn can_change_title(&self) -> bool {
+        !self.settings.token.is_empty() && !self.title_pending && !self.billing.paying && !self.billing.cancelling
+    }
+
+    pub(super) fn sync_own_worn(&mut self) {
+        let Some(pid) = self.community.as_ref().filter(|catalog| !catalog.staged)
+            .and_then(|catalog| catalog.you()).and_then(|person| person.player) else {
+            return;
+        };
+        let Some(badge) = self.billing.badge().cloned() else {
+            return;
+        };
+        let entry = self.worn.entry(pid).or_default();
+        entry.rank = if badge.active && badge.show_badge { badge.tier.rank } else { None };
+        entry.name_rank = if badge.show_badge { badge.tier.rank } else { None };
+        entry.stage = badge.stage;
+        entry.title = if badge.active && badge.show_title && !badge.title.name.is_empty() { Some(badge.title) } else { None };
+    }
+
     pub(super) fn billing_step(&mut self, message: crate::billing::Message) -> Task<Message> {
         use crate::billing::{Effect as E, Message as B};
+        if (matches!(message, B::Wear(..)) && !self.can_change_title())
+            || (self.title_pending && matches!(message, B::Pay | B::Cancel))
+        {
+            return Task::none();
+        }
         let waited = self.billing.waiting();
         let opened = matches!(message, B::Open);
         let sign_in = matches!(message, B::SignIn);
+        let changed = matches!(&message, B::Status(Ok(_)) | B::Worn(Ok(_)));
+        let before = self.billing.badge().map(|badge| (badge.show_badge, badge.show_title));
+        if let B::Worn(Err(why)) = &message {
+            self.announce(notices::Mark::Bad, self.words.t("title-not-worn"), String::new(), why.clone(), String::new(), notices::Link::None);
+        }
         let effects = self.billing.update(message, Instant::now());
-        if effects.iter().any(|effect| matches!(effect, E::Checkout(..) | E::Cancel)) {
+        if changed {
+            self.sync_own_worn();
+            if let (Some((old_badge, old_title)), Some(badge)) = (before, self.billing.badge()) {
+                let (show_badge, show_title) = (badge.show_badge, badge.show_title);
+                if old_badge != show_badge {
+                    self.remember_mark("show-badge", show_badge);
+                }
+                if old_title != show_title {
+                    self.remember_mark("show-title", show_title);
+                }
+            }
+        }
+        if effects.iter().any(|effect| matches!(effect, E::Checkout(..) | E::Cancel | E::Wear(..))) {
             self.invalidate_billing_requests();
         }
         let online = !self.settings.token.is_empty();
@@ -79,6 +129,7 @@ impl Main {
                     tasks.push(ui::in_thread(move || Message::BillingReply(epoch, B::Paid(crate::bot::checkout(&server, &token, &device, &plan, &email, change)))));
                 }
                 E::Wear(show_badge, show_title, title) if online => {
+                    self.title_pending = true;
                     let epoch = self.billing_epoch;
                     let (server, token, device) = (server.clone(), token.clone(), device.clone());
                     tasks.push(ui::in_thread(move || Message::BillingReply(epoch, B::Worn(crate::bot::wear(&server, &token, &device, show_badge, show_title, title).map_err(|e| e.to_string())))));
@@ -139,6 +190,7 @@ impl Main {
                 match &message {
                     crate::billing::Message::Status(_) => self.billing_status_pending = false,
                     crate::billing::Message::Plans(_) => self.billing_plans_pending = false,
+                    crate::billing::Message::Worn(_) => self.title_pending = false,
                     _ => {}
                 }
                 return self.billing_step(message);

@@ -1901,7 +1901,7 @@ fn open_view<'a>(state: &'a State, opening: &'a Opening, words: &'a Words, thumb
         if done {
             glyph(Icon::Check, 14.0, ACCENT)
         } else if active {
-            container(container(Space::new()).width(7.0).height(7.0).style({ let dot = ui::faded(ACCENT); move |_| container::Style { background: Some(Background::Color(dot)), border: Border { radius: 3.5.into(), ..Border::default() }, ..container::Style::default() } })).center(14.0).into()
+            glyph(Icon::Clock, 14.0, MUTED)
         } else {
             Space::new().width(14.0).into()
         }
@@ -2038,7 +2038,7 @@ fn view_at<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, i
         .direction(ui::hidden_bar())
         .width(Length::Fill)
         .height(Length::Fill);
-    let page: Element<'a, Message> = crate::glide::brim(crate::glide::edged(rolled, iced::widget::Id::new(SCROLL_ID))).into();
+    let page: Element<'a, Message> = crate::glide::edged(rolled, iced::widget::Id::new(SCROLL_ID)).into();
     if let Screen::Editor(editor) = &state.screen {
         let k = ui::appear(panel_t, 0);
         let pool = state.list.iter().find(|pool| pool.id == editor.id);

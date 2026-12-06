@@ -13,7 +13,7 @@ use paint::rounded_rect;
 
 mod flashlight;
 mod health;
-mod hud;
+pub(crate) mod hud;
 mod keys;
 mod objects;
 mod overlay;
@@ -239,6 +239,7 @@ const GLINT_ALPHA: f32 = 0.5;
 
 const AFTERLIFE_MS: f64 = PARTICLE_LIFE_MS_IN_LAZER;
 
+const BREAK_HUD_FADE_MS: f64 = 400.0;
 
 const COMBO_POP_MS: f64 = 300.0;
 const COMBO_POP_FROM: f32 = 1.56;
@@ -806,8 +807,9 @@ impl<'a> Scene<'a> {
                 .expect("a frame with a zero dimension was requested");
 
             self.draw_field(&mut field, frozen, layout, layout);
-            if !self.state.in_break(time_ms) {
-                self.draw_overlay(&mut overlay, frozen, layout);
+            let break_presence = self.hud_presence(time_ms);
+            if break_presence > 0.001 {
+                self.draw_overlay_at(&mut overlay, frozen, break_presence, layout);
             }
 
             let presence = 1.0 - clear;
@@ -983,9 +985,36 @@ impl<'a> Scene<'a> {
     }
 
     fn draw_overlay(&self, pixmap: &mut Pixmap, time_ms: f64, layout: &Layout) {
-        if self.state.in_break(time_ms) {
+        let presence = self.hud_presence(time_ms);
+        self.draw_overlay_at(pixmap, time_ms, presence, layout);
+    }
+
+    fn draw_overlay_at(&self, pixmap: &mut Pixmap, time_ms: f64, presence: f32, layout: &Layout) {
+        if presence <= 0.001 {
             return;
         }
+        if presence >= 0.999 {
+            self.draw_overlay_full(pixmap, time_ms, layout);
+            return;
+        }
+        let Some(mut layer) = Pixmap::new(layout.width, layout.height) else {
+            return;
+        };
+        self.draw_overlay_full(&mut layer, time_ms, layout);
+        pixmap.draw_pixmap(
+            0,
+            0,
+            layer.as_ref(),
+            &tiny_skia::PixmapPaint {
+                opacity: presence,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+
+    fn draw_overlay_full(&self, pixmap: &mut Pixmap, time_ms: f64, layout: &Layout) {
         if self.bare {
             self.draw_danger(pixmap, time_ms, layout);
             return;

@@ -166,6 +166,10 @@ pub struct Settings {
     #[serde(default = "full")]
     pub hitsound_level: f32,
     #[serde(default = "full")]
+    pub spectator_music_level: f32,
+    #[serde(default = "full")]
+    pub spectator_hitsound_level: f32,
+    #[serde(default = "full")]
     pub player_level: f32,
     pub preview_level: f32,
     #[serde(default)]
@@ -1115,6 +1119,8 @@ impl Default for Settings {
             removed_skins: Vec::new(),
             music_level: 1.0,
             hitsound_level: 1.0,
+            spectator_music_level: 1.0,
+            spectator_hitsound_level: 1.0,
             player_level: 1.0,
             preview_level: 0.6,
             player_muted: false,
@@ -1228,6 +1234,21 @@ pub fn device_name() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spectator_levels_are_independent_and_persist() {
+        let settings = Settings {
+            music_level: 0.2,
+            hitsound_level: 0.3,
+            spectator_music_level: 0.6,
+            spectator_hitsound_level: 0.7,
+            ..Settings::default()
+        };
+        let saved = serde_json::to_string(&settings).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!((loaded.music_level, loaded.hitsound_level), (0.2, 0.3));
+        assert_eq!((loaded.spectator_music_level, loaded.spectator_hitsound_level), (0.6, 0.7));
+    }
+
     #[test]
     fn a_file_missing_any_one_setting_keeps_all_the_others() {
         let mut full = serde_json::to_value(Settings { token: "kept".to_owned(), ..Settings::default() }).unwrap();

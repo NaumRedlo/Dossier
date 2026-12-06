@@ -94,9 +94,9 @@ const CARD: Color = theme::GLASS;
 const CARD_LIT: Color = theme::GLASS_LIT;
 const PICKED: Color = theme::GLASS_PICKED;
 const MARKED: Color = Color::from_rgba(0.914, 0.196, 0.251, 0.34);
-const BACKING: Color = Color::from_rgba(0.024, 0.008, 0.016, 0.72);
+const BACKING: Color = Color::from_rgba(0.028, 0.024, 0.026, 0.72);
 const SCRIM: Color = theme::GROUND;
-const PANEL: Color = Color::from_rgb(0.055, 0.022, 0.031);
+const PANEL: Color = theme::SLAB_SOLID;
 
 fn fade_by(k: f32, colour: Color) -> Color {
     Color { a: colour.a * k, ..colour }
@@ -978,14 +978,14 @@ impl Main {
         let before = self.live_before.as_ref();
         let behind = |seen: f32| -> Element<'_, Message> {
             match before.filter(|_| seen < 0.999) {
-                Some(frame) => crate::film::show_rounded(frame, crate::film::Fit::Cover, ui::fade() * (1.0 - seen), theme::CARD_RADIUS - 1.0),
+                Some(frame) => crate::film::show_rounded(frame, crate::film::Fit::Cover, ui::fade() * (1.0 - seen), theme::CARD_RADIUS),
                 None => Space::new().width(Length::Fill).height(Length::Fill).into(),
             }
         };
         let screen: Element<'_, Message> = match self.live.as_ref().filter(|live| live.for_path == entry.path).and_then(|live| live.frame.as_ref().map(|frame| (live, frame))) {
             Some((live, frame)) => {
                 let seen = live.fade.interpolate(0.0, 1.0, self.now);
-                let now = crate::film::show_rounded(frame, crate::film::Fit::Cover, ui::fade() * seen, theme::CARD_RADIUS - 1.0);
+                let now = crate::film::show_rounded(frame, crate::film::Fit::Cover, ui::fade() * seen, theme::CARD_RADIUS);
                 mouse_area(stack![behind(seen), now]).on_press(Message::TogglePlay).into()
             }
             None if before.is_some() && self.live.as_ref().is_some_and(|live| live.for_path == entry.path) => behind(0.0),
@@ -994,9 +994,9 @@ impl Main {
                 None => Space::new().width(Length::Fill).height(Length::Fill).into(),
             },
         };
-        let screen = container(ui::clipped(screen)).padding(1).width(wide).height(tall).style({ let k = ui::fade(); move |_| container::Style {
+        let screen = container(ui::clipped(screen)).width(wide).height(tall).style({ let k = ui::fade(); move |_| container::Style {
             background: Some(Background::Color(fade_by(k, PANEL))),
-            border: Border { color: crate::theme::outline(fade_by(k, Color::from_rgba(1.0, 1.0, 1.0, 0.05))), width: 1.0, radius: theme::CARD_RADIUS.into() },
+            border: Border { radius: theme::CARD_RADIUS.into(), ..Border::default() },
             ..container::Style::default()
         } });
         let rating = self.ratings.known.get(&entry.replay_hash).copied();
@@ -1128,8 +1128,12 @@ impl Main {
                 .style(ui::button_faded(option_style(false)))
                 .on_press_maybe(message)
         };
-        list = list.push(item(w.t("share-chat"), video.map(|video| Message::ShareVideo(video.path.clone()))));
-        list = list.push(item(w.t("share-player"), video.map(|video| Message::SendToPlayer(video.path.clone()))));
+        if self.has_telegram() {
+            list = list.push(item(w.t("share-chat"), video.map(|video| Message::ShareVideo(video.path.clone()))));
+        }
+        if self.signed_in() {
+            list = list.push(item(w.t("share-player"), video.map(|video| Message::SendToPlayer(video.path.clone()))));
+        }
         list = list.push(item(w.t("show-in-folder"), Some(Message::OpenFolder)));
         if video.is_none() {
             list = list.push(container(text(w.t("share-needs-video")).font(theme::SANS).size(theme::CAPTION).color(ui::faded(FAINT))).padding([6, 12]));

@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use iced::animation::Easing;
 use crate::button::button;
-use iced::widget::{column, container, row, text, text_input, toggler};
+use iced::widget::{column, container, row, scrollable, text, text_input, toggler};
 use iced::{window, Animation, Element, Length, Subscription, Task};
 
 use crate::bot::{self, Paired, Refused};
@@ -46,7 +46,7 @@ impl Step {
 pub enum Pairing {
     Idle,
     Asking,
-    Waiting { code: String, link: String, osu: bool },
+    Waiting { code: String },
     Linked { who: String },
     Unavailable,
 }
@@ -70,15 +70,15 @@ pub enum Message {
     Counted(std::path::PathBuf, u64),
     Switch(usize, bool),
     Browse,
+    FolderPicked(Option<std::path::PathBuf>),
     Browsed(Option<Source>),
     OwnFolder,
     OwnFolderMade(Result<Source, String>),
     Device(String),
-    PairAsked(Result<(String, String, bool), Refused>),
+    PairAsked(Result<(String, bool), Refused>),
     OpenOsu,
     Poll,
     Polled(Result<Paired, Refused>),
-    OpenTelegram,
     Later,
     Checked(Check, Outcome),
     CheckAgain,
@@ -104,8 +104,8 @@ pub struct FirstRun {
     pub looked: bool,
     pub sources: Vec<Source>,
     pub counting: std::collections::HashSet<std::path::PathBuf>,
+    pub analyzing_folder: bool,
     pub pairing: Pairing,
-    pub qr: Option<ui::Qr>,
     pub checks: Vec<(Check, Option<Outcome>)>,
     pub now: Instant,
     pub reveal: Animation<bool>,
@@ -148,8 +148,8 @@ impl FirstRun {
             looked: false,
             sources: Vec::new(),
             counting: std::collections::HashSet::new(),
+            analyzing_folder: false,
             pairing: Pairing::Idle,
-            qr: None,
             checks: Vec::new(),
             now: Instant::now(),
             reveal: reveal_from(Instant::now()),
@@ -186,6 +186,7 @@ impl FirstRun {
         matches!(self.pairing, Pairing::Waiting { .. } | Pairing::Asking)
             || (self.step == Step::Checks && !self.all_checked())
             || self.fetching()
+            || self.analyzing_folder
     }
 
     fn fetching(&self) -> bool {
@@ -251,7 +252,7 @@ impl FirstRun {
         let server = self.settings.server.clone();
         let name = self.settings.device.clone();
         Task::perform(
-            async move { bot::pair(&server, &name).map(|p| (p.code, p.link, p.osu)) },
+            async move { bot::pair(&server, &name).map(|p| (p.code, p.osu)) },
             Message::PairAsked,
         )
     }
@@ -318,13 +319,19 @@ impl FirstRun {
                 Task::none()
             }
             Message::Browse => Task::perform(
-                async {
-                    let picked = rfd::AsyncFileDialog::new().pick_folder().await?;
-                    sources::read(picked.path())
-                },
-                Message::Browsed,
+                async { rfd::AsyncFileDialog::new().pick_folder().await.map(|picked| picked.path().to_path_buf()) },
+                Message::FolderPicked,
             ),
+            Message::FolderPicked(picked) => {
+                if let Some(path) = picked {
+                    self.analyzing_folder = true;
+                    ui::in_thread(move || sources::read(&path)).map(Message::Browsed)
+                } else {
+                    Task::none()
+                }
+            }
             Message::Browsed(found) => {
+                self.analyzing_folder = false;
                 let mut count = Task::none();
                 if let Some(source) = found {
                     if !self.sources.iter().any(|s| s.root == source.root) {
@@ -347,18 +354,12 @@ impl FirstRun {
                 self.settings.device = name;
                 Task::none()
             }
-            Message::PairAsked(Ok((code, link, osu))) => {
-                let link = if link.is_empty() {
-                    format!("https://t.me/OneNineEightFourGlobalBot?start=pair-{}", bot::tidy(&code))
-                } else {
-                    link
-                };
-                self.qr = qr_for(&link);
-                self.pairing = Pairing::Waiting { code: bot::pretty(&code), link, osu };
+            Message::PairAsked(Ok((code, osu))) => {
+                self.pairing = if osu { Pairing::Waiting { code } } else { Pairing::Unavailable };
                 Task::none()
             }
             Message::OpenOsu => {
-                if let Pairing::Waiting { code, osu: true, .. } = &self.pairing {
+                if let Pairing::Waiting { code } = &self.pairing {
                     crate::links::open(&bot::osu_link(&self.settings.server, code));
                 }
                 Task::none()
@@ -383,12 +384,6 @@ impl FirstRun {
             }
             Message::Polled(Ok(Paired::Gone)) | Message::Polled(Err(Refused::NotThere)) => self.ask_to_pair(),
             Message::Polled(_) => Task::none(),
-            Message::OpenTelegram => {
-                if let Pairing::Waiting { link, .. } = &self.pairing {
-                    crate::links::open(link);
-                }
-                Task::none()
-            }
             Message::Later => self.start_checks(),
             Message::Checked(which, outcome) => {
                 if let Some(at) = self.checks.iter().position(|(c, _)| *c == which) {
@@ -488,7 +483,7 @@ impl FirstRun {
                 (Sign::settled(Glyph::Tick), w.t("everything-works"), w.of(self.checks_passed(), CHECKS.len() as u64))
             }
             Step::Checks => (Sign::breathing(breath), w.t("checking"), w.of(self.checks_done(), CHECKS.len() as u64)),
-            step => (Sign::settled(Glyph::Dot), w.t("setting-up"), w.of(step.number(), STEPS)),
+            step => (Sign::settled(Glyph::Pending), w.t("setting-up"), w.of(step.number(), STEPS)),
         };
         let k = self.reveal.interpolate(0.0, 1.0, self.now);
         let card = match self.step {
@@ -506,11 +501,15 @@ impl FirstRun {
             card,
         ]
         .width(theme::COLUMN);
-        container(column)
-            .width(Length::Fill)
-            .padding(iced::Padding::ZERO.top(72.0).bottom(24.0))
-            .center_x(Length::Fill)
-            .into()
+        scrollable(
+            container(column)
+                .width(Length::Fill)
+                .padding(iced::Padding::ZERO.top(24.0).bottom(24.0))
+                .center_x(Length::Fill),
+        )
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into()
     }
 
     fn steps_ledger(&self) -> Vec<Line> {
@@ -615,12 +614,15 @@ impl FirstRun {
         if !self.looked {
             return column![
                 ui::heading(w.t("step-folder"), w.t("folder-looking")),
-                row![ui::quiet(w.t("back"), Some(Message::Back)), ui::grow(), ui::primary(w.t("browse"), Some(Message::Browse))].spacing(8),
+                row![ui::quiet(w.t("back"), Some(Message::Back)), ui::grow(), ui::primary(w.t("browse"), (!self.analyzing_folder).then_some(Message::Browse))].spacing(8),
             ]
             .spacing(16)
             .into();
         }
         let mut body = column![].spacing(16);
+        if self.analyzing_folder {
+            body = body.push(ui::headline(Sign::breathing(self.breath()), w.t("folder-analyzing"), String::new()));
+        }
         match self.sources.len() {
             0 => {
                 body = body.push(ui::heading(w.t("step-folder"), w.t("folder-missing")));
@@ -630,7 +632,7 @@ impl FirstRun {
                         ui::quiet(w.t("back"), Some(Message::Back)),
                         ui::grow(),
                         ui::quiet(w.t("own-folder"), Some(Message::OwnFolder)),
-                        ui::primary(w.t("browse"), Some(Message::Browse)),
+                        ui::primary(w.t("browse"), (!self.analyzing_folder).then_some(Message::Browse)),
                     ]
                     .spacing(8),
                 );
@@ -667,8 +669,8 @@ impl FirstRun {
                     row![
                         ui::quiet(w.t("back"), Some(Message::Back)),
                         ui::grow(),
-                        ui::quiet(w.t("add-another"), Some(Message::Browse)),
-                        ui::primary(w.t("use-this"), Some(Message::Continue)),
+                        ui::quiet(w.t("add-another"), (!self.analyzing_folder).then_some(Message::Browse)),
+                        ui::primary(w.t("use-this"), (!self.analyzing_folder).then_some(Message::Continue)),
                     ]
                     .spacing(8),
                 );
@@ -685,8 +687,8 @@ impl FirstRun {
                     row![
                         ui::quiet(w.t("back"), Some(Message::Back)),
                         ui::grow(),
-                        ui::quiet(w.t("add-another"), Some(Message::Browse)),
-                        ui::primary(w.t("use-both"), any.then_some(Message::Continue)),
+                        ui::quiet(w.t("add-another"), (!self.analyzing_folder).then_some(Message::Browse)),
+                        ui::primary(w.t(match self.sources.iter().filter(|s| s.on).count() { 1 => "use-this", 2 => "use-both", _ => "use-selected" }), (any && !self.analyzing_folder).then_some(Message::Continue)),
                     ]
                     .spacing(8),
                 );
@@ -725,58 +727,15 @@ impl FirstRun {
     fn bot_body(&self) -> Element<'_, Message> {
         let w = &self.words;
         let linked = matches!(self.pairing, Pairing::Linked { .. });
-        let mut body = column![ui::heading(w.t("step-bot"), w.t("bot-why"))].spacing(16);
+        let mut body = column![ui::heading(w.t("step-bot"), w.t("sign-in-how"))].spacing(16);
         match &self.pairing {
-            _ => {
-                let code = match &self.pairing {
-                    Pairing::Waiting { code, .. } => code.clone(),
-                    Pairing::Linked { .. } => "".to_owned(),
-                    _ => "····-····".to_owned(),
-                };
-                let mut left = column![].spacing(12).width(Length::Fill);
-                if !linked {
-                    left = left.push(column![
-                        ui::cap(w.t("code-cap")),
-                        text(code).font(theme::MONO_BOLD).size(theme::CODE).color(ui::faded(INK)),
-                    ]);
-                    let mut ways = row![ui::primary(
-                        w.t("open-telegram"),
-                        matches!(self.pairing, Pairing::Waiting { .. }).then_some(Message::OpenTelegram)
-                    )]
-                    .spacing(4)
-                    .align_y(iced::Center);
-                    if matches!(self.pairing, Pairing::Waiting { osu: true, .. }) {
-                        ways = ways.push(ui::quiet(w.t("sign-in-osu"), Some(Message::OpenOsu)));
-                    }
-                    left = left.push(ways);
-                }
-                let status = match &self.pairing {
-                    Pairing::Linked { who } => row![
-                        ui::glyph(Glyph::Tick),
-                        ui::body(if who.is_empty() { w.t("linked") } else { w.who("linked-to", who) }, INK),
-                    ],
-                    Pairing::Unavailable => row![ui::glyph(Glyph::None), ui::body(w.t("no-pairing-yet"), MUTED)],
-                    _ => row![ui::sign(Sign::breathing(self.breath())), ui::body(w.t("waiting-telegram"), MUTED)],
-                };
-                left = left.push(status.spacing(10).align_y(iced::Center));
-                let mut sides = row![left].spacing(24).align_y(iced::Top);
-                if let (Some(qr), false) = (&self.qr, linked) {
-                    sides = sides.push(ui::qr(qr));
-                }
-                body = body.push(sides);
-                if !linked {
-                    body = body.push(row![ui::link(w.t("later"), Message::Later)]);
-                }
-                body = body.push(
-                    row![
-                        ui::quiet(w.t("back"), Some(Message::Back)),
-                        ui::grow(),
-                        ui::primary(w.t("continue"), linked.then_some(Message::Continue)),
-                    ]
-                    .spacing(8),
-                );
-            }
+            Pairing::Linked { who } => body = body.push(ui::body(if who.is_empty() { w.t("signed-in") } else { who.clone() }, INK)),
+            Pairing::Unavailable => body = body.push(ui::body(w.t("no-pairing-yet"), MUTED)),
+            _ => body = body.push(ui::primary(w.t("sign-in-osu"), matches!(self.pairing, Pairing::Waiting { .. }).then_some(Message::OpenOsu))),
         }
+        let mut actions = row![ui::quiet(w.t("back"), Some(Message::Back)), ui::grow()].spacing(8);
+        actions = actions.push(if linked { ui::primary(w.t("continue"), Some(Message::Continue)) } else { ui::quiet(w.t("later-word"), Some(Message::Later)) });
+        body = body.push(actions);
         body.into()
     }
 
@@ -918,10 +877,6 @@ impl FirstRun {
         let mut settings = Settings::default();
         settings.lang = lang;
         settings.device = "MacBook Pro".to_owned();
-        let qr = match &pairing {
-            Pairing::Waiting { link, .. } => qr_for(link),
-            _ => None,
-        };
         let settles = checks.iter().map(|_| settled()).collect();
         FirstRun {
             words: Words::new(lang),
@@ -930,8 +885,8 @@ impl FirstRun {
             looked: true,
             sources,
             counting: std::collections::HashSet::new(),
+            analyzing_folder: false,
             pairing,
-            qr,
             checks,
             now: Instant::now(),
             reveal: settled(),

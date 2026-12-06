@@ -70,7 +70,7 @@ pub enum Node {
     },
     Avatar {
         side: f32,
-        rgba: Vec<u8>,
+        png: Vec<u8>,
     },
     Disc {
         side: f32,
@@ -388,7 +388,7 @@ impl Node {
                     canvas.line(&drawn_points, 1.9 * unit, [0.06, 0.09, 0.05, 1.0]);
                 }
             }
-            Node::Avatar { side, rgba } => canvas.avatar(x, y, *side, rgba),
+            Node::Avatar { side, png } => canvas.avatar(x, y, *side, png),
             Node::Badge {
                 side,
                 radius,

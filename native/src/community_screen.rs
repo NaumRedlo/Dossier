@@ -11,7 +11,7 @@ use crate::news::{self, News};
 use crate::theme::{self, ACCENT, FAINT, INK, MUTED};
 use crate::ui;
 
-pub const POOLS_OPEN: bool = false;
+pub const POOLS_OPEN: bool = true;
 pub const COMPARE_OPEN: bool = false;
 const PEOPLE_MOVE: f32 = 0.34;
 const PEOPLE_GAP: f32 = 12.0;
@@ -522,15 +522,6 @@ fn notice_banner<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
         Fault::Denied => (w.t("community-connect"), Message::Reconnect, true),
         _ => (w.t("community-retry"), Message::Again, false),
     };
-    let dot: Element<'a, Message> = container(Space::new())
-        .width(8.0)
-        .height(8.0)
-        .style(move |_| container::Style {
-            background: strong.then_some(Background::Color(ACCENT)),
-            border: Border { color: crate::theme::outline(ACCENT), width: if strong { 0.0 } else { 1.5 }, radius: 4.0.into() },
-            ..container::Style::default()
-        })
-        .into();
     let action = button(container(text(action).font(theme::SANS_SEMI).size(12.0).wrapping(text::Wrapping::None).color(if strong { Color::WHITE } else { INK })).center_y(28.0))
         .padding([0, 12])
         .style(ui::button_faded(move |_, status| {
@@ -545,7 +536,7 @@ fn notice_banner<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
         }))
         .on_press(press);
     let line = container(
-        row![dot, text(said).font(theme::SANS).size(13.0).wrapping(text::Wrapping::None).color(ui::faded(INK)).width(Length::Fill), action].spacing(12).align_y(iced::Center),
+        row![text(said).font(theme::SANS).size(13.0).wrapping(text::Wrapping::None).color(ui::faded(INK)).width(Length::Fill), action].spacing(12).align_y(iced::Center),
     )
     .padding([0, 12])
     .height(40.0)
@@ -570,7 +561,7 @@ fn rolled<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
         .style(ui::thin_scroll).direction(ui::hidden_bar())
         .width(Length::Fill)
         .height(Length::Fill);
-    crate::glide::brim(rolled).into()
+    rolled.into()
 }
 
 pub(crate) fn video_tile<'a>(ground: &Ground<'a>, video: &news::Video, wide: bool, high: f32, across: f32) -> Element<'a, Message> {
@@ -654,13 +645,21 @@ pub(crate) fn worn_of<'a>(ground: &Ground<'a>, person: &Person) -> Option<&'a cr
 }
 
 pub(crate) fn mark_of(ground: &Ground<'_>, person: &Person) -> Option<(usize, u8)> {
-    worn_of(ground, person)
-        .and_then(|worn| worn.rank.map(|rank| (rank, worn.stage.max(1))))
-        .or_else(|| crate::community::creator(person.osu_id).then_some((CREATOR_TIER, CREATOR_STAGE)))
+    match worn_of(ground, person) {
+        Some(worn) => worn.rank.map(|rank| (rank, worn.stage.max(1))),
+        None => crate::community::creator(person.osu_id).then_some((CREATOR_TIER, CREATOR_STAGE)),
+    }
+}
+
+pub(crate) fn colour_of(ground: &Ground<'_>, person: &Person) -> Option<(usize, u8)> {
+    match worn_of(ground, person) {
+        Some(worn) => worn.colour_rank().map(|rank| (rank, worn.stage.max(1))),
+        None => crate::community::creator(person.osu_id).then_some((CREATOR_TIER, CREATOR_STAGE)),
+    }
 }
 
 pub(crate) fn name_colour(ground: &Ground<'_>, person: &Person, fallback: Color) -> Color {
-    match mark_of(ground, person) {
+    match colour_of(ground, person) {
         Some((rank, stage)) => crate::badge::name_colour(Some(rank), stage),
         None => fallback,
     }
@@ -679,21 +678,26 @@ pub(crate) fn title_colour_for(ground: &Ground<'_>, person: &Person, title: &Tit
         .unwrap_or_else(|| title.rarity.colour())
 }
 
+pub(crate) fn worn_sub_title<'a>(ground: &Ground<'a>, person: &Person) -> Option<(&'a crate::bot::Worn, &'a crate::bot::BadgeTier)> {
+    worn_of(ground, person).and_then(|worn| worn.title.as_ref().filter(|title| !title.name.is_empty()).map(|title| (worn, title)))
+}
+
 pub(crate) fn title_line<'a>(ground: &Ground<'a>, person: &Person, size: f32) -> Element<'a, Message> {
+    if let Some((worn, title)) = worn_sub_title(ground, person) {
+        return text(crate::billing::tier_name(&title.name, ground.words)).font(theme::SANS_SEMI).size(size).line_height(1.15).wrapping(text::Wrapping::None).color(ui::faded(crate::badge::title_colour(title.rank, worn.stage))).into();
+    }
     if let Some(title) = ground.catalog.shown_title(person) {
         let tinted = worn_of(ground, person).is_some_and(|worn| worn.title_tint.is_some());
         let colour = title_colour_for(ground, person, title);
         return text(title.name(ground.words.lang()).to_owned())
             .font(if tinted { theme::SANS_SEMI } else { theme::SANS })
             .size(size)
+            .line_height(1.15)
             .wrapping(text::Wrapping::None)
             .color(ui::faded(colour))
             .into();
     }
-    if let Some((worn, title)) = worn_of(ground, person).and_then(|worn| worn.title.as_ref().filter(|title| !title.name.is_empty()).map(|title| (worn, title))) {
-        return text(crate::billing::tier_name(&title.name, ground.words)).font(theme::SANS_SEMI).size(size).wrapping(text::Wrapping::None).color(ui::faded(crate::badge::title_colour(title.rank, worn.stage))).into();
-    }
-    text(ground.words.t("no-title")).font(theme::SANS).size(size).wrapping(text::Wrapping::None).color(ui::faded(FAINT)).into()
+    text(ground.words.t("no-title")).font(theme::SANS).size(size).line_height(1.15).wrapping(text::Wrapping::None).color(ui::faded(FAINT)).into()
 }
 
 pub(crate) fn pp_of(words: &Words, pp: u32) -> String {
@@ -1154,7 +1158,7 @@ fn reader<'a>(ground: &Ground<'a>, reading: &'a Reading) -> Element<'a, Message>
         ]
         .spacing(6);
         let body = scrollable(container(iced::widget::Column::with_children(body).spacing(14)).padding(Padding::ZERO.right(10.0))).style(ui::thin_scroll).direction(ui::hidden_bar()).width(Length::Fill).height(Length::Shrink);
-        let body = crate::glide::brim(body).on(theme::SLAB_SOLID).both().high(22.0);
+        let body = crate::glide::brim(body).on(theme::SLAB_SOLID).bottom().high(22.0);
         container(column![head, body].spacing(16)).padding([22, 26]).width(Length::Fill).into()
     });
     crate::unfold::unfold(after, None, panel_from(ground), k, Message::Unread).wide(READ_WIDE).room(STAGE_ROOM).look(look).fit().into()
@@ -1251,11 +1255,6 @@ fn shown_of<'b, 'a>(everyone: &'b [Someone<'a>], friends: &std::collections::Has
     shown
 }
 
-pub(crate) fn people_shown(catalog: &Catalog, filter: PeopleFilter, query: &str, order: PeopleOrder) -> Vec<String> {
-    let everyone = everyone_of(catalog);
-    shown_of(&everyone, &friend_names(catalog), filter, query, order).into_iter().map(|one| one.name().to_owned()).collect()
-}
-
 pub(crate) fn online_ring(online: bool) -> Color {
     if online { theme::HIT_100 } else { Color::from_rgba(1.0, 1.0, 1.0, 0.3) }
 }
@@ -1311,7 +1310,7 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     } else if shown.is_empty() {
         container(empty(w.t("people-no-results"))).height(160.0).width(Length::Fill).into()
     } else {
-        let t = ground.section_t.min(ground.shift_t);
+        let t = ground.section_t;
         let across = columns_for(ground, 520.0).clamp(1, 2);
         let moved = { let x = (ground.people_move_t / PEOPLE_MOVE).clamp(0.0, 1.0); 1.0 - (1.0 - x).powi(3) };
         let wide = ((ground.width - 160.0).max(320.0) - PEOPLE_GAP * (across - 1) as f32) / across as f32;
@@ -1333,7 +1332,6 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
                     ui::nudged(someone_card(ground, one, place, friend), dx * (wide + PEOPLE_GAP) * left, dy * (PERSON_HIGH + PEOPLE_GAP) * left)
                 }
                 None => {
-                    let t = if moved < 0.999 { ground.people_move_t } else { t };
                     let stagger_row = (index / across).saturating_sub(first_row);
                     ui::appearing(ui::appear(t, stagger_row), || someone_card(ground, one, place, friend))
                 }
@@ -1363,7 +1361,7 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         .direction(ui::hidden_bar())
         .width(Length::Fill)
         .height(Length::Fill);
-    crate::glide::brim(page).into()
+    page.into()
 }
 
 fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>, friend: bool) -> Element<'a, Message> {
@@ -1403,7 +1401,7 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
         Someone::Friend(_) if crate::community::creator(osu_id) => crate::badge::name_colour(Some(CREATOR_TIER), CREATOR_STAGE),
         Someone::Friend(_) => INK,
     };
-    let said = text(one.name().to_owned()).font(theme::SANS_SEMI).size(19.0).wrapping(text::Wrapping::None).color(ui::faded(ink));
+    let said = text(one.name().to_owned()).font(theme::SANS_SEMI).size(19.0).line_height(1.1).wrapping(text::Wrapping::None).color(ui::faded(ink));
     let mut name = row![match one {
         Someone::Member(_, person) => with_mark(ground, person, said, 17.0),
         Someone::Friend(_) if crate::community::creator(osu_id) => row![said, crate::badge::mark(Some(CREATOR_TIER), CREATOR_STAGE, 18.0)].spacing(5).align_y(iced::Center).into(),
@@ -1414,35 +1412,49 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
     if supporter {
         let k = ui::fade();
         let hearts = row((0..level.clamp(1, 3)).map(|_| glyph(Icon::Heart, 13.0, Color::WHITE))).spacing(2).align_y(iced::Center);
-        name = name.push(container(hearts).padding([3, 6]).style(move |_| container::Style {
+        name = name.push(container(hearts).padding([2, 6]).style(move |_| container::Style {
             background: Some(Background::Color(Color { a: k, ..SUPPORTER })),
             border: Border { radius: 9.0.into(), ..Border::default() },
             ..container::Style::default()
         }));
     }
+    let mut has_under = false;
     let mut under = row![].spacing(10).align_y(iced::Center);
     if let Someone::Member(_, person) = one {
         under = under.push(title_line(ground, person, 13.5));
+        has_under = true;
     }
     if !status.is_empty() {
-        under = under.push(text(status).font(theme::SANS).size(13.0).wrapping(text::Wrapping::None).color(ui::faded(FAINT)));
+        under = under.push(text(status).font(theme::SANS).size(13.0).line_height(1.15).wrapping(text::Wrapping::None).color(ui::faded(FAINT)));
+        has_under = true;
     }
-    let under = container(under).width(Length::Fill).clip(true);
     let mut marks = row![].spacing(6).align_y(iced::Center);
+    let mut has_marks = false;
     if let Someone::Member(_, person) = one {
         if !person.outside {
             marks = marks.push(ui::tag(w.t("people-mark-chat")));
+            has_marks = true;
         }
     }
     if friend {
         marks = marks.push(ui::tag(w.t("people-mark-friend")));
+        has_marks = true;
     }
     if let Someone::Member(_, person) = one {
         if person.app {
             marks = marks.push(ui::tag(w.t("people-mark-app")));
+            has_marks = true;
         }
     }
-    let words = column![name, under, marks].spacing(5).width(Length::Fill);
+    let head: Element<'a, Message> = if has_under {
+        column![name, container(under).width(Length::Fill).clip(true)].spacing(3).width(Length::Fill).into()
+    } else {
+        name.into()
+    };
+    let mut words = column![head].spacing(7).width(Length::Fill);
+    if has_marks {
+        words = words.push(marks);
+    }
     let main = w.lang().group(u64::from(one.pp()));
     let side_fact = rank_of(w, one.rank());
     let main_colour = PEOPLE_RED;
@@ -1486,7 +1498,7 @@ fn spread<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
         .direction(ui::hidden_bar())
         .width(Length::Fill)
         .height(Length::Fill);
-    crate::glide::brim(spread).into()
+    spread.into()
 }
 
 #[derive(Debug, Clone)]
@@ -1781,9 +1793,9 @@ fn board_row<'a>(ground: &Ground<'a>, list: &Standings, place: Option<usize>, wh
         None => Said { value: "—".to_owned(), sub: ground.words.with("board-total", &[("value", whole(ground.words, ground.board, person))]), note: Some(ground.words.t("board-not-played")), moved: None },
     };
     let value_colour = if ground.standing == Standing::Adaptive && place.is_some() { theme::HIT_100 } else { INK };
-    let under: Element<'a, Message> = match (&said.note, ground.catalog.shown_title(person)) {
-        (Some(note), _) => text(note.clone()).font(theme::SANS).size(11.5).wrapping(text::Wrapping::None).color(ui::faded(Color::from_rgb(0.941, 0.408, 0.408))).into(),
-        (None, _) => title_line(ground, person, 11.5),
+    let under: Element<'a, Message> = match &said.note {
+        Some(note) => text(note.clone()).font(theme::SANS).size(11.5).wrapping(text::Wrapping::None).color(ui::faded(Color::from_rgb(0.941, 0.408, 0.408))).into(),
+        None => title_line(ground, person, 11.5),
     };
     let mut line = row![
         container(text(place.map_or_else(|| "—".to_owned(), |p| p.to_string())).font(theme::MONO_BOLD).size(14.0).color(ui::faded(if person.you { ACCENT } else { MUTED }))).width(30.0).align_x(iced::alignment::Horizontal::Center),
@@ -1835,7 +1847,7 @@ pub(crate) fn segmented<'a>(parts: Vec<(String, bool, Message)>) -> Element<'a, 
     container(ui::sliding(line, active, pill))
         .padding(4)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * k))),
+            background: Some(Background::Color(Color { a: theme::workspace::PANEL.a * k, ..theme::workspace::PANEL })),
             border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k), 1.0, 13.0),
             ..container::Style::default()
         })
@@ -1865,7 +1877,7 @@ pub(crate) fn segmented_compact<'a>(parts: Vec<(String, bool, Message)>) -> Elem
     container(ui::sliding(line, active, pill))
         .padding(4)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * k))),
+            background: Some(Background::Color(Color { a: theme::workspace::PANEL.a * k, ..theme::workspace::PANEL })),
             border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k), 1.0, 13.0),
             ..container::Style::default()
         })
@@ -1885,7 +1897,7 @@ fn boards<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
                     .padding([8, 16])
                     .style(ui::button_faded(ui::calm(theme::filter_chip(ground.board == board))))
                     .on_press(Message::Board(board)),
-                ui::Glow::tile(15.0).edge(Color::from_rgba(1.0, 1.0, 1.0, 0.085)),
+                ui::Glow::tile(theme::CONTROL_RADIUS).edge(Color::from_rgba(1.0, 1.0, 1.0, 0.085)),
             ));
         }
         column![
@@ -2223,7 +2235,7 @@ fn title_card<'a>(ground: &Ground<'a>, title: &Title) -> Element<'a, Message> {
         .clip(true)
         .style(ui::box_faded(theme::workspace::panel));
     let pressed = button(card).padding(0).width(Length::Fill).style(|_, _| button::Style { background: None, text_color: INK, border: Border::default(), shadow: Shadow::default(), snap: true });
-    ui::hover(pressed.on_press(Message::Read(Reading::Title { code: title.code.clone(), who: None })), ui::Glow::tile(16.0))
+    ui::hover(pressed.on_press(Message::Read(Reading::Title { code: title.code.clone(), who: None })), ui::Glow::tile(theme::CARD_RADIUS))
 }
 
 fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {

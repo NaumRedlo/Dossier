@@ -175,11 +175,11 @@ be turned off in the settings. Without it the shared dark red background stays
 behind the screen with no veil drawn over it, so it does not change in
 transitions.
 
-At a scroll edge the rows fade by themselves: `ui::top_faded` cuts a row into
-strips with their own opacity. The replays and the feed work this way. Where the
-rows' positions are unknown, `glide::brim` fills the edge with the colour of the
-ground behind the page (`ui::page_ground`), not the near-black `GROUND`,
-otherwise a dark rectangle shows on a light map.
+Keep the window background visible under the main navigation at every scroll
+position. Clip scrollable pages below the navigation. Where row positions are
+known, `ui::top_faded` can fade the rows themselves, as in replays and the feed.
+On a panel with a solid fill, `glide::brim(...).on(...)` can fade the upper edge
+into that panel's own colour.
 
 The hover highlight (`ui::hover`) takes its card's radius: a smaller radius
 leaves light arcs in the corners.

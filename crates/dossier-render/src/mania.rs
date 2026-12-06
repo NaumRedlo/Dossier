@@ -325,9 +325,28 @@ impl<'a> Mania<'a> {
         }
 
         self.draw_feedback(pixmap, time, left + field / 2.0, s);
-        if !self.bare && !self.playback.timeline.in_break(time) {
-            self.draw_panel(pixmap, time, left + field + 60.0 * s, s);
-            self.draw_header(pixmap, time, left - 96.0 * s, s);
+        if !self.bare {
+            let presence = crate::renderer::hud::break_hud_presence(self.playback.timeline.breaks(), time);
+            if presence >= 0.999 {
+                self.draw_panel(pixmap, time, left + field + 60.0 * s, s);
+                self.draw_header(pixmap, time, left - 96.0 * s, s);
+            } else if presence > 0.001 {
+                if let Some(mut layer) = Pixmap::new(pixmap.width(), pixmap.height()) {
+                    self.draw_panel(&mut layer, time, left + field + 60.0 * s, s);
+                    self.draw_header(&mut layer, time, left - 96.0 * s, s);
+                    pixmap.draw_pixmap(
+                        0,
+                        0,
+                        layer.as_ref(),
+                        &tiny_skia::PixmapPaint {
+                            opacity: presence,
+                            ..Default::default()
+                        },
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
         }
     }
 

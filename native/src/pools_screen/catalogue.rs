@@ -80,10 +80,9 @@ pub(super) fn ledger_head<'a>(parts: Vec<(Col, String)>) -> Element<'a, Message>
 }
 
 pub(super) fn ringed<'a>(inside: Element<'a, Message>, round: f32) -> Element<'a, Message> {
-    let k = ui::fade();
     container(inside)
         .padding(2)
-        .style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..theme::GROUND })), border: Border { radius: (round + 2.0).into(), ..Border::default() }, ..container::Style::default() })
+        .style(move |_| container::Style { border: Border { radius: (round + 2.0).into(), ..Border::default() }, ..container::Style::default() })
         .into()
 }
 

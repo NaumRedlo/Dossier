@@ -1602,12 +1602,42 @@ pub fn overlay_avatar_url(card: &crate::community::wire::Card) -> Option<String>
 }
 
 pub fn overlay_avatar(url: &str) -> Option<Vec<u8>> {
+    use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
+    use image::ImageEncoder;
+
     let bytes = crate::news::picture(url)?;
     let image = image::load_from_memory(&bytes).ok()?;
     let (width, height) = (image.width(), image.height());
     let side = width.min(height);
-    let edge = dossier_hud::PROFILE_AVATAR_SIDE;
-    Some(image.crop_imm((width - side) / 2, (height - side) / 2, side, side)
-        .resize_exact(edge, edge, image::imageops::FilterType::Triangle)
-        .into_rgba8().into_raw())
+    if side == 0 {
+        return None;
+    }
+    let square = image.crop_imm((width - side) / 2, (height - side) / 2, side, side);
+    let transparent = square.to_rgba8().pixels().any(|px| px[3] < 255);
+    let mut last_size = 0;
+    for target in [dossier_hud::PROFILE_AVATAR_SIDE, 64, 56, 48, 40] {
+        let edge = side.min(target);
+        if edge == last_size {
+            continue;
+        }
+        last_size = edge;
+        let resized = if edge == side {
+            square.clone()
+        } else {
+            square.resize_exact(edge, edge, image::imageops::FilterType::Lanczos3)
+        };
+        let mut encoded = Vec::new();
+        let encoder = PngEncoder::new_with_quality(&mut encoded, CompressionType::Best, PngFilter::Adaptive);
+        let ok = if transparent {
+            let rgba = resized.into_rgba8();
+            encoder.write_image(&rgba, edge, edge, image::ExtendedColorType::Rgba8).is_ok()
+        } else {
+            let rgb = resized.into_rgb8();
+            encoder.write_image(&rgb, edge, edge, image::ExtendedColorType::Rgb8).is_ok()
+        };
+        if ok && encoded.len() <= dossier_hud::PROFILE_AVATAR_MAX_BYTES {
+            return Some(encoded);
+        }
+    }
+    None
 }

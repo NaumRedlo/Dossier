@@ -337,13 +337,15 @@ fn day_divider<'a>(ground: &Ground<'a>, at: i64, counts: [usize; 3]) -> Element<
             summary = summary.push(text(w.n(key, count as u64)).font(theme::SANS).size(12.5).wrapping(text::Wrapping::None).color(ui::faded(FAINT)));
         }
     }
-    column![
+    let mut box_ = column![
         container(text(said).font(theme::SANS_SEMI).size(19.0).wrapping(text::Wrapping::None).color(ui::faded(INK))).center_x(Length::Fill),
-        container(summary).center_x(Length::Fill),
     ]
     .spacing(4)
-    .padding(Padding { top: 10.0, right: 4.0, bottom: 6.0, left: 4.0 })
-    .into()
+    .padding(Padding { top: 10.0, right: 4.0, bottom: 6.0, left: 4.0 });
+    if counts.iter().any(|&count| count > 0) {
+        box_ = box_.push(container(summary).center_x(Length::Fill));
+    }
+    box_.into()
 }
 
 pub(crate) fn counts_row<'a>(ground: &Ground<'a>, counts: [Option<u32>; 4], combo: Option<(u32, u32)>, stars: Option<f32>) -> Element<'a, Message> {
@@ -633,7 +635,7 @@ fn pictured<'a>(ground: &Ground<'a>, url: &str, across: f32, high: f32) -> Optio
         }
         None => {
             let room = ground.picture_room(url);
-            (room > 0.001).then(|| opening(waiting(), room))
+            (room > 0.001).then(|| ui::fading(room, waiting))
         }
     }
 }
@@ -849,11 +851,12 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
                 flush(&mut out, &mut pending_space);
                 let counts = day_counts(list, day, &day_of);
                 let divider = || spaced(ui::appearing(ui::appear(t, index), || day_divider(ground, event.at, counts)));
-                out.push(ui::noted(key, match in_the_fade(ground, key).filter(|_| settled) {
+                let node = match in_the_fade(ground, key).filter(|_| settled) {
                     Some(place) => at_the_top(ground, place, &divider),
                     None if settled => divider(),
                     None => opening(divider(), open),
-                }));
+                };
+                out.push(if settled || open >= 0.999 { ui::noted(key, node) } else { node });
                 estimated_y += est_high;
             }
         }
@@ -885,7 +888,8 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
         let made = if k >= 0.999 { draw(event) } else { ui::fading(k, || draw(event)) };
         if let Some(made) = made {
             flush(&mut out, &mut pending_space);
-            out.push(ui::noted(key, opening(spaced(made), open)));
+            let node = opening(spaced(made), open);
+            out.push(if open >= 0.999 { ui::noted(key, node) } else { node });
             estimated_y += est_high;
         }
     }
@@ -927,16 +931,7 @@ fn refresh_button<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
     };
     let mark: Element<'a, Message> = match pulse {
         screen::Pulse::Idle => glyph(Icon::Refresh, 16.0, MUTED),
-        screen::Pulse::Running => container({
-            let lit = ui::faded(ACCENT);
-            container(Space::new()).width(7.0).height(7.0).style(move |_| container::Style {
-                background: Some(Background::Color(lit)),
-                border: Border { radius: 3.5.into(), ..Border::default() },
-                ..container::Style::default()
-            })
-        })
-        .center(16.0)
-        .into(),
+        screen::Pulse::Running => glyph(Icon::Refresh, 16.0, INK),
         screen::Pulse::Done => glyph(Icon::Check, 16.0, ACCENT),
         screen::Pulse::Failed(screen::Fault::Denied) => glyph(Icon::Send, 16.0, Color::WHITE),
         screen::Pulse::Failed(_) => glyph(Icon::Warn, 16.0, ACCENT),
@@ -1310,7 +1305,7 @@ fn framed(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: Some(Background::Color(if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
         text_color: INK,
-        border: Border { color: crate::theme::outline(Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.34 } else { 0.16 })), width: 1.0, radius: 8.0.into() },
+        border: Border { radius: 8.0.into(), ..Border::default() },
         shadow: Shadow::default(),
         snap: true,
     }

@@ -143,6 +143,12 @@ impl State {
         self.subscription().and_then(|held| held.badge.as_ref())
     }
 
+    pub(crate) fn hide_title(&mut self) {
+        if let Some(badge) = self.held.as_mut().and_then(Option::as_mut).and_then(|held| held.badge.as_mut()) {
+            badge.show_title = false;
+        }
+    }
+
     pub fn awaited(&self) -> Option<&Subscription> {
         let held = self.subscription()?;
         if matches!(held.state.as_str(), "pending" | "creating" | "unknown") {
@@ -267,10 +273,9 @@ impl State {
                 }
             }
             Message::Wear(show_badge, show_title, title) => {
-                if let Some(badge) = self.held.as_mut().and_then(|held| held.as_mut()).and_then(|held| held.badge.as_mut()) {
-                    if let Some(on) = show_badge { badge.show_badge = on; }
-                    if let Some(on) = show_title { badge.show_title = on; }
-                    if let Some(tier) = title.as_ref().and_then(|offer| badge.owned.iter().find(|tier| tier.offer == *offer)).cloned() { badge.title = tier; }
+                if self.badge().is_some_and(|badge| {
+                    title.as_ref().is_none_or(|offer| badge.owned.iter().any(|tier| tier.offer == *offer))
+                }) {
                     effects.push(Effect::Wear(show_badge, show_title, title));
                 }
             }
@@ -728,9 +733,9 @@ pub fn outlined<'a, M: Clone + 'a>(label: String, press: Option<M>) -> Element<'
         .style(ui::button_faded(|_: &iced::Theme, status: button::Status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, if lit { 0.08 } else { 0.0 }))),
+                background: Some(Background::Color(if lit { theme::workspace::HOVER } else { theme::workspace::ITEM })),
                 text_color: if matches!(status, button::Status::Disabled) { FAINT } else { INK },
-                border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.09), 1.0, 8.0),
+                border: Border { radius: theme::CONTROL_RADIUS.into(), ..Border::default() },
                 shadow: iced::Shadow::default(),
                 snap: true,
             }
@@ -757,9 +762,9 @@ fn is_complimentary(held: &Subscription) -> bool {
     held.plan.periodicity == "LIFETIME" || held.plan.amount.parse::<f64>().unwrap_or(0.0) <= 0.0
 }
 
-fn head<'a>(state: &State, held: &'a Subscription, words: &'a Words) -> Element<'a, Message> {
+fn head<'a>(state: &State, held: &'a Subscription, words: &'a Words, animate_badge: bool) -> Element<'a, Message> {
     let (said, ink, fill) = badge(held, words);
-    let mut line = row![crate::badge::mark(Some(state.rank_of(&held.plan)), state.stage(), 26.0), text(plan_name_for(&held.plan, words)).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)), pill(said, ink, fill), ui::grow()].spacing(12).align_y(iced::Center);
+    let mut line = row![crate::badge::shimmering(Some(state.rank_of(&held.plan)), state.stage(), 26.0, animate_badge), text(plan_name_for(&held.plan, words)).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)), pill(said, ink, fill), ui::grow()].spacing(12).align_y(iced::Center);
     if held.access && !is_complimentary(held) {
         line = line.push(text(price(&held.plan, words)).font(theme::SANS_SEMI).size(17.0).color(ui::faded(INK))).push(text(period(&held.plan, words)).font(theme::SANS).size(14.0).color(ui::faded(MUTED)));
     }
@@ -777,7 +782,7 @@ fn span<'a>(held: &'a Subscription, words: &'a Words, now: i64) -> Option<Elemen
     ].spacing(12).into())
 }
 
-pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64) -> Element<'a, Message> {
+pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64, animate_badge: bool) -> Element<'a, Message> {
     let close = || outlined(words.t("close"), Some(Message::Close));
     let told = |said: String| text(said).font(theme::SANS).size(15.0).color(ui::faded(INK));
     let mut body = column![].spacing(18);
@@ -790,7 +795,7 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64) 
         Some(held) if held.access && !state.changing && !state.waiting() => {
             let active = held.state == "active";
             let complimentary = is_complimentary(held);
-            body = body.push(head(state, held, words));
+            body = body.push(head(state, held, words, animate_badge));
             let date = until(held, words, now);
             body = body.push(told(match (active, date.is_empty(), held.plan.periodicity == "LIFETIME") {
                 (true, true, true) => words.t("billing-lifetime"),
@@ -817,9 +822,7 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64) 
         }
         Some(_) if state.waiting() => {
             let Some(held) = state.awaited() else { return container(body).padding(28).into() };
-            let k = ui::fade();
-            let dot = container(Space::new().width(11.0).height(11.0)).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..ACCENT })), border: Border { radius: 5.5.into(), ..Border::default() }, ..container::Style::default() });
-            body = body.push(row![dot, text(words.t(if held.state == "pending" { "billing-waiting" } else { "billing-unsure" })).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)), ui::grow(), text(price(&held.plan, words)).font(theme::MONO_BOLD).size(16.0).color(ui::faded(INK)), text(period(&held.plan, words)).font(theme::SANS).size(14.0).color(ui::faded(MUTED))].spacing(12).align_y(iced::Center));
+            body = body.push(row![text(words.t(if held.state == "pending" { "billing-waiting" } else { "billing-unsure" })).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK)), ui::grow(), text(price(&held.plan, words)).font(theme::MONO_BOLD).size(16.0).color(ui::faded(INK)), text(period(&held.plan, words)).font(theme::SANS).size(14.0).color(ui::faded(MUTED))].spacing(12).align_y(iced::Center));
             body = body.push(told(words.t(if held.state == "pending" { "billing-waiting-how" } else { "billing-unsure-how" })));
             if let Some(old) = state.subscription().filter(|old| old.access) {
                 body = body.push(text(words.with("billing-change-keeps", &[("name", plan_name_for(&old.plan, words))])).font(theme::SANS).size(14.0).color(ui::faded(MUTED)));
@@ -831,7 +834,7 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64) 
             body = body.push(foot.push(ui::grow()).push(close()));
         }
         Some(held) if lapsed(state) && !state.changing => {
-            body = body.push(head(state, held, words));
+            body = body.push(head(state, held, words, false));
             body = body.push(told(match (held.state.as_str(), until(held, words, now)) {
                 ("failed", date) if !date.is_empty() => words.with("billing-failed-since", &[("date", date)]),
                 ("failed", _) => words.t("billing-note-failed"),
@@ -1171,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn the_badge_comes_with_the_subscription_and_its_switches_are_sent_and_shown_at_once() {
+    fn badge_changes_are_shown_after_the_server_accepts_them() {
         let mut state = open();
         let tier = |offer: &str, rank: usize| crate::bot::BadgeTier { offer: offer.into(), name: offer.to_uppercase(), rank: Some(rank) };
         let badge = Badge { tier: tier("b", 1), title: tier("b", 1), owned: vec![tier("a", 0), tier("b", 1)], stage: 2, served_days: 100, show_badge: true, show_title: true, active: true };
@@ -1179,11 +1182,10 @@ mod tests {
         state.update(Message::Status(Ok(Some(Subscription { badge: Some(badge.clone()), ..held("active", true, Some("2026-10-21T12:00:00Z")) }))), Instant::now());
         assert_eq!(state.badge(), Some(&badge));
         assert_eq!(state.update(Message::Wear(Some(false), None, Some("a".into())), Instant::now()), vec![Effect::Wear(Some(false), None, Some("a".into()))]);
-        assert_eq!(state.badge().map(|badge| (badge.show_badge, badge.show_title, badge.title.offer.as_str())), Some((false, true, "a")));
-        state.update(Message::Wear(None, None, Some("never bought".into())), Instant::now());
-        assert_eq!(state.badge().map(|badge| badge.title.offer.as_str()), Some("a"), "a tier that was not bought cannot be worn");
-        state.update(Message::Worn(Ok(Badge { stage: 3, ..badge.clone() })), Instant::now());
-        assert_eq!(state.badge().map(|badge| (badge.stage, badge.show_badge)), Some((3, true)), "the server has the last word");
+        assert_eq!(state.badge(), Some(&badge));
+        assert!(state.update(Message::Wear(None, None, Some("never bought".into())), Instant::now()).is_empty());
+        state.update(Message::Worn(Ok(Badge { title: tier("a", 0), stage: 3, show_badge: false, ..badge.clone() })), Instant::now());
+        assert_eq!(state.badge().map(|badge| (badge.stage, badge.show_badge, badge.title.offer.as_str())), Some((3, false, "a")));
         assert_eq!(state.update(Message::Worn(Err("offline".into())), Instant::now()), vec![Effect::Status]);
     }
 

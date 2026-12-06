@@ -8,7 +8,7 @@ use iced::{mouse, touch, window, Background, Border, Color, Element, Event, Leng
 
 pub use iced::widget::button::{Status, Style};
 
-use crate::{motion, theme, ui};
+use crate::{motion, ui};
 
 const SINK: f32 = 0.5;
 const PADDING: Padding = Padding { top: 5.0, bottom: 5.0, right: 10.0, left: 10.0 };
@@ -131,7 +131,7 @@ fn blend(from: Style, to: Style, k: f32) -> Style {
 }
 
 fn sunk(style: Style, speaks: bool) -> Style {
-    let ground = theme::GROUND;
+    let ground = Color::from_rgb(0.04, 0.04, 0.04);
     match style.background {
         Some(Background::Color(fill)) if fill.a > 0.0 => {
             let under = fill.a * (1.0 - SINK);

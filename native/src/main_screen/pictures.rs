@@ -221,7 +221,7 @@ impl Main {
         }
         ui::streamed(move |push| {
             for url in wanted {
-                let handle = crate::news::picture(&url).and_then(|bytes| fitted_bytes(&bytes, 1400));
+                let handle = crate::news::picture(&url).and_then(|bytes| fitted_bytes(&bytes, 1840));
                 if !push(Message::NewsPicture(crate::community_screen::wide(&url), handle)) {
                     return;
                 }

@@ -546,6 +546,10 @@ impl Scene<'_> {
         size
     }
 
+    pub(super) fn hud_presence(&self, time_ms: f64) -> f32 {
+        break_hud_presence(&self.state.timeline().breaks, time_ms)
+    }
+
     fn top_band(&self, layout: &Layout) -> f32 {
         layout.height as f32 * 0.042
     }
@@ -1130,6 +1134,23 @@ impl Scene<'_> {
             }
         }
     }
+}
+
+pub(crate) fn break_hud_presence(breaks: &[(f64, f64)], time_ms: f64) -> f32 {
+    let mut presence = 1.0f32;
+    for &(from, to) in breaks {
+        if to <= from || time_ms < from || time_ms > to {
+            continue;
+        }
+        let fade = BREAK_HUD_FADE_MS.min((to - from) * 0.5);
+        if fade <= 0.0 {
+            return 0.0;
+        }
+        let into = ((time_ms - from) / fade).clamp(0.0, 1.0) as f32;
+        let out_of = ((to - time_ms) / fade).clamp(0.0, 1.0) as f32;
+        presence = presence.min(1.0 - into.min(out_of));
+    }
+    presence
 }
 
 fn digits_that_turned(now: &str, was: &str) -> usize {

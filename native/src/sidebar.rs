@@ -196,8 +196,10 @@ pub fn view<'a, Message: Clone + 'a>(
             list = list.push(crate::board::board(pieces, 0.0, moved.clone()).anywhere().radius(LEAF / 2.0));
         }
     }
-    let zone = container(list).width(if open > 0.001 { WIDE } else { HOT }).height(Length::Fill).center_y(Length::Fill);
-    mouse_area(zone).on_enter(hover(true)).on_exit(hover(false)).into()
+    let width = if open > 0.001 { WIDE } else { HOT };
+    let hot = container(list).padding(Padding { top: 8.0, right: 0.0, bottom: 8.0, left: 0.0 }).width(width);
+    let area = mouse_area(hot).on_enter(hover(true)).on_exit(hover(false));
+    container(area).width(width).height(Length::Fill).center_y(Length::Fill).into()
 }
 
 pub fn shade<'a, Message: 'a>(open: f32) -> Element<'a, Message> {

@@ -190,6 +190,8 @@ pub struct Worn {
     #[serde(default)]
     pub rank: Option<usize>,
     #[serde(default)]
+    pub name_rank: Option<usize>,
+    #[serde(default)]
     pub stage: u8,
     #[serde(default)]
     pub title: Option<BadgeTier>,
@@ -197,6 +199,12 @@ pub struct Worn {
     pub title_tint: Option<usize>,
     #[serde(default)]
     pub title_stage: u8,
+}
+
+impl Worn {
+    pub fn colour_rank(&self) -> Option<usize> {
+        self.name_rank.or(self.rank)
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -215,10 +223,12 @@ struct WornList {
     title_tints: std::collections::HashMap<String, TitleTint>,
 }
 
-pub fn worn_of(text: &str) -> std::collections::HashMap<i64, Worn> {
-    let Ok(list) = serde_json::from_str::<WornList>(text) else {
-        return std::collections::HashMap::new();
-    };
+#[cfg(test)]
+fn worn_of(text: &str) -> std::collections::HashMap<i64, Worn> {
+    serde_json::from_str::<WornList>(text).map(worn_list).unwrap_or_default()
+}
+
+fn worn_list(list: WornList) -> std::collections::HashMap<i64, Worn> {
     let mut out: std::collections::HashMap<i64, Worn> = list
         .badges
         .into_iter()
@@ -241,8 +251,8 @@ pub fn badges(server: &str, token: &str, device: &str, players: &[i64]) -> Resul
     }
     let wanted = players.iter().take(200).map(i64::to_string).collect::<Vec<_>>().join(",");
     let reply = client()?.get(format!("{server}/render/billing/badges")).query(&[("players", wanted)]).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
-    let text = status(reply)?.text().map_err(|e| Refused::Network(e.to_string()))?;
-    Ok(worn_of(&text))
+    let list = status(reply)?.json::<WornList>().map_err(|e| Refused::Network(e.to_string()))?;
+    Ok(worn_list(list))
 }
 
 pub fn wear(server: &str, token: &str, device: &str, show_badge: Option<bool>, show_title: Option<bool>, title: Option<String>) -> Result<Badge, Refused> {
@@ -272,9 +282,18 @@ pub fn checkout(server: &str, token: &str, device: &str, plan: &str, email: &str
 
 pub fn cancel(server: &str, token: &str, device: &str) -> Result<Subscription, Trouble> {
     let network = |e: Refused| Trouble { status: 0, reason: e.to_string(), subscription: None };
-    let reply = client().map_err(network)?.post(format!("{server}/render/billing/cancel")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
-        .send().map_err(|e| network(Refused::Network(e.to_string())))?;
-    held(reply)
+    let result = client().map_err(network)?.post(format!("{server}/render/billing/cancel")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
+        .send().map_err(|e| network(Refused::Network(e.to_string()))).and_then(held);
+    match result {
+        Err(error) if error.status == 0 || error.status == 409 || error.status >= 500 => {
+            match subscription(server, token, device) {
+                Ok(Some(current)) if current.state == "cancelled" => Ok(current),
+                _ => Err(error),
+            }
+        }
+        other => other,
+    }
+
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -583,11 +602,15 @@ pub fn community(server: &str, token: &str, name: &str, chat: Option<i64>) -> Re
 pub fn community_scoped(server: &str, token: &str, name: &str, chat: Option<i64>, server_scope: bool) -> Result<crate::community::wire::Community, Refused> {
     let whose = format!("{server}\n{token}\n{chat:?}\n{server_scope}");
     twice(|| {
-        let mut request = client()?.get(format!("{server}/render/community")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token);
-        if server_scope {
+        let mut request = if token.is_empty() {
+            client()?.get(format!("{server}/render/community/feed"))
+        } else {
+            client()?.get(format!("{server}/render/community")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token)
+        };
+        if server_scope && !token.is_empty() {
             request = request.query(&[("scope", "server")]);
         }
-        if let Some(chat) = chat {
+        if let Some(chat) = chat.filter(|_| !token.is_empty()) {
             request = request.query(&[("chat", chat)]);
         }
         let had = kept_community().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&whose).cloned();
@@ -1432,6 +1455,11 @@ mod tests {
         let tinted = worn_of(r#"{"badges": {"7": {"rank": 1, "stage": 2}}, "title_tints": {"7": {"rank": 1, "stage": 2}, "11": {"rank": 2, "stage": 4}}}"#);
         assert_eq!((tinted[&7].title_tint, tinted[&7].title_stage), (Some(1), 2));
         assert_eq!((tinted[&11].rank, tinted[&11].title_tint, tinted[&11].title_stage), (None, Some(2), 4));
+        let former = worn_of(r#"{"badges": {"15": {"rank": null, "name_rank": 2, "stage": 3, "title": null, "active": false}}}"#);
+        assert_eq!(former[&15].rank, None);
+        assert_eq!(former[&15].colour_rank(), Some(2));
+        assert_eq!(former[&15].stage, 3);
+        assert!(former[&15].title.is_none());
     }
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};

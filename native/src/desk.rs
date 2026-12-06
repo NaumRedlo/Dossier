@@ -553,16 +553,14 @@ pub fn load(account: &Account, roles: &[String]) -> Result<Desk, Failure> {
     if allows(roles, REVIEWER) {
         desk.tasks = listed(account, "/render/admin/duels/queue", "tasks")?;
         desk.coverage = Some(read(account, "/render/admin/duels/catalog")?);
-        desk.cells = listed(account, "/render/admin/duels/corpus", "cells")?;
+        desk.cells = listed(account, "/render/admin/duels/corpus?scope=own", "cells")?;
+        desk.batches = listed(account, "/render/admin/duels/corpus/batches", "batches").unwrap_or_default();
     }
     if allows(roles, REVIEWER) || allows(roles, PUBLISHER) {
         desk.versions = listed(account, "/render/admin/duels/models", "models")?;
     }
     if allows(roles, OPERATOR) {
         desk.stuck = listed(account, "/render/admin/duels/stuck?all=1", "duels")?;
-    }
-    if allows(roles, OWNER) {
-        desk.batches = listed(account, "/render/admin/duels/corpus/batches", "batches").unwrap_or_default();
     }
     desk.journal = listed(account, "/render/admin/duels/journal", "entries")?;
     desk.people = listed(account, "/render/admin/duels/people", "people")?;

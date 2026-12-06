@@ -712,7 +712,9 @@ impl State {
             return desk::read_map(&self.map_link).filter(|beatmap| asked && self.ask(*beatmap)).map(Effect::About).into_iter().collect();
         }
         if self.tab == Tab::Batches {
-            let ids: Vec<i64> = self.batch_maps().into_iter().filter(|(_, map)| map.title.as_deref().is_none_or(str::is_empty)).map(|(_, map)| map.beatmap_id).take(40).collect();
+            let ids: Vec<i64> = self.batch_maps().into_iter()
+                .filter(|(_, map)| map.title.as_deref().is_none_or(str::is_empty) || map.beatmapset_id.is_none())
+                .map(|(_, map)| map.beatmap_id).take(40).collect();
             return ids.into_iter().filter(|beatmap| self.ask(*beatmap)).map(Effect::About).collect();
         }
         if self.tab != Tab::Label {
@@ -721,7 +723,14 @@ impl State {
         let ids: Vec<i64> = if self.adding {
             read_pool(&self.pool.text()).into_iter().map(|(_, beatmap)| beatmap).take(40).collect()
         } else {
-            let mut ids: Vec<i64> = self.next_map().map(|(_, map)| map.beatmap_id).into_iter().collect();
+            let complete = |map: &desk::CorpusMap| {
+                map.title.as_deref().is_some_and(|s| !s.trim().is_empty()) && map.beatmapset_id.is_some() && map.stars.is_some()
+            };
+            let mut ids: Vec<i64> = self.next_map()
+                .filter(|(_, map)| !complete(map))
+                .map(|(_, map)| map.beatmap_id)
+                .into_iter()
+                .collect();
             if let Some(tournament) = self.tournaments().get(self.tournament.unwrap_or(0)).cloned() {
                 for (_, map) in self.held_by(&tournament) {
                     if map.title.as_deref().is_none_or(str::is_empty) && !ids.contains(&map.beatmap_id) {
@@ -4998,5 +5007,16 @@ mod tests {
         state.update(Message::OpenBatchInLabel("OWC".into(), 2026, Some(101)), &w);
         assert_eq!(state.tab, Tab::Label);
         assert_eq!(state.next_map().map(|(_, m)| m.beatmap_id), Some(101));
+
+        // Server-cached map with title + set_id + stars skips mirror About lookup
+        let mut cached = State { tab: Tab::Label, ..Default::default() };
+        cached.desk.cells = vec![Cell {
+            corpus: "own-v1".into(), year: 2026, stage: "Cached".into(), slot: "NM1".into(), label: None,
+            maps: vec![desk::CorpusMap {
+                beatmap_id: 777, beatmapset_id: Some(7770), verified: false, label: "NM1".into(),
+                title: Some("Ready".into()), stars: Some(6.2), ..Default::default()
+            }],
+        }];
+        assert!(cached.wanted().is_empty(), "cached server metadata needs no mirror call");
     }
 }

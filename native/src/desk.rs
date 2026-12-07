@@ -158,11 +158,31 @@ pub struct Totals {
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
+pub struct CellHealth {
+    pub score: u8,
+    pub issues: u32,
+    pub mappers: u32,
+    pub skew: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SlotHealth {
+    pub score: u8,
+    pub ready: u32,
+    pub issues: u32,
+    pub mappers: u32,
+    pub cells: Vec<CellHealth>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Coverage {
     pub slots: Vec<String>,
     pub grid: BTreeMap<String, Vec<u32>>,
     pub secondary: BTreeMap<String, Vec<u32>>,
     pub totals: Totals,
+    pub health: BTreeMap<String, SlotHealth>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -180,6 +200,7 @@ pub struct Held {
     pub title: Option<String>,
     pub version: Option<String>,
     pub main_slot: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

@@ -2179,90 +2179,126 @@ desk-rule-fm3 = Freemod: slider tech
 desk-rule-tb = Mixed skills, long tiebreaker
 desk-guide-open = Pooling rules
 desk-guide-back = Back to maps
-desk-guide-focus = What it tests
+desk-guide-focus = What it reveals in a player
+desk-guide-decides = What decides the round
 desk-guide-bounds = Targets
-desk-guide-avoid = Avoid
-desk-guide-common-title = Dossier pooling standard
+desk-guide-avoid = Not here / banned
+desk-guide-common-title = Dossier pooling standard (1v1)
 desk-duels-empty-title = Looks like nobody is playing right now...
 desk-duels-empty-note = Active and stuck duels will appear here automatically
 desk-guide-common =
-    5.0–10.0★ with the slot's mods applied
-    Length 1:00–10:00 (DT 2:00+, TB 3:30+)
-    No TV Size, cut versions, or single-spike filler
-    Auto-admit Ranked only, strong Loved/Graveyard manually
+    5.0–10.0★ strictly with slot mods; rounds run with NF, so score must be earned across the map
+    Banned: TV Size, Cut Ver, Sped Up, Nightcore, broken stacks, and single-spike filler
+    1v1 repeatability: the stronger player in this skill wins, not a coin-flip ending
+    Length 1:30–4:30 (DT 2:00+, min 1:45; TB 3:30–6:00); auto-admit Ranked only
+    Reserve slots (NM5–FM3) build the pool base for future team modes
 desk-guide-nm1 =
-    Pure aim: wide jumps, sharp angles, and clean cursor snaps
-    AR 9.0–9.7 | CS 3.8–4.5 | 170–220 BPM | Length 1:30–4:00 | 1/2 jumps
+    Pure aim: clean cursor snaps across wide jumps and sharp angles at a steady tempo
+    Misses and combo breaks on wide snaps and angle changes rather than stamina or reading
+    AR 8.8–10.0 (by ★) | CS 3.8–4.5 | 160–240 BPM | Length 1:30–4:30 | 1/2 jumps
     Long streams (NM2), heavy slider tech (NM4), single-spike farm maps
 desk-guide-nm2 =
-    Tapping control, stamina, and cursor flow across sustained 1/4 streams
-    165–210 BPM | CS 3.8–4.5 | AR 9.0–9.6 | 12–16+ note streams | Length 2:00–5:00
-    Short burst-only maps (NM3/NM4), 220+ BPM raw stamina (NM5)
+    Tapping control (acc/UR), stamina, and smooth cursor flow across sustained 1/4 streams
+    Overstreaming, understreaming, flow breaks, and acc drops during long spaced/flow streams
+    155–220 BPM (by ★) | CS 3.8–4.5 | AR 8.8–9.8 | 12–16+ note streams | Length 2:00–5:00
+    Short burst-only maps (NM3/NM4), 215+ BPM raw dense stamina (NM5)
 desk-guide-nm3 =
-    Finger alternation and cursor control across directional chains
-    150–210 BPM | CS 3.8–4.5 | AR 9.0–9.5 | Extended 1/2 alt chains | Moderate bursts
-    Long streams (NM2), heavy slider tech (NM4), plain jumps (NM1)
+    Two-finger coordination in sustained alternate tapping and cursor control across angled 1/2 chains
+    Rhythm stumbles and finger lock across continuous direction and angle shifts
+    150–260 BPM (incl. high-BPM alt) | CS 3.8–4.5 | AR 8.8–9.7 | 1/2 alt chains | Moderate bursts
+    Long flow streams (NM2), heavy slider tech (NM4), straight jumps without alt (NM1)
 desk-guide-nm4 =
-    Slider tech, kick sliders, awkward paths, and rhythm switches
-    140–200 BPM | CS 3.8–4.6 | Snap switches (1/3, 1/4, 1/6) | Kick & curved sliders | Awkward angles
-    Low-AR reading (HD2/NM6), plain jumps (NM1), simple alt (NM3)
+    Complex slider control, awkward geometry reading, and instant snap switches (1/3, 1/4, 1/6)
+    Sliderbreaks and accuracy drops on rhythm shifts, kick sliders, and awkward paths
+    Any BPM (110–210+) | CS 3.8–4.6 | Snap switches | Kick & curved sliders | Awkward angles
+    Low-AR reading (HD2/NM6), plain jumps (NM1), simple alt without tech (NM3)
 desk-guide-nm5 =
-    Sustained high-BPM tapping endurance across the whole map
-    210+ BPM | CS 3.8–4.5 | AR 9.2–9.8 | Long speed sections | True stamina
-    Sub-200 BPM flow streams (NM2) or single-burst maps
+    Pure tapping endurance and speed consistency across the whole map without fading
+    Hand fatigue, over/understreaming, and acc loss across long high-BPM sections
+    210–260+ BPM | CS 3.8–4.5 | AR 9.2–10.0 | Long speed sections | True stamina
+    Sub-205 BPM flow streams (NM2) or single-burst maps
 desk-guide-nm6 =
-    Unconventional patterns, unusual SVs, dense overlaps, and reading
-    AR ≤ 8.7 or unusual | Overlaps & gimmicks | Unusual SVs | Non-HD reading
-    Broken unreadable stacks or standard low-AR Hidden maps (HD2)
+    Adaptability and unconventional reading across overlaps, SV changes, and gimmick patterns without HD
+    Decoding unfamiliar map structures quickly without falling apart on velocity or rhythm shifts
+    AR ≤ 8.7 or unusual | Intentional overlaps | SV shifts | Non-HD gimmicks
+    Broken unreadable stacks or classic low-AR Hidden maps (HD2)
 desk-guide-hd1 =
-    Hidden aim control across varied jump distances and sharp turns
-    AR 8.8–9.5 | CS 3.8–4.5 | 160–210 BPM | Varied jump spacing | Direction shifts with HD
-    Low-AR dense reading (HD2) or heavy slider tech (HD3)
+    Aim and timing precision under Hidden across varied jump spacing and sharp turns
+    Timing misses and aim slips on variable jump distances without approach circles
+    AR 8.8–9.7 | CS 3.8–4.5 | 160–220 BPM | Varied jump spacing | Direction shifts with HD
+    Dense low-AR reading (HD2) or heavy slider tech (HD3)
 desk-guide-hd2 =
-    Dense overlap reading and disappearing note order under Hidden
-    AR ≤ 8.5 (ideal 7.5–8.5) | CS 3.8–4.8 | Dense screen | Readable note order with HD
-    Regular AR 9+ HD maps (HD1) or broken gimmick stacks (NM6)
+    Note-order memory and dense overlap reading under Hidden without approach-circle cues
+    Misreading note order and mistiming entries into dense clusters under HD
+    Hard cap AR ≤ 8.5 (ideal 7.0–8.5) | CS 3.8–4.8 | Dense screen | Readable note order with HD
+    Regular AR 9+ HD maps (HD1) or broken gimmick stacks without logic (NM6)
 desk-guide-hd3 =
-    Slider tech, alternate patterns, and rhythm switches under Hidden
-    AR 8.5–9.4 | CS 3.8–4.5 | Slider tech & alt | Rhythm switches with HD
-    Pure low-AR reading (HD2) or plain aim maps (HD1)
+    Slider control, alternate tapping, and complex rhythm transitions blind under Hidden
+    Sliderbreaks and rhythm slips while reading technical sliders and alt chains with HD
+    AR 8.5–9.5 | CS 3.8–4.5 | Slider tech & alt | Snap switches with HD
+    Pure low-AR reading (HD2) or straight HD aim maps (HD1)
 desk-guide-hr1 =
-    Crisp jumps and sharp snaps on high AR/OD under Hard Rock
-    CS 3.8–4.4 unmodded | AR 9.0–9.5 (10 HR) | 165–215 BPM | Sharp aim on high OD
-    Small circles CS ≥ 4.6 (HR2) or heavy slider tech (HR3)
+    Crisp jump aim and high accuracy on AR 10 and raised OD under Hard Rock
+    Snap precision and acc consistency on standard circle sizes under HR
+    CS 3.8–4.5 unmodded | AR 9.0–9.6 (10 HR) | 165–225 BPM | Crisp jumps | High OD
+    Small circles CS ≥ 4.7 unmodded (HR2) or heavy slider tech (HR3)
 desk-guide-hr2 =
-    Pinpoint aim precision on small circles under Hard Rock
-    CS ≥ 4.6 unmodded (≥ 6.0 HR) | AR 9.0–9.5 | 150–205 BPM | Small-circle precision
-    Regular HR jumps with CS < 4.5 (HR1) or heavy slider tech (HR3)
+    Micro-aim precision on small circles and clean slider tracking under Hard Rock
+    Edge misses on tiny circles and slips off clean sliders due to aim imprecision
+    Hard cap CS ≥ 4.7 unmodded (≥ 6.0 HR) | AR 8.8–9.6 | 150–215 BPM | Clean sliders allowed
+    Regular HR aim CS < 4.7 (HR1), kick-slider tech (HR3), coin-flip buzzsliders at CS 6.5+
 desk-guide-hr3 =
-    Technical sliders, broken geometry, and rhythm control under Hard Rock
-    CS 3.8–4.5 unmodded | AR 9.0–9.5 | Technical sliders & angles | High OD/AR with HR
+    Technical slider control, awkward geometry, and rhythm discipline on high OD/AR under Hard Rock
+    Sliderbreaks, kick-slider slips, and acc loss across snap switches under HR
+    CS 3.8–4.5 unmodded | AR 9.0–9.6 | Kick & curved sliders | Rhythm shifts with HR
     Plain HR jumps (HR1) or small-circle precision without tech (HR2)
 desk-guide-dt1 =
-    High-speed aim and reaction on fast jumps under Double Time
-    150–195 BPM unmodded | 225–290 BPM DT | AR 8.0–9.3 unmodded | Length 2:00+ unmodded | 1/2 jumps
+    Reaction speed, high-AR reading, and crisp high-tempo jump snaps under Double Time
+    Cursor lag and reaction misses on fast 1/2 jumps under DT
+    150–200 BPM unmodded (225–300 DT) | AR 8.0–9.5 (9.7–10.7 DT) | 2:00+ (min 1:45) | 1/2 jumps
     Long fast streams (DT2), sub-1:45 maps, dense bursts (DT3)
 desk-guide-dt2 =
-    Tapping speed, control, and stamina on fast streams under Double Time
-    165–205 BPM unmodded | 245–305 BPM DT | AR 8.0–9.2 unmodded | Length 2:00+ unmodded | 1/4 streams
+    Tapping speed ceiling, rhythm control, and hand stamina on fast streams under Double Time
+    Understreaming, tempo loss, and acc collapse during sustained fast 1/4 streams
+    145–205 BPM unmodded (220–305 DT) | AR 8.0–9.4 (9.7–10.6 DT) | 2:00+ (min 1:45) | 1/4 streams
     Jump-focused DT maps (DT1) or short bursts with long breaks (DT3)
 desk-guide-dt3 =
-    Finger control and clean entries into repeated short bursts under DT
-    155–200 BPM unmodded | 230–300 BPM DT | Short bursts (3–7 notes) | Clean breaks & control
+    Finger control and crisp entries/exits across repeated short bursts under Double Time
+    Extra taps, messy burst entries, and rhythm slips between breaks
+    150–205 BPM unmodded (225–305 DT) | Short 3–7 note bursts | Clean breaks & control
     Continuous stamina streams (DT2) or pure DT jumps (DT1)
 desk-guide-fm1 =
-    Free Mod aim map that plays fairly under both HD and HR
-    CS 4.0–4.3 | AR 9.0–9.3 | 165–210 BPM | Aim & jumps | Balanced HD/HR
-    Extreme CS (punishes HR) or low AR (turns into HD2)
+    Confident jump aim and mod execution (HD, HR, or NM) in a team freemod slot
+    Aim stability and acc under a genuinely fair HD vs HR balance
+    CS 4.0–4.3 | AR 9.0–9.3 | OD 7.5–9.0 | 165–215 BPM | Balanced HD/HR
+    High CS (punishes HR) or low AR (turns into HD2)
 desk-guide-fm2 =
-    Free Mod trade-off between HR precision and HD low-AR reading
-    CS 4.4–5.0 or AR 8.0–8.7 | Length 2:00–4:30 | Trade-off between HR precision & HD reading
-    Maps where one mod completely dominates or breaks playability
+    Team specialization: choosing between HR precision and dense HD reading
+    Who gets more value out of their specialist mod without dropping stability
+    CS 4.4–5.0 or AR 8.0–8.7 | Length 2:00–4:30 | HR precision / HD reading trade-off
+    Maps where one mod breaks playability or dominates outright
 desk-guide-fm3 =
-    Free Mod tech built around sliders, rhythm shifts, and awkward angles
-    CS 3.8–4.4 | AR 8.8–9.3 | Slider tech & rhythm shifts | Fair under both HD and HR
+    Slider tech and rhythm control under the chosen mod (HD / HR / NM) in team play
+    Clean slider tracking and snap accuracy with equal fairness for HD and HR
+    CS 3.8–4.4 | AR 8.8–9.3 | OD 7.5–9.0 | Slider tech & rhythm shifts for HD/HR
     Simple jump maps (FM1) or extreme AR/CS gimmicks (FM2)
 desk-guide-tb =
-    All-round mastery: combines 2–3 skills (aim, streams, tech, reading)
-    Length 3:30+ (ideal 4:00–6:30) | AR 9.0–9.6 | CS 3.8–4.5 | At least 2–3 skills | Strong climax
-    Monotonous 4-minute jumps (NM1) or pure stream marathons (NM2/NM5)
+    All-round mastery, endurance, and switching between 2–3 distinct skills under pressure
+    Who stays consistent across every section from start to climax without a weak link
+    Length 3:30–6:00 (3:00+ for 5★) | AR 8.8–9.8 | CS 3.8–4.5 | 2–3 skills | Climax
+    Monotonous 4-minute jumps (NM1), stream marathons (NM2/NM5), narrow gimmick chokepoints
+desk-catalog-health = Health
+desk-catalog-health-tip = Deterministic 1v1 slot health: cell fill (5+ maps), rule cleanliness, and mapper variety.
+desk-slot-health-tip = Ready cells: { $ready } of { $total } · Mappers: { $mappers } · Flagged: { $issues }
+desk-cell-efficiency = Health { $pct }%
+desk-cell-mappers = Mappers: { $count }
+desk-cell-mapper-skew = Mapper skew: the pool generator allows at most 2 maps per mapper in one pool.
+desk-cell-issues = Flagged: { $count }
+desk-cell-clean = All clean
+desk-audit-issues-title = Needs attention
+desk-warn-ar-high = AR > 8.5
+desk-warn-cs-low = CS < 6.0 HR
+desk-warn-trimmed = Cut / short version
+desk-warn-short = Too short
+desk-warn-spiky = Single spike
+desk-warn-off-feedback = Off-slot feedback

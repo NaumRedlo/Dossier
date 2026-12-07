@@ -3035,6 +3035,32 @@ fn status_pill<'a>(w: &Words, status: &str, k: f32) -> Element<'a, Message> {
     }).into()
 }
 
+fn health_colour(score: u8) -> Color {
+    if score >= 80 { GOOD } else if score >= 50 { UNSURE } else { BAD }
+}
+
+fn warning_badge<'a>(w: &Words, code: &str, k: f32) -> Element<'a, Message> {
+    let (label, colour) = match code {
+        "ar_high" => (w.t("desk-warn-ar-high"), BAD),
+        "cs_low" => (w.t("desk-warn-cs-low"), BAD),
+        "trimmed" => (w.t("desk-warn-trimmed"), BAD),
+        "short" => (w.t("desk-warn-short"), UNSURE),
+        "spiky" => (w.t("desk-warn-spiky"), UNSURE),
+        "off_feedback" => (w.t("desk-warn-off-feedback"), UNSURE),
+        other => (other.to_owned(), UNSURE),
+    };
+    let fill = ui::faded(Color { a: 0.14, ..colour });
+    let edge = ui::faded(Color { a: 0.28, ..colour });
+    container(strong(label, 11.0 * k, colour))
+        .padding([2.5 * k, 7.0 * k])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(fill)),
+            border: Border { color: edge, width: 1.0, radius: 6.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 fn held_card<'a>(w: &Words, state: &'a State, map: &Held, k: f32) -> Element<'a, Message> {
     let shown = state.shown_map(&desk::Map { beatmap_id: map.beatmap_id, beatmapset_id: map.beatmapset_id, title: map.title.clone(), artist: map.artist.clone(), version: map.version.clone(), ..Default::default() });
     let colour = match map.level.as_str() { "human" => GOOD, "uncertain" => UNSURE, _ => MUTED };
@@ -3062,10 +3088,21 @@ fn held_card<'a>(w: &Words, state: &'a State, map: &Held, k: f32) -> Element<'a,
         .style(quiet(false, theme::CONTROL_RADIUS))
         .on_press_maybe((!state.posting).then_some(Message::Inspect(map.beatmap_id)));
     let actions = row![listen_mark(w, state, map.beatmap_id, 32.0 * k), edit, link_button(w, state, map.beatmap_id, 32.0 * k)].spacing(6).align_y(Alignment::Center);
+    let mut inner = column![top].spacing(7);
+    if !map.warnings.is_empty() {
+        let mut warns = row![].spacing(5);
+        for code in &map.warnings {
+            warns = warns.push(warning_badge(w, code, k));
+        }
+        inner = inner.push(warns.wrap().vertical_spacing(4));
+    }
+    inner = inner.push(actions);
+    let has_warnings = !map.warnings.is_empty();
     let card_fill = ui::faded(if fresh { LIT } else { ROW });
-    let card = container(column![top, actions].spacing(8)).padding(10).width(Length::Fill).style(move |_| container::Style {
+    let edge = ui::faded(if has_warnings { Color { a: 0.22, ..UNSURE } } else { Color::TRANSPARENT });
+    let card = container(inner).padding(10).width(Length::Fill).style(move |_| container::Style {
         background: Some(Background::Color(card_fill)),
-        border: Border { radius: 12.0.into(), ..Border::default() },
+        border: Border { color: edge, width: if has_warnings { 1.0 } else { 0.0 }, radius: 12.0.into() },
         ..container::Style::default()
     }).into();
     occupancy::mark(state, card, fresh, 12.0, |person| person.beatmap == Some(map.beatmap_id))
@@ -3098,9 +3135,20 @@ fn slot_guide_view<'a>(w: &Words, slot: &str, k: f32) -> Element<'a, Message> {
     };
     let mut body = column![].spacing(8);
     if let Some(&focus) = parts.first() {
-        body = body.push(card(column![strong(w.t("desk-guide-focus"), 12.0 * k, GOOD), words(focus.to_owned(), 13.0 * k, INK)].spacing(5).into()));
+        let mut skill_box = column![
+            strong(w.t("desk-guide-focus"), 12.0 * k, GOOD),
+            words(focus.to_owned(), 13.0 * k, INK),
+        ]
+        .spacing(5);
+        if let Some(&decides) = parts.get(1) {
+            skill_box = skill_box
+                .push(Space::new().height(4.0 * k))
+                .push(strong(w.t("desk-guide-decides"), 11.5 * k, MUTED))
+                .push(words(decides.to_owned(), 12.5 * k, MUTED));
+        }
+        body = body.push(card(skill_box.into()));
     }
-    if let Some(&bounds) = parts.get(1) {
+    if let Some(&bounds) = parts.get(2) {
         let chip_fill = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.045));
         let mut chips = row![].spacing(5);
         for item in bounds.split('|').map(str::trim).filter(|s| !s.is_empty()) {
@@ -3116,7 +3164,7 @@ fn slot_guide_view<'a>(w: &Words, slot: &str, k: f32) -> Element<'a, Message> {
         }
         body = body.push(card(column![strong(w.t("desk-guide-bounds"), 12.0 * k, MUTED), chips.wrap().vertical_spacing(5)].spacing(7).into()));
     }
-    if let Some(&avoid) = parts.get(2) {
+    if let Some(&avoid) = parts.get(3) {
         body = body.push(card(column![strong(w.t("desk-guide-avoid"), 12.0 * k, UNSURE), words(avoid.to_owned(), 12.5 * k, MUTED)].spacing(5).into()));
     }
     let common_raw = w.t("desk-guide-common");
@@ -3180,12 +3228,44 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
         );
         head_row = head_row.push(help_btn);
     }
+    let cell_health = coverage.health.get(slot).and_then(|sh| sh.cells.get(band));
+    let mut progress = column![
+        row![strong(w.with("desk-band-count", &[("count", count.to_string())]), 14.0 * k, ink), words(if extra > 0 { format!("+{extra}") } else { String::new() }, 12.0 * k, ink)].spacing(4).align_y(Alignment::Center),
+        bar(count as f32 / ENOUGH as f32, ink),
+    ].spacing(6);
+    if let Some(ch) = cell_health.filter(|_| count > 0) {
+        let score_el = strong(w.with("desk-cell-efficiency", &[("pct", ch.score.to_string())]), 12.0 * k, health_colour(ch.score));
+        let mapper_label = strong(
+            w.with("desk-cell-mappers", &[("count", ch.mappers.to_string())]),
+            12.0 * k,
+            if ch.skew { UNSURE } else { MUTED },
+        );
+        let mapper_el: Element<'a, Message> = if ch.skew {
+            ui::tip(mapper_label, w.t("desk-cell-mapper-skew"))
+        } else {
+            mapper_label
+        };
+        let issues_el = if ch.issues > 0 {
+            strong(w.with("desk-cell-issues", &[("count", ch.issues.to_string())]), 12.0 * k, UNSURE)
+        } else {
+            strong(w.t("desk-cell-clean"), 12.0 * k, GOOD)
+        };
+        let health_fill = ui::faded(ROW);
+        let health_edge = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.028));
+        progress = progress.push(
+            container(row![score_el, mapper_el, issues_el].spacing(10).wrap().vertical_spacing(4))
+                .padding([7.0 * k, 10.0 * k])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(health_fill)),
+                    border: Border { color: health_edge, width: 1.0, radius: 8.0.into() },
+                    ..container::Style::default()
+                }),
+        );
+    }
     column![
         head_row,
-        column![
-            row![strong(w.with("desk-band-count", &[("count", count.to_string())]), 14.0 * k, ink), words(if extra > 0 { format!("+{extra}") } else { String::new() }, 12.0 * k, ink)].spacing(4).align_y(Alignment::Center),
-            bar(count as f32 / ENOUGH as f32, ink),
-        ].spacing(6),
+        progress,
         crate::glide::brim(scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)).on(Color { a: 1.0, ..workspace::SURFACE }).bottom().high(44.0 * k),
         search,
         more,
@@ -3194,19 +3274,30 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
 
 fn gaps_view<'a>(w: &Words, state: &State, coverage: &desk::Coverage, k: f32) -> Element<'a, Message> {
     let mut gaps: Vec<(u32, usize, usize)> = Vec::new();
+    let mut flagged: Vec<(u32, String, usize)> = Vec::new();
     for (at, slot) in desk::SLOTS.iter().enumerate() {
         for band in 0..desk::BANDS.len() {
             let count = count_of(coverage, slot, band);
             if count < ENOUGH { gaps.push((count, at, band)); }
         }
     }
+    for slot in &coverage.slots {
+        if let Some(sh) = coverage.health.get(slot) {
+            for (band, ch) in sh.cells.iter().enumerate() {
+                if ch.issues > 0 {
+                    flagged.push((ch.issues, slot.clone(), band));
+                }
+            }
+        }
+    }
     gaps.sort();
+    flagged.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
     let mut body = column![ui::told(heading_k(k, w.t("desk-gaps-title")), w.t("desk-gaps-hint"), 15.0 * k)].spacing(12);
     if gaps.is_empty() {
         body = body.push(words(w.t("desk-gaps-none"), 14.0 * k, GOOD));
     } else {
         let mut list = column![].spacing(4);
-        for (count, at, band) in gaps.iter().take(6).copied() {
+        for (count, at, band) in gaps.iter().take(5).copied() {
             let slot = desk::SLOTS[at];
             let (fill, ink) = tone(count);
             let amount_fill = ui::faded(fill);
@@ -3217,6 +3308,33 @@ fn gaps_view<'a>(w: &Words, state: &State, coverage: &desk::Coverage, k: f32) ->
             list = list.push(button(container(inside).padding([6.0 * k, 8.0 * k]).width(Length::Fill)).padding(0).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::Band(slot.to_owned(), band)));
         }
         body = body.push(list);
+    }
+    if !flagged.is_empty() {
+        let mut issues_col = column![strong(w.t("desk-audit-issues-title"), 13.0 * k, UNSURE)].spacing(4);
+        let badge_fill = ui::faded(Color { a: 0.16, ..UNSURE });
+        for (issues, slot, band) in flagged.into_iter().take(4) {
+            let count_box = container(bold(issues.to_string(), 13.0 * k, UNSURE))
+                .center_x(30.0 * k)
+                .center_y(24.0 * k)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(badge_fill)),
+                    border: Border { radius: 7.0.into(), ..Border::default() },
+                    ..container::Style::default()
+                });
+            let inside = row![
+                tag(&slot, k),
+                band_pill(band_name(w, band), false, k),
+                container(one_line(skill(w, &slot), 12.5 * k, MUTED, theme::SANS)).width(Length::Fill).clip(true),
+                count_box,
+            ].spacing(8).align_y(Alignment::Center);
+            issues_col = issues_col.push(
+                button(container(inside).padding([5.0 * k, 8.0 * k]).width(Length::Fill))
+                    .padding(0)
+                    .style(quiet(false, theme::CONTROL_RADIUS))
+                    .on_press(Message::Band(slot, band)),
+            );
+        }
+        body = body.push(issues_col);
     }
     body.push(line_button_k(w.t("desk-add-map"), (!state.posting).then_some(Message::AddingMap(true)), k))
         .into()
@@ -3316,7 +3434,7 @@ fn add_map_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message>
     scrollable(body).direction(ui::hidden_bar()).height(Length::Fill).into()
 }
 
-const CATALOG_WIDEST: f32 = 1320.0;
+const CATALOG_WIDEST: f32 = 1380.0;
 
 fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<'a, Message> {
     let Some(coverage) = &state.desk.coverage else { return panel(words(w.t("desk-loading"), 15.0 * k, FAINT)) };
@@ -3331,11 +3449,13 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     ]
     .spacing(10);
     let chosen = state.band.as_ref().map(|(slot, band)| (slot.as_str(), *band));
-    let (label_wide, cell_wide, cell_high, sum_wide) = (186.0 * k, 60.0 * k, 42.0 * k, 50.0 * k);
+    let (label_wide, cell_wide, cell_high, sum_wide, eff_wide) = (182.0 * k, 60.0 * k, 42.0 * k, 46.0 * k, 46.0 * k);
     let slots = state.catalog_slots();
     let reserve_slots: Vec<&str> = slots.iter().map(String::as_str).filter(|slot| !desk::SLOTS.contains(slot)).collect();
     let mut folded = Vec::new();
     let mut columns = vec![0u32; desk::BANDS.len()];
+    let mut eff_sum = 0u32;
+    let mut eff_count = 0u32;
     let mut rows = column![].spacing(5);
     for slot in slots.iter().map(String::as_str) {
         if state.folded.contains(slot) {
@@ -3353,6 +3473,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
             ..button::Style::default()
         })).on_press(Message::Fold(slot.to_owned()));
         let mut line = row![with_slot_rule(w, slot, label)].spacing(5).align_y(Alignment::Center);
+        let slot_health = coverage.health.get(slot);
         let mut sum = 0u32;
         for band in 0..desk::BANDS.len() {
             let count = count_of(coverage, slot, band);
@@ -3362,18 +3483,61 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
             let picked = chosen == Some((slot, band));
             let crossed = !picked && (on_row || chosen.is_some_and(|(_, at)| at == band));
             let more = coverage.secondary.get(slot).and_then(|counts| counts.get(band)).copied().unwrap_or_default();
+            let issues = slot_health.and_then(|sh| sh.cells.get(band)).map_or(0, |ch| ch.issues);
             let shown: Element<'a, Message> = if more > 0 {
                 row![bold(count.to_string(), 15.0 * k, ink), words(format!("+{more}"), 11.0 * k, ink)].spacing(2).align_y(Alignment::Center).into()
             } else {
                 bold(count.to_string(), 15.0 * k, ink)
             };
-            let made = button(container(shown).center_x(cell_wide).center_y(cell_high).id(iced::widget::Id::from(format!("desk-cell-{slot}-{band}"))))
+            let cell_body: Element<'a, Message> = if issues > 0 {
+                let dot_colour = ui::faded(if issues >= 2 { BAD } else { UNSURE });
+                let dot = container(Space::new().width(5.0 * k).height(5.0 * k))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dot_colour)),
+                        border: Border { radius: 999.0.into(), ..Border::default() },
+                        ..container::Style::default()
+                    });
+                stack![
+                    container(shown).center_x(cell_wide).center_y(cell_high),
+                    container(dot)
+                        .width(cell_wide)
+                        .height(cell_high)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .align_y(iced::alignment::Vertical::Top)
+                        .padding(Padding::ZERO.top(5.0 * k).right(5.0 * k)),
+                ]
+                .into()
+            } else {
+                container(shown).center_x(cell_wide).center_y(cell_high).into()
+            };
+            let made = button(container(cell_body).id(iced::widget::Id::from(format!("desk-cell-{slot}-{band}"))))
                 .padding(0)
                 .style(cell_style(fill, ink, false, crossed))
                 .on_press(Message::Band(slot.to_owned(), band));
             line = line.push(occupancy::mark(state, made.into(), picked, 8.0, |person| person.section == "catalog" && person.slot.as_deref() == Some(slot) && person.band == Some(band)));
         }
         line = line.push(container(strong(group(sum), 14.0 * k, if on_row { INK } else { MUTED })).center_x(sum_wide).center_y(cell_high));
+        let eff_cell: Element<'a, Message> = match slot_health {
+            Some(sh) => {
+                eff_sum += u32::from(sh.score);
+                eff_count += 1;
+                let tip_text = w.with(
+                    "desk-slot-health-tip",
+                    &[
+                        ("ready", sh.ready.to_string()),
+                        ("total", desk::BANDS.len().to_string()),
+                        ("mappers", sh.mappers.to_string()),
+                        ("issues", sh.issues.to_string()),
+                    ],
+                );
+                ui::tip(
+                    container(strong(format!("{}%", sh.score), 13.0 * k, health_colour(sh.score))).center_x(eff_wide).center_y(cell_high),
+                    tip_text,
+                )
+            }
+            None => container(words("—".to_owned(), 13.0 * k, FAINT)).center_x(eff_wide).center_y(cell_high).into(),
+        };
+        line = line.push(eff_cell);
         rows = rows.push(line);
     }
     let reserve_only_folded = !reserve_slots.is_empty()
@@ -3388,11 +3552,19 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         head = head.push(container(band_pill(band_name(w, band), chosen.is_some_and(|(_, at)| at == band), k)).center_x(cell_wide));
     }
     head = head.push(container(tight(w.t("desk-catalog-sum"), 13.0 * k, FAINT)).center_x(sum_wide));
+    head = head.push(ui::tip(container(tight(w.t("desk-catalog-health"), 13.0 * k, FAINT)).center_x(eff_wide), w.t("desk-catalog-health-tip")));
     let mut foot = row![container(words(w.t("desk-catalog-total"), 13.0 * k, FAINT)).width(label_wide)].spacing(5).align_y(Alignment::Center);
     for total in &columns {
         foot = foot.push(container(strong(group(*total), 13.0 * k, MUTED)).center_x(cell_wide).center_y(28.0 * k));
     }
     foot = foot.push(container(strong(group(columns.iter().sum::<u32>()), 13.0 * k, INK)).center_x(sum_wide).center_y(28.0 * k));
+    let avg_eff: Element<'a, Message> = if eff_count > 0 {
+        let avg = (eff_sum as f32 / eff_count as f32).round() as u8;
+        container(strong(format!("{avg}%"), 13.0 * k, health_colour(avg))).center_x(eff_wide).center_y(28.0 * k).into()
+    } else {
+        container(words("—".to_owned(), 13.0 * k, FAINT)).center_x(eff_wide).center_y(28.0 * k).into()
+    };
+    foot = foot.push(avg_eff);
     let body_rows = scrollable(rows).direction(ui::hidden_bar());
     let mut table_col = column![head, body_rows, container(foot).id(iced::widget::Id::new("desk-catalog-totals"))].spacing(6.0 * k);
     if !reserve_only_folded && !folded.is_empty() {
@@ -5158,7 +5330,7 @@ mod tests {
         let batch_effects = cached.update(Message::Tab(Tab::Batches), &w);
         assert!(batch_effects.contains(&Effect::Cover(7770)), "Batches tab must load covers from server beatmapset_id");
 
-        // Slot guide opens/closes cleanly and every duel + reserve slot has 3 guide sections in both languages
+        // Slot guide opens/closes cleanly and every duel + reserve slot has 4 guide sections in both languages
         cached.update(Message::SlotGuide(true), &w);
         assert!(cached.slot_guide);
         cached.update(Message::AddingMap(true), &w);
@@ -5168,7 +5340,7 @@ mod tests {
             for slot in desk::SLOTS.into_iter().chain(RESERVE) {
                 let raw = words.t(&format!("desk-guide-{}", slot.to_ascii_lowercase()));
                 let lines: Vec<_> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-                assert_eq!(lines.len(), 3, "slot guide for {slot} must have 3 sections");
+                assert_eq!(lines.len(), 4, "slot guide for {slot} must have 4 sections");
             }
         }
 
@@ -5177,5 +5349,21 @@ mod tests {
         assert_eq!(trusted(&rep, "DT3"), Some((11, 12, true)));
         assert_eq!(trusted_cell(&w, &rep, "DT3").1, GOOD);
         assert_eq!(trusted_cell(&w, &rep, "NM5").0, "—");
+
+        // Catalog health and map warnings deserialize cleanly and map to status colours
+        let cov: desk::Coverage = serde_json::from_value(serde_json::json!({
+            "slots": ["HR2"],
+            "grid": { "HR2": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+            "health": { "HR2": { "score": 65, "ready": 0, "issues": 1, "mappers": 1, "cells": [{ "score": 65, "issues": 1, "mappers": 1, "skew": false }] } }
+        })).expect("coverage health");
+        assert_eq!(cov.health["HR2"].score, 65);
+        assert_eq!(cov.health["HR2"].cells[0].issues, 1);
+        assert_eq!(health_colour(85), GOOD);
+        assert_eq!(health_colour(65), UNSURE);
+        assert_eq!(health_colour(30), BAD);
+        let held: desk::Held = serde_json::from_value(serde_json::json!({
+            "beatmap_id": 99, "stars": 6.2, "level": "human", "warnings": ["cs_low", "spiky"]
+        })).expect("held warnings");
+        assert_eq!(held.warnings, vec!["cs_low", "spiky"]);
     }
 }

@@ -1402,8 +1402,8 @@ fn motion_states(community: &dyn Fn(crate::community_screen::Section, Option<usi
         main.duels = Box::new(staged_duels(false));
         let mut duel = staged_duel(state);
         let mut players = std::collections::BTreeMap::new();
-        players.insert("1".to_owned(), crate::duels::Record { rating: Some(1612), rd: Some(168), won: 14, lost: 9 });
-        players.insert("3".to_owned(), crate::duels::Record { rating: Some(1598), rd: Some(141), won: 22, lost: 17 });
+        players.insert("1".to_owned(), crate::duels::Record { rating: Some(1612), rd: Some(168), won: 14, lost: 9, cover: Some("staged:banner-a".into()) });
+        players.insert("3".to_owned(), crate::duels::Record { rating: Some(1598), rd: Some(141), won: 22, lost: 17, cover: None });
         let between = [("1".to_owned(), 2), ("3".to_owned(), 1)].into_iter().collect();
         duel.meeting = Some(crate::duels::Meeting { players, between });
         let id = duel.id.clone();
@@ -1802,6 +1802,19 @@ fn duel_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
                 me.lost = 0;
             }
             main.duels.live = crate::duels::Live::default();
+            main
+        }),
+        ("main-community-duel-meeting".to_owned(), {
+            let mut main = community(crate::community_screen::Section::Duels, None);
+            main.duels = Box::new(staged_duels(false));
+            main.duels.duel = Some(staged_duel("WAITING_PLAYERS"));
+            main.duels.moments.frozen_met = Some(2.0);
+            main
+        }),
+        ("main-community-duel-generating".to_owned(), {
+            let mut main = community(crate::community_screen::Section::Duels, None);
+            main.duels = Box::new(staged_duels(false));
+            main.duels.duel = Some(staged_duel("GENERATING_POOL"));
             main
         }),
         ("main-community-duel-room".to_owned(), {
@@ -2671,8 +2684,13 @@ fn staged_duels(offer: bool) -> crate::duels_screen::State {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main");
     let pictures = ["bg-astral.jpg", "bg-freedom.jpg", "bg-galactic.jpg", "bg-lucky.jpg", "bg-nevermind.jpg", "bg-sink.jpg", "bg-zenith.jpg"];
     let covers = (0..9).filter_map(|at| crate::main_screen::decoded(&folder.join(pictures[at % pictures.len()]), 640, None).map(|handle| (2000 + at as i64, handle))).collect();
+    let banners = crate::main_screen::decoded(&folder.join("bg-astral.jpg"), 1280, None)
+        .map(|handle| ("staged:banner-a".to_owned(), handle))
+        .into_iter()
+        .collect();
     crate::duels_screen::State {
         covers,
+        banners,
         me: Some(Me { player: Some(1), rating: Standing { calibrating: false, played: 5, needed: 5, rating: Some(1612), rd: Some(168) }, observations: 40, won: 14, lost: 9 }),
         live,
         mine,
@@ -2682,7 +2700,7 @@ fn staged_duels(offer: bool) -> crate::duels_screen::State {
 }
 
 fn staged_duel(state: &str) -> crate::duels::Duel {
-    use crate::duels::{Bonus, Deadline, Duel, Entry, Participant, Played, PoolView, Room, Round, Turn, Wins};
+    use crate::duels::{Bonus, Deadline, Duel, Entry, Meeting, Participant, Played, PoolView, Record, Room, Round, Turn, Wins};
     let maps = [
         ("NM1", "Atropos", "sasakure.UK", "LEGGENDARIA", "captin1", 6.25), ("NM2", "Empyrean", "himmel", "Extra", "Moete", 5.72),
         ("NM3", "HOT LIMIT", "T.M.Revolution", "Pata-Mon's YO SAY!", "Pata-Mon", 5.86), ("NM4", "Space Pirates", "Waterflame", "Galactic Thieves", "ItzShadowCraft", 5.88),
@@ -2692,20 +2710,34 @@ fn staged_duel(state: &str) -> crate::duels::Duel {
     ];
     let entries = maps.iter().enumerate().map(|(at, (slot, title, artist, version, mapper, stars))| Entry {
         slot: (*slot).into(), beatmap_id: 1000 + at as i64, beatmapset_id: Some(2000 + at as i64), stars: Some(*stars), title: Some((*title).into()), artist: Some((*artist).into()),
-        version: Some((*version).into()), mapper: Some((*mapper).into()), ..Entry::default()
+        version: Some((*version).into()), mapper: Some((*mapper).into()), song_seconds: (*slot == "TB").then_some(318.0), ..Entry::default()
     }).collect();
     let at = crate::clock::format_rfc3339(NOON + 64);
     let me = Participant { player: 1, name: Some("NaumRedlo".into()), side: Some("A".into()), connection: "present".into(), ..Participant::default() };
     let them = Participant { player: 3, name: Some("ssnowy".into()), side: Some("B".into()), connection: "present".into(), ..Participant::default() };
     let turn = |turn: u32, kind: &str, slot: &str, by: i64| Turn { turn, kind: kind.into(), slot: slot.into(), by: Some(by), automatic: false };
+    let meeting = Meeting {
+        players: [
+            ("1".to_owned(), Record { rating: Some(1612), rd: Some(168), won: 14, lost: 9, cover: Some("staged:banner-a".into()) }),
+            ("3".to_owned(), Record { rating: Some(1584), rd: Some(142), won: 11, lost: 8, cover: None }),
+        ].into_iter().collect(),
+        between: [("1".to_owned(), 3), ("3".to_owned(), 2)].into_iter().collect(),
+    };
     let mut duel = Duel {
         id: "staged".into(), mode: "rated".into(), state: state.into(), version: 7, participants: vec![me, them],
         deadlines: vec![Deadline { kind: "draft".into(), at }], pool: Some(PoolView { manifest: "m".into(), entries }),
         room: Some(Room { name: "Dossier: NaumRedlo и ssnowy".into(), match_id: Some(114_482_093), password: Some("kx4Rv0aZ".into()) }),
+        meeting: Some(meeting),
         ..Duel::default()
     };
     let scores = |a: i64, b: i64| [("1".to_owned(), Played { score: a, ..Played::default() }), ("3".to_owned(), Played { score: b, ..Played::default() })].into_iter().collect();
     match state {
+        "GENERATING_POOL" => {
+            duel.deadlines.clear();
+            duel.actions = vec!["surrender".into()];
+            duel.pool = None;
+            duel.room = None;
+        }
         "WAITING_PLAYERS" => {
             duel.deadlines = vec![Deadline { kind: "room_join".into(), at: crate::clock::format_rfc3339(NOON + 199) }];
             duel.actions = vec!["reinvite".into(), "surrender".into()];

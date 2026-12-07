@@ -55,6 +55,8 @@ pub struct Record {
     pub won: u32,
     #[serde(default)]
     pub lost: u32,
+    #[serde(default)]
+    pub cover: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

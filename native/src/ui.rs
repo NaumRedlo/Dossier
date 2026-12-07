@@ -4645,6 +4645,10 @@ pub fn text_width(words: &str, font: iced::Font, size: f32) -> f32 {
     .min_width()
 }
 
+pub fn baseline_lift(big: f32, small: f32) -> f32 {
+    ((big - small) * 0.23).max(0.0)
+}
+
 pub fn fitted(words: &str, font: iced::Font, size: f32, room: f32) -> String {
     if text_width(words, font, size) <= room {
         return words.to_owned();

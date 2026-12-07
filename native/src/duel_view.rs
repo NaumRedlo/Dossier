@@ -16,7 +16,8 @@ const ORDER: [(&str, &str); 8] = [("ban", "A"), ("ban", "B"), ("ban", "A"), ("ba
 const GOOD: Color = theme::GRADE_A;
 const WAIT: Color = theme::GRADE_S;
 const GOLD: Color = color!(0xf0c040);
-const CARD_HIGH: f32 = 128.0;
+const CARD_HIGH: f32 = 136.0;
+const TB_HIGH: f32 = 86.0;
 const HERO_HIGH: f32 = 230.0;
 
 fn plate(fill: Color, radius: f32) -> impl Fn(&iced::Theme) -> container::Style + 'static {
@@ -96,6 +97,52 @@ pub(crate) fn slot_tag<'a, M: 'a>(slot: &str) -> Element<'a, M> {
         .into()
 }
 
+fn slot_tag_tipped<'a, M: 'a>(w: &Words, slot: &str) -> Element<'a, M> {
+    let key = format!("desk-rule-{}", slot.to_ascii_lowercase());
+    let rule = w.t(&key);
+    if rule == key || rule.is_empty() {
+        slot_tag(slot)
+    } else {
+        ui::tip(slot_tag(slot), rule)
+    }
+}
+
+fn format_len(seconds: Option<f32>) -> Option<String> {
+    let s = seconds.filter(|v| v.is_finite() && *v > 0.0)?.round() as u32;
+    Some(format!("{}:{:02}", s / 60, s % 60))
+}
+
+fn inline_bar<'a>(fraction: f32, colour: Color, high: f32) -> Element<'a, Message> {
+    let track = fa(Color::from_rgba(1.0, 1.0, 1.0, 0.08));
+    let fill = fa(colour);
+    let share = (fraction.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let inner: Element<'a, Message> = if share == 0 {
+        Space::new().width(Length::Fill).height(high).into()
+    } else if share >= 1000 {
+        container(Space::new().width(Length::Fill).height(high))
+            .style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 999.0.into(), ..Border::default() }, ..container::Style::default() })
+            .into()
+    } else {
+        row![
+            container(Space::new().width(Length::Fill).height(high))
+                .width(Length::FillPortion(share))
+                .style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 999.0.into(), ..Border::default() }, ..container::Style::default() }),
+            Space::new().width(Length::FillPortion(1000 - share)),
+        ]
+        .height(high)
+        .into()
+    };
+    container(inner)
+        .width(Length::Fill)
+        .height(high)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(track)),
+            border: Border { radius: 999.0.into(), ..Border::default() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 fn stars<'a>(entry: &Entry, size: f32) -> Element<'a, Message> {
     let value = entry.stars.unwrap_or_default();
     crate::dossier::star_pill(format!("{value:.2}").replace('.', ","), value, size)
@@ -105,10 +152,10 @@ pub(crate) fn veil_fill() -> Background {
     let k = ui::fade();
     let tint = |a: f32| Color::from_rgba(0.04, 0.016, 0.027, a * k);
     Background::Gradient(iced::gradient::Linear::new(iced::Radians(PI))
-        .add_stop(0.0, tint(0.62))
-        .add_stop(0.32, tint(0.32))
-        .add_stop(0.6, tint(0.62))
-        .add_stop(1.0, tint(0.94))
+        .add_stop(0.0, tint(0.56))
+        .add_stop(0.26, tint(0.44))
+        .add_stop(0.54, tint(0.80))
+        .add_stop(1.0, tint(0.96))
         .into())
 }
 
@@ -169,21 +216,46 @@ fn portions<'a>(share: f32, first: Element<'a, Message>, vertical: bool) -> Elem
     }
 }
 
-fn moving_card<'a>(state: &State, entry: &Entry, frame: Option<(Color, bool)>, dim: bool, lively: bool, press: Option<Message>, motion: Motion) -> Element<'a, Message> {
+fn moving_card<'a>(w: &Words, state: &State, entry: &Entry, frame: Option<(Color, bool)>, badge: Option<(String, Color, bool)>, dim: bool, lively: bool, press: Option<Message>, motion: Motion) -> Element<'a, Message> {
     let faded = dim && entry.slot == "TB";
     let lift = state.hovered.filter(|(id, _)| lively && *id == entry.beatmap_id).map_or(0.0, |(_, at)| ease(at.elapsed().as_secs_f32() / 0.18));
     let title = entry.title.clone().unwrap_or_else(|| entry.beatmap_id.to_string());
     let artist = entry.artist.clone().unwrap_or_default();
     let version = entry.version.clone().unwrap_or_default();
     let mapper = entry.mapper.clone().unwrap_or_default();
-    let fit = |said: &str, size: f32, room: f32| ui::fitted(said, theme::SANS, size, room);
+    let mut top_right = row![].spacing(6).align_y(Alignment::Center);
+    if let Some(len) = format_len(entry.song_seconds) {
+        top_right = top_right.push(container(strong(len, 11.0, color!(0xe8d8d6))).padding([2, 6]).style(plate(Color::from_rgba(0.04, 0.02, 0.03, 0.72), 6.0)));
+    }
+    top_right = top_right.push(stars(entry, 12.0));
+    let mut bottom_row = row![
+        crate::duels_screen::mapper_face(&mapper, entry.beatmap_id, 20.0),
+        container(iced::widget::text(mapper).font(theme::SANS).size(12.0).color(fa(color!(0xd8c4c1))).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if let Some((label, colour, is_ban)) = badge {
+        let b_fill = fa(Color::from_rgba(colour.r, colour.g, colour.b, 0.22));
+        let b_edge = fa(Color::from_rgba(colour.r, colour.g, colour.b, 0.55));
+        let b_ink = fa(ui::mix(colour, Color::WHITE, 0.35));
+        let mark: Element<'a, Message> = glyph(if is_ban { Icon::Ban } else { Icon::Check }, 11.0, b_ink);
+        bottom_row = bottom_row.push(
+            container(row![mark, strong(label, 11.0, b_ink)].spacing(4).align_y(Alignment::Center))
+                .padding([2, 7])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(b_fill)),
+                    border: Border { color: b_edge, width: 1.0, radius: 6.0.into() },
+                    ..container::Style::default()
+                }),
+        );
+    }
     let inside = column![
-        row![slot_tag(&entry.slot), Space::new().width(Length::Fill), stars(entry, 12.0)].align_y(Alignment::Center),
+        row![slot_tag_tipped(w, &entry.slot), Space::new().width(Length::Fill), top_right].align_y(Alignment::Center),
         Space::new().height(Length::Fill),
-        strong(ui::fitted(&title, theme::SANS_SEMI, 17.0, 230.0), 17.0, INK),
-        words(fit(&artist, 12.0, 230.0), 12.0, color!(0xd8c4c1)),
-        words(fit(&version, 12.0, 230.0), 12.0, MUTED),
-        row![crate::duels_screen::mapper_face(&mapper, entry.beatmap_id, 20.0), words(fit(&mapper, 12.0, 200.0), 12.0, color!(0xd8c4c1))].spacing(6).align_y(Alignment::Center),
+        container(iced::widget::text(title).font(theme::SANS_SEMI).size(14.5).color(fa(INK)).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
+        container(iced::widget::text(artist).font(theme::SANS).size(11.5).color(fa(color!(0xe0cecb))).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
+        container(iced::widget::text(version).font(theme::SANS).size(11.5).color(fa(color!(0xd2beb9))).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
+        bottom_row,
     ]
     .spacing(2)
     .padding(Padding { top: 10.0, right: 12.0, bottom: 10.0, left: 12.0 })
@@ -217,18 +289,84 @@ fn moving_card<'a>(state: &State, entry: &Entry, frame: Option<(Color, bool)>, d
     iced::widget::float(watched).scale(1.0 + 0.015 * lift).into()
 }
 
-fn grid<'a>(cells: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+fn tb_banner<'a>(w: &Words, state: &State, entry: &Entry, dim: bool, glare: f32) -> Element<'a, Message> {
+    let title = entry.title.clone().unwrap_or_else(|| entry.beatmap_id.to_string());
+    let artist = entry.artist.clone().unwrap_or_default();
+    let version = entry.version.clone().unwrap_or_default();
+    let mapper = entry.mapper.clone().unwrap_or_default();
+    let mut meta = row![].spacing(10).align_y(Alignment::Center);
+    if !artist.is_empty() {
+        meta = meta.push(container(iced::widget::text(artist).font(theme::SANS).size(12.5).color(fa(color!(0xe0cecb))).wrapping(iced::widget::text::Wrapping::None)).clip(true));
+    }
+    if !version.is_empty() {
+        meta = meta.push(container(iced::widget::text(version).font(theme::SANS).size(12.0).color(fa(MUTED)).wrapping(iced::widget::text::Wrapping::None)).clip(true));
+    }
+    let left_info = column![
+        container(iced::widget::text(title).font(theme::SANS_SEMI).size(17.0).color(fa(INK)).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
+        meta,
+    ]
+    .spacing(3)
+    .width(Length::Fill);
+    let badge_fill = fa(Color { a: 0.14, ..GOLD });
+    let badge_edge = fa(Color { a: 0.40, ..GOLD });
+    let decider = container(strong(w.t("duels-tb-banner"), 11.5, ui::mix(GOLD, Color::WHITE, 0.25)))
+        .padding([3, 9])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(badge_fill)),
+            border: Border { color: badge_edge, width: 1.0, radius: 7.0.into() },
+            ..container::Style::default()
+        });
+    let mut right_col = column![decider].spacing(6).align_x(Alignment::End);
+    let mut sub_right = row![
+        crate::duels_screen::mapper_face(&mapper, entry.beatmap_id, 18.0),
+        words(mapper, 12.0, color!(0xd8c4c1)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if let Some(len) = format_len(entry.song_seconds) {
+        sub_right = sub_right.push(row![glyph(Icon::Clock, 11.5, MUTED), words(len, 12.0, color!(0xd8c4c1))].spacing(4).align_y(Alignment::Center));
+    }
+    right_col = right_col.push(sub_right);
+    let inside = row![
+        column![slot_tag_tipped(w, &entry.slot), stars(entry, 12.0)].spacing(6).align_x(Alignment::Start),
+        left_info,
+        right_col,
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center)
+    .padding(Padding { top: 12.0, right: 16.0, bottom: 12.0, left: 16.0 })
+    .height(TB_HIGH);
+    let flash = container(Space::new().width(Length::Fill).height(Length::Fill)).style(plate(Color::from_rgba(1.0, 0.96, 0.92, 0.35 * glare), 14.0));
+    let cover = faded_picture(state, entry, TB_HIGH, 1120.0, if dim { 0.42 } else { 0.72 });
+    let layered = iced::widget::Stack::with_children(vec![cover, flash.into(), veil(), inside.into()])
+        .width(Length::Fill)
+        .height(TB_HIGH);
+    let edge_colour = fa(Color { a: if dim { 0.22 } else { 0.42 }, ..GOLD });
+    container(layered)
+        .width(Length::Fill)
+        .clip(true)
+        .style(move |_| container::Style {
+            border: Border { color: edge_colour, width: 1.0, radius: 14.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn pool_stage<'a>(cells: Vec<Element<'a, Message>>, tb: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let mut rows = column![].spacing(10);
     let mut cells = cells.into_iter().peekable();
     while cells.peek().is_some() {
         let mut line = row![].spacing(10);
-        for _ in 0..3 {
+        for _ in 0..4 {
             match cells.next() {
                 Some(cell) => line = line.push(container(cell).width(Length::Fill)),
                 None => line = line.push(Space::new().width(Length::Fill)),
             }
         }
         rows = rows.push(line);
+    }
+    if let Some(tb) = tb {
+        rows = rows.push(tb);
     }
     rows.into()
 }
@@ -248,12 +386,15 @@ fn edge<'a>(colour: Color, left: bool) -> Element<'a, Message> {
 }
 
 fn status<'a>(heading: String, right: Vec<Element<'a, Message>>, lit: Option<Color>, progress: Option<f32>) -> Element<'a, Message> {
-    let mut line = row![strong(heading, 18.0, INK), Space::new().width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+    let mut line = row![strong(heading, 17.5, INK), Space::new().width(Length::Fill)].spacing(14).align_y(Alignment::Center);
     for part in right {
         line = line.push(part);
     }
-    let lined = lit.is_some();
-    let card = container(line)
+    let mut inner = column![line].spacing(10);
+    if let Some(fraction) = progress {
+        inner = inner.push(inline_bar(fraction, lit.unwrap_or(theme::ACCENT), 5.0));
+    }
+    container(inner)
         .padding(Padding { top: 14.0, right: 18.0, bottom: 14.0, left: 18.0 })
         .width(640)
         .style({
@@ -266,11 +407,8 @@ fn status<'a>(heading: String, right: Vec<Element<'a, Message>>, lit: Option<Col
                 }
                 style
             }
-        });
-    match progress {
-        Some(fraction) => stack![card, ui::edge_bar(ui::EdgeBar { fraction, colour: lit.unwrap_or(theme::ACCENT), radius: 16.0, edge: if lined { 1.5 } else { 0.0 }, thick: EDGE_THICK, tint: 0.0, alpha: ui::fade() })].width(640).into(),
-        None => card.into(),
-    }
+        })
+        .into()
 }
 
 pub(crate) const EDGE_THICK: f32 = 3.0;
@@ -320,18 +458,72 @@ fn deadline_total(duel: &Duel) -> Option<i64> {
     })
 }
 
+fn generating_view<'a>(w: &Words, state: &State, duel: &Duel) -> Element<'a, Message> {
+    let range = duel.state == "RANGE_OFFERED";
+    let heading = w.t(if range { "duels-pool-range" } else { "duels-pool-generating" });
+    let note = w.t(if range { "duels-pool-range-note" } else { "duels-pool-generating-note" });
+    let head = row![
+        sign_tile(Icon::Pool, if range { WAIT } else { theme::ACCENT }),
+        column![strong(heading, 20.0, INK), words(note, 13.5, MUTED)].spacing(3).width(Length::Fill),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center);
+    let phase = state.moments.phase_at.map_or(0.65, |at| at.elapsed().as_secs_f32());
+    let slots = ["NM1", "NM2", "NM3", "NM4", "HD2", "HR2", "DT1", "DT2", "TB"];
+    let mut wave = row![].spacing(6).align_y(Alignment::Center);
+    for (idx, slot) in slots.iter().enumerate() {
+        let pulse = (0.5 + 0.5 * (phase * 3.4 - idx as f32 * 0.55).sin()).clamp(0.0, 1.0);
+        let base = slot_colour(slot);
+        let fill = fa(ui::mix(base, theme::GROUND, 0.86 - 0.28 * pulse));
+        let edge = fa(Color { a: 0.16 + 0.42 * pulse, ..base });
+        let ink = ui::mix(base, Color::WHITE, 0.35 + 0.35 * pulse);
+        wave = wave.push(
+            container(strong((*slot).to_owned(), 12.0, ink))
+                .center_x(Length::Fill)
+                .padding([8, 0])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(fill)),
+                    border: Border { color: edge, width: 1.0, radius: 8.0.into() },
+                    ..container::Style::default()
+                }),
+        );
+    }
+    let mut lines = column![head, wave].spacing(16);
+    let mut buttons = row![].spacing(10);
+    if duel.actions.iter().any(|action| action == "accept_range" || action == "accept-range") {
+        buttons = buttons.push(ui::primary(w.t("duels-accept"), (!state.acting).then(|| Message::Act("accept-range", serde_json::json!({})))));
+    }
+    if duel.actions.iter().any(|action| action == "surrender") {
+        buttons = buttons.push(outlined(strong(w.t("duels-cancel-duel"), theme::BODY, INK), (!state.acting).then(|| Message::Act("surrender", serde_json::json!({})))));
+    }
+    if !duel.actions.is_empty() {
+        lines = lines.push(buttons);
+    }
+    centred(container(lines).padding(24).width(660).style(slab_faded()).into())
+}
+
 fn room_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'a, Message> {
     let waiting = matches!(duel.state.as_str(), "WAITING_PLAYERS" | "ROOM_SETUP");
     let heading = if waiting { w.t("duels-room-waiting-players") } else { w.t("duels-room-opening") };
-    let mut lines = column![row![sign_tile(Icon::Clock, WAIT), strong(heading, 20.0, INK)].spacing(14).align_y(Alignment::Center)].spacing(14);
-    lines = lines.push(words(crate::duels_screen::client_name(duel.client).to_owned(), 14.0, FAINT));
+    let head = row![
+        sign_tile(Icon::Clock, WAIT),
+        column![strong(heading, 20.0, INK), words(crate::duels_screen::client_name(duel.client).to_owned(), 13.0, FAINT)].spacing(2).width(Length::Fill),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center);
+    let mut lines = column![head].spacing(14);
     let left = seconds_left(duel, now);
-    let mut room_share = None;
     match (left, deadline_total(duel)) {
         (Some(left), Some(total)) => {
             let spent = (total - left).clamp(0, total);
-            lines = lines.push(row![words(w.t("duels-room-waiting"), 13.0, MUTED), Space::new().width(Length::Fill), strong(w.with("duels-room-of", &[("spent", clock(spent)), ("total", clock(total))]), 13.0, INK)].align_y(Alignment::Center));
-            room_share = Some(spent as f32 / total.max(1) as f32);
+            let share = spent as f32 / total.max(1) as f32;
+            lines = lines.push(
+                column![
+                    row![words(w.t("duels-room-waiting"), 13.0, MUTED), Space::new().width(Length::Fill), strong(w.with("duels-room-of", &[("spent", clock(spent)), ("total", clock(total))]), 13.0, INK)].align_y(Alignment::Center),
+                    inline_bar(share, CLOCK, 5.0),
+                ]
+                .spacing(6),
+            );
         }
         _ => {}
     }
@@ -339,15 +531,16 @@ fn room_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'a,
         let password = room.password.clone().unwrap_or_default();
         if duel.client == crate::duels::Client::Lazer {
             if let Some(id) = room.match_id.filter(|id| *id > 0) {
-                lines = lines.push(outlined(strong(w.t("duels-lazer-room-open"), theme::BODY, INK), Some(Message::OpenRoom(id))));
+                lines = lines.push(outlined(strong(w.t("duels-lazer-room-open"), theme::BODY, INK), Some(Message::OpenRoom(duel.client, id))));
             }
         }
         if duel.client == crate::duels::Client::Stable {
-        lines = lines.push(row![
-            column![words(w.t("duels-room-name"), 13.0, FAINT), strong(room.name.clone(), 15.0, INK)].spacing(3).width(Length::Fill),
-            column![words(w.t("duels-room-password"), 13.0, FAINT), strong(password.clone(), 15.0, INK)].spacing(3),
-            outlined(strong(w.t("duels-copy"), theme::BODY, INK), Some(Message::Copy(password))),
-        ].spacing(18).align_y(Alignment::End));
+            let details = row![
+                column![words(w.t("duels-room-name"), 12.5, FAINT), strong(room.name.clone(), 15.0, INK)].spacing(3).width(Length::Fill),
+                column![words(w.t("duels-room-password"), 12.5, FAINT), strong(password.clone(), 15.0, INK)].spacing(3),
+                outlined(strong(w.t("duels-copy"), theme::BODY, INK), Some(Message::Copy(password))),
+            ].spacing(18).align_y(Alignment::Center);
+            lines = lines.push(container(details).padding([12, 14]).width(Length::Fill).style(plate(ROW, 10.0)));
         }
     }
     if duel.client == crate::duels::Client::Lazer && duel.actions.iter().any(|action| action == "external_room" || action == "external-room") {
@@ -367,11 +560,7 @@ fn room_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'a,
         buttons = buttons.push(outlined(strong(w.t("duels-cancel-duel"), theme::BODY, INK), (!state.acting).then(|| Message::Act("surrender", serde_json::json!({})))));
     }
     lines = lines.push(buttons);
-    let card = container(lines).padding(22).width(660).style(slab_faded());
-    match room_share {
-        Some(fraction) => centred(stack![card, ui::edge_bar(ui::EdgeBar { fraction, colour: CLOCK, radius: 16.0, edge: 0.0, thick: EDGE_THICK, tint: 0.0, alpha: ui::fade() })].width(660).into()),
-        None => centred(card.into()),
-    }
+    centred(container(lines).padding(22).width(660).style(slab_faded()).into())
 }
 
 fn entries(duel: &Duel) -> Vec<Entry> {
@@ -390,11 +579,18 @@ fn reveal_delay(index: usize, slot: &str) -> f32 {
 fn reveal_view<'a>(w: &Words, state: &State, duel: &Duel, _now: i64) -> Element<'a, Message> {
     let timing = reveal_timing(state);
     let header = row![strong(w.t("duels-pool"), 20.0, INK), Space::new().width(Length::Fill)].spacing(14).align_y(Alignment::Center);
-    let cells = entries(duel).iter().enumerate().map(|(index, entry)| {
+    let pool = entries(duel);
+    let mut cells = Vec::new();
+    let mut tb = None;
+    for (index, entry) in pool.iter().enumerate() {
         let k = timing.map_or(1.0, |t| ease((t - reveal_delay(index, &entry.slot)) / 0.75));
-        ui::fading(k, || moving_card(state, entry, None, false, true, None, Motion { glare: 1.0 - k, ..Motion::default() }))
-    }).collect();
-    let mut page = column![header, grid(cells)].spacing(12).height(Length::Fill);
+        if entry.slot == "TB" {
+            tb = Some(ui::fading(k, || tb_banner(w, state, entry, false, 1.0 - k)));
+        } else {
+            cells.push(ui::fading(k, || moving_card(w, state, entry, None, None, false, true, None, Motion { glare: 1.0 - k, ..Motion::default() })));
+        }
+    }
+    let mut page = column![header, pool_stage(cells, tb)].spacing(12).height(Length::Fill);
     if let Some(room) = &duel.room {
         let password = room.password.clone().unwrap_or_default();
         page = page.push(Space::new().height(Length::Fill)).push(row![
@@ -436,16 +632,22 @@ fn draft_view<'a>(w: &Words, state: &State, duel: &Duel, _now: i64) -> (Element<
         };
         container(strong(label, 13.0, ink)).center_x(Length::Fill).padding([7, 0]).style(plate(fill, 9.0)).into()
     }).collect::<Vec<Element<'a, Message>>>()).spacing(6);
-    let cells = entries(duel).iter().map(|entry| {
+    let pool = entries(duel);
+    let mut cells = Vec::new();
+    let mut tb = None;
+    for entry in &pool {
+        if entry.slot == "TB" {
+            tb = Some(tb_banner(w, state, entry, true, 0.0));
+            continue;
+        }
         let taken = duel.draft.iter().find(|turn| turn.slot == entry.slot);
         let mark = taken.and_then(|turn| side_of_player(duel, turn.by)).map(|side| side_colour(&side));
-        let free = taken.is_none() && entry.slot != "TB" && !entry.used && entry.banned_by.is_none();
+        let free = taken.is_none() && !entry.used && entry.banned_by.is_none();
         let banned = taken.is_some_and(|turn| turn.kind == "ban") || entry.banned_by.is_some();
-        let frame = match (entry.slot.as_str(), mark) {
-            ("TB", _) => None,
-            (_, Some(colour)) => Some((colour, !banned)),
-            _ if free && acting.is_some() => Some((ui::mix(actor_colour, theme::GROUND, 0.45), false)),
-            _ => None,
+        let frame = match mark {
+            Some(colour) => Some((colour, !banned)),
+            None if free && acting.is_some() => Some((ui::mix(actor_colour, theme::GROUND, 0.45), false)),
+            None => None,
         };
         let moments = &state.moments;
         let latest = duel.draft.last().filter(|turn| turn.slot == entry.slot && duel.draft.len() == moments.turns);
@@ -465,9 +667,17 @@ fn draft_view<'a>(w: &Words, state: &State, duel: &Duel, _now: i64) -> (Element<
         }
         let choosable = free && my_turn && moments.sent.is_none() && !state.acting;
         let press = choosable.then(|| Message::Choose(entry.slot.clone()));
-        moving_card(state, entry, frame, banned || entry.slot == "TB", free, press, motion)
-    }).collect();
-    let body = column![strip, chips, grid(cells)].spacing(12).into();
+        let badge = if banned {
+            let colour = mark.or_else(|| side_of_player(duel, entry.banned_by).map(|s| side_colour(&s))).unwrap_or(LOST);
+            Some((w.t("duels-ban"), colour, true))
+        } else if let Some(colour) = mark {
+            Some((w.t("duels-pick"), colour, false))
+        } else {
+            None
+        };
+        cells.push(moving_card(w, state, entry, frame, badge, banned, free, press, motion));
+    }
+    let body = column![strip, chips, pool_stage(cells, tb)].spacing(12).into();
     (body, acting.map(|(_, side)| (side_colour(side), side == "A")))
 }
 
@@ -483,13 +693,23 @@ fn hero<'a>(w: &Words, state: &State, duel: &Duel) -> Element<'a, Message> {
         Some(player) => w.with("duels-picked-by", &[("name", name_of(duel, Some(player)))]),
         None => w.t("duels-decider"),
     };
+    let mut bottom = row![
+        crate::duels_screen::mapper_face(&entry.mapper.clone().unwrap_or_default(), entry.beatmap_id, 22.0),
+        words(entry.mapper.clone().unwrap_or_default(), 14.0, color!(0xd8c4c1)),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if let Some(len) = format_len(entry.song_seconds) {
+        bottom = bottom.push(row![glyph(Icon::Clock, 13.0, color!(0xd8c4c1)), strong(len, 13.5, color!(0xe8d8d6))].spacing(5).align_y(Alignment::Center));
+    }
     let inside = column![
-        row![slot_tag(&entry.slot), stars(&entry, 14.0), Space::new().width(Length::Fill), words(note, 14.0, color!(0xd8c4c1))].spacing(10).align_y(Alignment::Center),
+        row![slot_tag_tipped(w, &entry.slot), stars(&entry, 14.0), Space::new().width(Length::Fill), words(note, 14.0, color!(0xd8c4c1))].spacing(10).align_y(Alignment::Center),
         Space::new().height(Length::Fill),
-        words(entry.version.clone().unwrap_or_default(), 15.0, MUTED),
+        words(entry.version.clone().unwrap_or_default(), 15.0, color!(0xd8c4c1)),
         strong(ui::fitted(&entry.title.clone().unwrap_or_default(), theme::SANS_SEMI, 30.0, 640.0), 30.0, INK),
-        words(entry.artist.clone().unwrap_or_default(), 16.0, color!(0xd8c4c1)),
-        row![crate::duels_screen::mapper_face(&entry.mapper.clone().unwrap_or_default(), entry.beatmap_id, 22.0), words(entry.mapper.clone().unwrap_or_default(), 14.0, color!(0xd8c4c1))].spacing(8).align_y(Alignment::Center),
+        words(entry.artist.clone().unwrap_or_default(), 16.0, color!(0xe0cecb)),
+        bottom,
     ]
     .spacing(4)
     .padding(Padding { top: 18.0, right: 22.0, bottom: 18.0, left: 22.0 })
@@ -595,6 +815,27 @@ fn wide_button<'a>(said: String, main: bool, on: Option<Message>) -> Element<'a,
     }
 }
 
+fn match_costs(duel: &Duel, mine: Option<i64>, theirs: Option<i64>) -> Option<(f64, f64)> {
+    let (a_id, b_id) = (mine?.to_string(), theirs?.to_string());
+    let mut sum_a = 0.0;
+    let mut sum_b = 0.0;
+    let mut n = 0usize;
+    for round in &duel.rounds {
+        let (Some(pa), Some(pb)) = (round.scores.get(&a_id), round.scores.get(&b_id)) else { continue };
+        let (sa, sb) = (pa.score.max(0) as f64, pb.score.max(0) as f64);
+        let avg = (sa + sb) / 2.0;
+        if avg <= 0.0 { continue; }
+        sum_a += sa / avg;
+        sum_b += sb / avg;
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    let factor = (2.0 / (n as f64 + 2.0)) * 1.2;
+    Some((sum_a * factor, sum_b * factor))
+}
+
 fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'a, Message> {
     if duel.state != "COMPLETED" {
         let reason = match duel.outcome.as_deref() {
@@ -627,7 +868,23 @@ fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'
     let caption = if duel.mode == "direct" { w.t("duels-friendly") } else { w.t("duels-rated") };
     let me_name = seat(duel, &mine).and_then(|person| person.name.clone()).unwrap_or_default();
     let them_name = seat(duel, theirs).and_then(|person| person.name.clone()).unwrap_or_default();
-    let mut rows = column![ui::fading(span(0.5, 0.6), || row![Space::new().width(Length::Fill), container(strong(me_name.clone(), 13.0, side_colour(&mine))).width(110).align_x(iced::alignment::Horizontal::Right), container(strong(them_name.clone(), 13.0, side_colour(theirs))).width(110).align_x(iced::alignment::Horizontal::Right)].spacing(14).padding(Padding { right: 14.0, ..Padding::ZERO }))].spacing(6);
+    let match_link: Element<'a, Message> = match duel.room.as_ref().and_then(|room| room.match_id).filter(|id| *id > 0) {
+        Some(id) => {
+            let inside = row![glyph(Icon::Link, 13.0, MUTED), strong(w.t("duels-open-match"), 12.5, MUTED)].spacing(6).align_y(Alignment::Center);
+            button(inside)
+                .padding([4, 8])
+                .style(ui::button_faded(theme::quiet))
+                .on_press(Message::OpenRoom(duel.client, id))
+                .into()
+        }
+        None => Space::new().into(),
+    };
+    let mut rows = column![ui::fading(span(0.5, 0.6), || row![
+        match_link,
+        Space::new().width(Length::Fill),
+        container(strong(me_name.clone(), 13.0, side_colour(&mine))).width(128).align_x(iced::alignment::Horizontal::Right),
+        container(strong(them_name.clone(), 13.0, side_colour(theirs))).width(128).align_x(iced::alignment::Horizontal::Right),
+    ].spacing(14).align_y(Alignment::Center).padding(Padding { right: 14.0, left: 6.0, ..Padding::ZERO }))].spacing(6);
     let pool = entries(duel);
     for (index, round) in duel.rounds.iter().enumerate() {
         let row_k = span(0.56 + index as f32 * 0.04, 0.68 + index as f32 * 0.04);
@@ -635,7 +892,33 @@ fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'
         let entry = pool.iter().find(|entry| entry.slot == round.slot);
         let mine_player = seat(duel, &mine).map(|person| person.player);
         let their_player = seat(duel, theirs).map(|person| person.player);
-        let score = |player: Option<i64>| player.and_then(|player| round.scores.get(&player.to_string())).map(|played| w.lang().group(played.score.max(0) as u64)).unwrap_or_default();
+        let mine_played = mine_player.and_then(|player| round.scores.get(&player.to_string()));
+        let their_played = their_player.and_then(|player| round.scores.get(&player.to_string()));
+        let margin = match (mine_played, their_played) {
+            (Some(a), Some(b)) if a.score != b.score => Some((a.score - b.score).abs()),
+            _ => None,
+        };
+        let score_col = |played: Option<&crate::duels::Played>, is_winner: bool| -> Element<'a, Message> {
+            let main = played.map(|p| w.lang().group(p.score.max(0) as u64)).unwrap_or_default();
+            let mut sub = row![].spacing(8).align_y(Alignment::Center);
+            let mut has_sub = false;
+            if let Some(acc) = played.and_then(|p| p.accuracy).filter(|v| v.is_finite() && *v > 0.0) {
+                let pct = if acc <= 1.0 { acc * 100.0 } else { acc };
+                sub = sub.push(words(format!("{}%", w.decimal(f64::from(pct), 2)), 11.5, FAINT));
+                has_sub = true;
+            }
+            if is_winner {
+                if let Some(diff) = margin {
+                    sub = sub.push(strong(format!("+{}", w.lang().group(diff as u64)), 11.5, Color { a: 0.78, ..WON }));
+                    has_sub = true;
+                }
+            }
+            let mut col = column![strong(main, 16.0, if is_winner { WON } else { MUTED })].spacing(1).align_x(Alignment::End);
+            if has_sub {
+                col = col.push(sub);
+            }
+            container(col).width(128).align_x(iced::alignment::Horizontal::Right).into()
+        };
         let won = round.winner.is_some() && round.winner == mine_player;
         let lost = round.winner.is_some() && round.winner == their_player;
         let picker = round.picked_by.map(|player| (name_of(duel, Some(player)), side_of_player(duel, Some(player)).unwrap_or_default()));
@@ -650,18 +933,42 @@ fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'
         };
         let line = row![
             thumb,
-            slot_tag(&round.slot),
-            column![iced::widget::text(ui::fitted(&title, theme::SANS_SEMI, 15.0, 240.0)).size(15.0).font(theme::SANS_SEMI).color(fa(INK)).wrapping(iced::widget::text::Wrapping::None), pick_line].spacing(1).width(Length::Fill),
-            container(strong(score(mine_player), 16.0, if won { WON } else { MUTED })).width(110).align_x(iced::alignment::Horizontal::Right),
-            container(strong(score(their_player), 16.0, if lost { WON } else { MUTED })).width(110).align_x(iced::alignment::Horizontal::Right),
+            slot_tag_tipped(w, &round.slot),
+            column![iced::widget::text(ui::fitted(&title, theme::SANS_SEMI, 15.0, 230.0)).size(15.0).font(theme::SANS_SEMI).color(fa(INK)).wrapping(iced::widget::text::Wrapping::None), pick_line].spacing(1).width(Length::Fill),
+            score_col(mine_played, won),
+            score_col(their_played, lost),
         ].spacing(14).align_y(Alignment::Center);
         container(line).padding(Padding { top: 10.0, right: 14.0, bottom: 10.0, left: 14.0 }).style(plate(ROW, 12.0)).into()
         });
         rows = rows.push(made);
     }
+    if let Some((mc_mine, mc_theirs)) = match_costs(duel, seat(duel, &mine).map(|p| p.player), seat(duel, theirs).map(|p| p.player)) {
+        let mc_label = ui::tip(
+            row![strong(w.t("duels-match-cost"), 13.0, MUTED), glyph(Icon::Help, 13.0, FAINT)].spacing(6).align_y(Alignment::Center),
+            w.t("duels-match-cost-tip"),
+        );
+        let a_col = if mc_mine > mc_theirs + 0.005 { GOLD } else { MUTED };
+        let b_col = if mc_theirs > mc_mine + 0.005 { GOLD } else { MUTED };
+        let mc_line = row![
+            mc_label,
+            Space::new().width(Length::Fill),
+            container(strong(w.decimal(mc_mine, 2), 15.0, a_col)).width(128).align_x(iced::alignment::Horizontal::Right),
+            container(strong(w.decimal(mc_theirs, 2), 15.0, b_col)).width(128).align_x(iced::alignment::Horizontal::Right),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center)
+        .padding(Padding { top: 8.0, right: 14.0, bottom: 2.0, left: 14.0 });
+        let rule_col = fa(Color::from_rgba(1.0, 1.0, 1.0, 0.07));
+        let rule = container(Space::new().width(Length::Fill).height(1.0))
+            .style(move |_| container::Style { background: Some(Background::Color(rule_col)), ..container::Style::default() });
+        rows = rows.push(ui::fading(span(0.68, 0.8), || column![rule, mc_line].spacing(4)));
+    }
     let verdict_wide = ui::text_width(&verdict, theme::SANS_SEMI, 64.0) + 4.0;
     let wiped = container(iced::widget::text(verdict.clone()).size(64.0).font(theme::SANS_SEMI).color(fa(colour)).wrapping(iced::widget::text::Wrapping::None)).width(verdict_wide * span(0.38, 0.56)).clip(true);
-    let header_head = row![container(wiped).width(verdict_wide), ui::fading(span(0.36, 0.46), || bold(format!("{mine_wins} : {their_wins}"), 40.0, INK))].spacing(20).align_y(Alignment::End);
+    let header_head = row![
+        container(wiped).width(verdict_wide),
+        ui::fading(span(0.36, 0.46), || container(bold(format!("{mine_wins} : {their_wins}"), 40.0, INK)).padding(Padding::ZERO.bottom(ui::baseline_lift(64.0, 40.0)))),
+    ].spacing(20).align_y(Alignment::End);
     let left = column![
         ui::fading(span(0.38, 0.5), || words(caption, 15.0, FAINT)),
         header_head,
@@ -738,7 +1045,12 @@ fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'
         }
         aside
     });
-    let rows_built = column![Space::new().height(Length::Fill), row![left, aside].spacing(28).align_y(Alignment::End)].height(Length::Fill);
+    let rows_built = column![
+        Space::new().height(Length::FillPortion(1)),
+        row![left, aside].spacing(28).align_y(Alignment::End),
+        Space::new().height(Length::FillPortion(2)),
+    ]
+    .height(Length::Fill);
     let big_k = 1.0 - span(0.32, 0.42);
     if big_k <= 0.0 || duel.winner.is_none() {
         return rows_built.into();
@@ -752,10 +1064,105 @@ fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'
     stack![rows_built, big].width(Length::Fill).height(Length::Fill).into()
 }
 
+fn meeting_half_banner(handle: &iced::widget::image::Handle, left: bool, wide: f32, high: f32) -> Option<iced::widget::image::Handle> {
+    use iced::widget::image::Handle;
+    type Key = (iced::advanced::image::Id, bool, u32, u32);
+    thread_local! {
+        static HALF_BANNERS: std::cell::RefCell<Vec<(Key, Handle)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let w = (wide.max(4.0) / 2.0).round().max(2.0) as u32;
+    let h = (high.max(4.0) / 2.0).round().max(2.0) as u32;
+    let key = (handle.id(), left, w, h);
+    HALF_BANNERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, cached)) = cache.iter().find(|(old, _)| *old == key) {
+            return Some(cached.clone());
+        }
+        let source = match handle {
+            Handle::Rgba { width, height, pixels, .. } => ::image::RgbaImage::from_raw(*width, *height, pixels.to_vec()),
+            Handle::Bytes(_, bytes) => ::image::load_from_memory(bytes).ok().map(|img| img.to_rgba8()),
+            Handle::Path(_, path) => ::image::open(path).ok().map(|img| img.to_rgba8()),
+        }
+        .filter(|img| img.width() > 0 && img.height() > 0)?;
+        let half_w = ((w as f32) * 0.58).ceil().max(2.0) as u32;
+        let filled = ::image::DynamicImage::ImageRgba8(source)
+            .resize_to_fill(half_w, h, ::image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        let count = (filled.width() * filled.height()).max(1) as f32;
+        let bright = filled
+            .pixels()
+            .map(|p| 0.2126 * f32::from(p.0[0]) + 0.7152 * f32::from(p.0[1]) + 0.0722 * f32::from(p.0[2]))
+            .sum::<f32>()
+            / count;
+        let base_shade = (1.0 - 40.0 / bright.max(1.0)).clamp(0.66, 0.86);
+        let side_col = if left { SIDE_A } else { SIDE_B };
+        let ground = theme::GROUND;
+        let radius = (18.0_f32.min(high / 2.0) / 2.0).max(1.0);
+        let (top_x, bot_x) = (0.57 * w as f32, 0.43 * w as f32);
+        let x_start = if left { 0 } else { w.saturating_sub(half_w) };
+        let mut out = ::image::RgbaImage::new(w, h);
+        for (px, py, pixel) in out.enumerate_pixels_mut() {
+            let x = px as f32 + 0.5;
+            let y = py as f32 + 0.5;
+            let seam = top_x + (bot_x - top_x) * (y / h as f32);
+            let diag_cov = if left { (seam - x + 0.5).clamp(0.0, 1.0) } else { (x - seam + 0.5).clamp(0.0, 1.0) };
+            if diag_cov <= 0.0 {
+                continue;
+            }
+            let mut corner_cov = 1.0_f32;
+            let check_corner = |cx: f32, cy: f32| -> f32 {
+                let dx = x - cx;
+                let dy = y - cy;
+                (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
+            };
+            if left {
+                if x < radius && y < radius {
+                    corner_cov = check_corner(radius, radius);
+                } else if x < radius && y > h as f32 - radius {
+                    corner_cov = check_corner(radius, h as f32 - radius);
+                }
+            } else if x > w as f32 - radius && y < radius {
+                corner_cov = check_corner(w as f32 - radius, radius);
+            } else if x > w as f32 - radius && y > h as f32 - radius {
+                corner_cov = check_corner(w as f32 - radius, h as f32 - radius);
+            }
+            let cov = diag_cov * corner_cov;
+            if cov <= 0.0 {
+                continue;
+            }
+            let sx = px.saturating_sub(x_start).min(half_w - 1);
+            let art = filled.get_pixel(sx, py).0;
+            // Edge tint toward the player's side colour so red/blue halves stay unmistakable
+            let dist_from_outer = if left { x / (w as f32 * 0.6) } else { (w as f32 - x) / (w as f32 * 0.6) }.clamp(0.0, 1.0);
+            let tint_k = 0.24 * (1.0 - dist_from_outer) + 0.08;
+            let dark_k = base_shade + 0.10 * (1.0 - dist_from_outer);
+            let blend = |art_c: u8, g_c: f32, s_c: f32| -> u8 {
+                let darkened = f32::from(art_c) * (1.0 - dark_k) + g_c * 255.0 * dark_k;
+                (darkened * (1.0 - tint_k) + s_c * 255.0 * tint_k).clamp(0.0, 255.0) as u8
+            };
+            *pixel = ::image::Rgba([
+                blend(art[0], ground.r, side_col.r),
+                blend(art[1], ground.g, side_col.g),
+                blend(art[2], ground.b, side_col.b),
+                (255.0 * cov).round() as u8,
+            ]);
+        }
+        let built = Handle::from_rgba(w, h, out.into_raw());
+        if cache.len() >= 8 {
+            cache.remove(0);
+        }
+        cache.push((key, built.clone()));
+        Some(built)
+    })
+}
+
 struct Halves {
-    slide: f32,
+    shift_frac: f32,
     seam: f32,
     alpha: f32,
+    has_history: bool,
+    left_banner: Option<iced::widget::image::Handle>,
+    right_banner: Option<iced::widget::image::Handle>,
 }
 
 impl canvas::Program<Message> for Halves {
@@ -765,7 +1172,7 @@ impl canvas::Program<Message> for Halves {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let (wide, high) = (bounds.width, bounds.height);
         let (top, bottom) = (0.57 * wide, 0.43 * wide);
-        let shift = (1.0 - self.slide) * 1.05 * wide;
+        let shift = self.shift_frac * 1.05 * wide;
         let radius = 18.0_f32.min(high / 2.0);
         let at = |x: f32, y: f32, offset: f32| iced::Point::new(x + offset, y);
         let left_half = |offset: f32| {
@@ -796,12 +1203,44 @@ impl canvas::Program<Message> for Halves {
                 .add_stop(0.6, Color { a: 0.045 * self.alpha, ..colour })
                 .add_stop(1.0, Color { a: 0.045 * self.alpha, ..colour }))
         };
-        frame.fill(&left_half(-shift), tint(SIDE_A, iced::Point::ORIGIN, iced::Point::new(wide * 0.6, high * 0.3)));
-        frame.fill(&right_half(shift), tint(SIDE_B, iced::Point::new(wide, 0.0), iced::Point::new(wide * 0.4, high * 0.3)));
+        if let Some(banner) = self.left_banner.as_ref().and_then(|h| meeting_half_banner(h, true, wide, high)) {
+            frame.draw_image(
+                iced::Rectangle::new(iced::Point::new(-shift, 0.0), iced::Size::new(wide, high)),
+                canvas::Image::new(banner).filter_method(iced::widget::image::FilterMethod::Linear).opacity(self.alpha),
+            );
+        } else {
+            frame.fill(&left_half(-shift), tint(SIDE_A, iced::Point::ORIGIN, iced::Point::new(wide * 0.6, high * 0.3)));
+        }
+        if let Some(banner) = self.right_banner.as_ref().and_then(|h| meeting_half_banner(h, false, wide, high)) {
+            frame.draw_image(
+                iced::Rectangle::new(iced::Point::new(shift, 0.0), iced::Size::new(wide, high)),
+                canvas::Image::new(banner).filter_method(iced::widget::image::FilterMethod::Linear).opacity(self.alpha),
+            );
+        } else {
+            frame.fill(&right_half(shift), tint(SIDE_B, iced::Point::new(wide, 0.0), iced::Point::new(wide * 0.4, high * 0.3)));
+        }
         if self.seam > 0.0 {
-            let seam = canvas::Path::line(iced::Point::new(top, 0.0), iced::Point::new(bottom, high));
-            let stroke = canvas::Stroke::default().with_width(3.0).with_line_cap(canvas::LineCap::Round).with_color(Color { a: 0.85 * self.seam * self.alpha, ..INK });
-            frame.stroke(&seam, stroke);
+            let x_at = |y: f32| top + (bottom - top) * (y / high.max(1.0));
+            let stroke = canvas::Stroke::default()
+                .with_width(2.0)
+                .with_line_cap(canvas::LineCap::Butt)
+                .with_color(Color { a: 0.72 * self.seam * self.alpha, ..INK });
+            let mut draw_seg = |y0: f32, y1: f32| {
+                let a = y0.clamp(0.0, high);
+                let b = y1.clamp(0.0, high);
+                if b > a + 1.0 {
+                    frame.stroke(&canvas::Path::line(iced::Point::new(x_at(a), a), iced::Point::new(x_at(b), b)), stroke);
+                }
+            };
+            // Full edge-to-edge diagonal seam, hidden strictly behind the top badge, VS circle, and history pill
+            draw_seg(0.0, 24.0);
+            draw_seg(54.0, high * 0.5 - 27.0);
+            if self.has_history {
+                draw_seg(high * 0.5 + 27.0, high - 114.0);
+                draw_seg(high - 26.0, high);
+            } else {
+                draw_seg(high * 0.5 + 27.0, high);
+            }
         }
         vec![frame.into_geometry()]
     }
@@ -815,46 +1254,116 @@ fn meeting_side<'a>(w: &Words, duel: &Duel, side: &str, k: f32) -> Element<'a, M
     let align = if left { Alignment::Start } else { Alignment::End };
     let block = ui::fading(k, || {
         let rating: Element<'a, Message> = match record.rating {
-            Some(value) => row![bold(w.lang().group(value.max(0) as u64), 34.0, INK), words(format!("± {}", record.rd.unwrap_or_default()), 20.0, MUTED)].spacing(12).align_y(Alignment::End).into(),
+            Some(value) => row![
+                bold(w.lang().group(value.max(0) as u64), 34.0, INK),
+                container(words(format!("± {}", record.rd.unwrap_or_default()), 20.0, MUTED)).padding(Padding::ZERO.bottom(ui::baseline_lift(34.0, 20.0))),
+            ].spacing(10).align_y(Alignment::End).into(),
             None => bold(w.t("duels-calibration"), 28.0, INK),
         };
-        let tally = |value: u32, label: String, colour: Color| -> Element<'a, Message> { column![bold(value.to_string(), 26.0, colour), words(label, 14.0, FAINT)].spacing(2).align_x(align).into() };
+        let tally = |value: u32, label: String, colour: Color| -> Element<'a, Message> { column![bold(value.to_string(), 24.0, colour), words(label, 13.0, FAINT)].spacing(2).align_x(align).into() };
+        let fitted_name = ui::fitted(&name, theme::SANS_SEMI, 40.0, 340.0);
         column![
-            player_face(&name, person_.map(|p| p.osu_user_id), 128.0),
-            bold(name.clone(), 46.0, side_colour(side)),
+            player_face(&name, person_.map(|p| p.osu_user_id), 112.0),
+            bold(fitted_name, 40.0, side_colour(side)),
             rating,
             row![tally(record.won, w.t("duels-won"), GOOD), tally(record.lost, w.t("duels-lost"), LOST)].spacing(22),
         ]
-        .spacing(18)
+        .spacing(14)
         .align_x(align)
+        .max_width(360.0)
     });
-    let placed = container(block).width(Length::Fill).padding(Padding { top: 120.0, left: 70.0, right: 70.0, bottom: 0.0 });
+    let placed = container(block)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(iced::alignment::Vertical::Center)
+        .padding(Padding { top: 48.0, left: 60.0, right: 60.0, bottom: 96.0 });
     if left { placed.into() } else { placed.align_x(iced::alignment::Horizontal::Right).into() }
 }
 
-fn meeting_view<'a>(w: &Words, duel: &Duel, t: f32) -> Element<'a, Message> {
-    let out = 1.0 - ease((t - 3.7) / 0.55);
+fn meeting_view<'a>(w: &Words, state: &State, duel: &Duel, t: f32) -> Element<'a, Message> {
+    let enter = ease(t / 0.7);
+    let part = ease((t - 3.60) / 0.75);
+    let shift_frac = (1.0 - enter) + part;
+    let content_out = 1.0 - ease((t - 3.35) / 0.35);
+    let halves_alpha = 1.0 - ease((t - 4.15) / 0.35);
     let caption = if duel.mode == "direct" { w.t("duels-friendly") } else { w.t("duels-rated") };
-    let halves = canvas::Canvas::new(Halves { slide: ease(t / 0.7), seam: ease((t - 0.55) / 0.5), alpha: out }).width(Length::Fill).height(Length::Fill);
+    let seam_k = ease((t - 0.55) / 0.5) * content_out;
     let between = duel.meeting.as_ref().map(|meeting| meeting.between.clone()).unwrap_or_default();
     let count = |side: &str| seat(duel, side).and_then(|person| between.get(&person.player.to_string()).copied()).unwrap_or_default();
     let (a, b) = (count("A"), count("B"));
+    let banner_of = |side: &str| -> Option<iced::widget::image::Handle> {
+        let person = seat(duel, side)?;
+        let url = duel.meeting.as_ref()?.players.get(&person.player.to_string())?.cover.as_deref()?;
+        state.banners.get(url).cloned()
+    };
+    let halves = canvas::Canvas::new(Halves {
+        shift_frac,
+        seam: seam_k,
+        alpha: halves_alpha,
+        has_history: a + b > 0,
+        left_banner: banner_of("A"),
+        right_banner: banner_of("B"),
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
+    let top_k = ease((t - 0.3) / 0.5) * content_out;
+    let pill_bg = fa(Color::from_rgba(0.032, 0.015, 0.024, 0.72 * top_k));
     let history: Element<'a, Message> = if a + b > 0 {
-        ui::fading(ease((t - 1.05) / 0.6) * out, || column![
-            words(w.n("duels-met", u64::from(a + b)), 15.0, FAINT),
-            row![bold(a.to_string(), 52.0, SIDE_A), bold(":".to_owned(), 52.0, INK), bold(b.to_string(), 52.0, SIDE_B)].spacing(14).align_y(Alignment::Center),
-        ].spacing(6).align_x(Alignment::Center).into())
+        let hist_k = ease((t - 1.05) / 0.6) * content_out;
+        let h_bg = fa(Color::from_rgba(0.032, 0.015, 0.024, 0.74 * hist_k));
+        ui::fading(hist_k, || {
+            container(
+                column![
+                    words(w.n("duels-met", u64::from(a + b)), 13.5, MUTED),
+                    row![bold(a.to_string(), 40.0, SIDE_A), bold(":".to_owned(), 40.0, INK), bold(b.to_string(), 40.0, SIDE_B)].spacing(12).align_y(Alignment::Center),
+                ]
+                .spacing(2)
+                .align_x(Alignment::Center),
+            )
+            .padding(Padding { top: 10.0, right: 24.0, bottom: 10.0, left: 24.0 })
+            .style(move |_| container::Style {
+                background: Some(Background::Color(h_bg)),
+                border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 16.0.into() },
+                ..container::Style::default()
+            })
+            .into()
+        })
     } else {
         Space::new().into()
     };
-    let top = ui::fading(ease((t - 0.3) / 0.5) * out, || container(words(caption, 15.0, FAINT)).center_x(Length::Fill).padding(Padding { top: 34.0, ..Padding::ZERO }));
-    let sides = ease((t - 0.45) / 0.6) * out;
+    let vs_bg = fa(Color { a: 0.92 * seam_k, ..theme::GROUND });
+    let vs_edge = fa(Color { a: 0.35 * seam_k, ..INK });
+    let vs = ui::fading(seam_k, || {
+        container(bold("VS".to_owned(), 18.0, INK))
+            .center_x(54.0)
+            .center_y(54.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(vs_bg)),
+                border: Border { color: vs_edge, width: 1.5, radius: 999.0.into() },
+                ..container::Style::default()
+            })
+    });
+    let top = ui::fading(top_k, || {
+        container(
+            container(words(caption, 14.0, MUTED))
+                .padding([6, 16])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(pill_bg)),
+                    border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() },
+                    ..container::Style::default()
+                }),
+        )
+        .center_x(Length::Fill)
+        .padding(Padding { top: 24.0, ..Padding::ZERO })
+    });
+    let sides = ease((t - 0.45) / 0.6) * content_out;
     stack![
         container(halves).width(Length::Fill).height(Length::Fill).clip(true),
         top,
         meeting_side(w, duel, "A", sides),
         meeting_side(w, duel, "B", sides),
-        container(history).center_x(Length::Fill).align_y(iced::alignment::Vertical::Bottom).height(Length::Fill).padding(Padding { bottom: 46.0, ..Padding::ZERO }),
+        container(vs).center_x(Length::Fill).center_y(Length::Fill),
+        container(history).center_x(Length::Fill).align_y(iced::alignment::Vertical::Bottom).height(Length::Fill).padding(Padding { bottom: 26.0, ..Padding::ZERO }),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
@@ -891,30 +1400,38 @@ fn grow_card<'a>(state: &State, entry: &Entry, wide: f32, high: f32, title: f32,
 
 fn round_transition<'a>(w: &Words, state: &State, duel: &Duel, now: i64, t: f32, width: f32) -> Element<'a, Message> {
     let Some(current) = current_entry(duel) else { return round_view(w, state, duel, now) };
-    let column_wide = (width - 20.0) / 3.0;
-    let place = |index: usize| {
-        let (row_at, col) = (index / 3, index % 3);
-        (col as f32 * (column_wide + 10.0), GRID_FROM_HERO + row_at as f32 * (CARD_HIGH + 10.0))
-    };
+    let column_wide = (width - 30.0) / 4.0;
     let mut layers: Vec<Element<'a, Message>> = Vec::new();
     let pool = entries(duel);
-    let mut grown_from = (0.0, GRID_FROM_HERO);
+    let mut grown_from = (0.0, GRID_FROM_HERO, column_wide, CARD_HIGH);
+    let mut non_tb = 0usize;
     for (index, entry) in pool.iter().enumerate() {
-        let (x, y) = place(index);
+        let is_tb = entry.slot == "TB";
+        let (x, y, cw, ch) = if is_tb {
+            (0.0, GRID_FROM_HERO + 2.0 * (CARD_HIGH + 10.0), width, TB_HIGH)
+        } else {
+            let (row_at, col) = (non_tb / 4, non_tb % 4);
+            non_tb += 1;
+            (col as f32 * (column_wide + 10.0), GRID_FROM_HERO + row_at as f32 * (CARD_HIGH + 10.0), column_wide, CARD_HIGH)
+        };
         if entry.slot == current.slot {
-            grown_from = (x, y);
+            grown_from = (x, y, cw, ch);
             continue;
         }
         let k = ease((t - (0.35 + 0.04 * index as f32)) / 0.45);
         if k >= 1.0 {
             continue;
         }
-        let taken = duel.draft.iter().find(|turn| turn.slot == entry.slot);
-        let banned = taken.is_some_and(|turn| turn.kind == "ban") || entry.banned_by.is_some();
-        let mark = taken.and_then(|turn| side_of_player(duel, turn.by)).map(|side| side_colour(&side));
-        let frame = mark.map(|colour| (colour, !banned));
-        let card = ui::fading(1.0 - k, || moving_card(state, entry, frame, banned || entry.slot == "TB", false, None, Motion::default()));
-        layers.push(iced::widget::pin(container(card).width(column_wide)).x(x).y(y + 14.0 * k).into());
+        let card: Element<'a, Message> = if is_tb {
+            ui::fading(1.0 - k, || tb_banner(w, state, entry, true, 0.0))
+        } else {
+            let taken = duel.draft.iter().find(|turn| turn.slot == entry.slot);
+            let banned = taken.is_some_and(|turn| turn.kind == "ban") || entry.banned_by.is_some();
+            let mark = taken.and_then(|turn| side_of_player(duel, turn.by)).map(|side| side_colour(&side));
+            let frame = mark.map(|colour| (colour, !banned));
+            ui::fading(1.0 - k, || moving_card(w, state, entry, frame, None, banned, false, None, Motion::default()))
+        };
+        layers.push(iced::widget::pin(container(card).width(cw)).x(x).y(y + 14.0 * k).into());
     }
     let g = ease((t - 0.95) / 0.75);
     let lerp = |from: f32, to: f32| from + (to - from) * g;
@@ -924,7 +1441,7 @@ fn round_transition<'a>(w: &Words, state: &State, duel: &Duel, now: i64, t: f32,
         None => w.t("duels-decider"),
     };
     let edge = picker.and_then(|player| side_of_player(duel, Some(player))).map(|side| side_colour(&side)).unwrap_or(GOLD);
-    let grower = grow_card(state, &current, lerp(column_wide, width), lerp(CARD_HIGH, HERO_HIGH), lerp(15.0, 30.0), Some((note, ease((t - 1.6) / 0.4))), Color { a: 1.0 - g, ..edge });
+    let grower = grow_card(state, &current, lerp(grown_from.2, width), lerp(grown_from.3, HERO_HIGH), lerp(15.0, 30.0), Some((note, ease((t - 1.6) / 0.4))), Color { a: 1.0 - g, ..edge });
     layers.push(iced::widget::pin(grower).x(lerp(grown_from.0, 0.0)).y(lerp(grown_from.1, 0.0)).into());
     let players_k = ease((t - 1.65) / 0.5);
     let status_k = ease((t - 1.85) / 0.5);
@@ -943,6 +1460,7 @@ pub fn view<'a>(state: &State, duel: &Duel, w: &Words, now: i64, wide: f32) -> E
     let width = wide.clamp(300.0, 1200.0);
     let phase = phase_of(&duel.state);
     let caption = match phase {
+        Phase::Generating => w.t("duels-caption-pool"),
         Phase::Room => w.t("duels-caption-room"),
         Phase::Reveal => w.t("duels-caption-room"),
         Phase::Draft => w.t("duels-caption-draft"),
@@ -950,15 +1468,24 @@ pub fn view<'a>(state: &State, duel: &Duel, w: &Words, now: i64, wide: f32) -> E
         Phase::Result => String::new(),
     };
     let body: Element<'a, Message> = match phase {
-        Phase::Room => {
-            let met = crate::duels_screen::since(state.moments.met_at);
-            let room_k = if met < crate::duels_screen::MEET { ease((met - 4.05) / 0.6) } else { 1.0 };
-            let room = ui::fading(room_k, || column![head(w, state, duel, now, caption, true), Space::new().height(Length::Fill), room_view(w, state, duel, now), Space::new().height(Length::Fill)].spacing(14));
-            let room: Element<'a, Message> = room.into();
-            if met < crate::duels_screen::MEET {
-                stack![meeting_view(w, duel, met), room].width(Length::Fill).height(Length::Fill).into()
+        Phase::Generating | Phase::Room => {
+            let met = state.moments.frozen_met.unwrap_or_else(|| crate::duels_screen::since(state.moments.met_at));
+            let inner_k = if met < crate::duels_screen::MEET { ease((met - 3.65) / 0.65) } else { 1.0 };
+            let content: Element<'a, Message> = if phase == Phase::Generating {
+                generating_view(w, state, duel)
             } else {
-                room
+                room_view(w, state, duel, now)
+            };
+            if met < crate::duels_screen::MEET {
+                if inner_k <= 0.001 {
+                    meeting_view(w, state, duel, met)
+                } else {
+                    let room: Element<'a, Message> = ui::fading(inner_k, || column![head(w, state, duel, now, caption, true), Space::new().height(Length::Fill), content, Space::new().height(Length::Fill)].spacing(14)).into();
+                    // Room reveals underneath while the red/blue halves slide back apart
+                    stack![room, meeting_view(w, state, duel, met)].width(Length::Fill).height(Length::Fill).into()
+                }
+            } else {
+                ui::fading(inner_k, || column![head(w, state, duel, now, caption, true), Space::new().height(Length::Fill), content, Space::new().height(Length::Fill)].spacing(14)).into()
             }
         }
         Phase::Reveal => column![head(w, state, duel, now, caption, true), reveal_view(w, state, duel, now)].spacing(14).into(),
@@ -985,6 +1512,7 @@ pub fn view<'a>(state: &State, duel: &Duel, w: &Words, now: i64, wide: f32) -> E
 pub fn turn_label(w: &Words, state: &State, duel: &Duel) -> (String, Color, bool) {
     let mine = state.side_of(duel);
     match phase_of(&duel.state) {
+        Phase::Generating => (w.t("duels-pool-generating"), MUTED, false),
         Phase::Draft => {
             let at = duel.draft.len().min(ORDER.len());
             match ORDER.get(at) {

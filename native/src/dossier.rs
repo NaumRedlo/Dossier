@@ -1126,7 +1126,10 @@ fn play_row<'a>(ground: &Ground<'a>, index: usize, poster: &Poster<'a>, wide: f3
     };
     let mut song = row![text(poster.title.clone()).font(theme::SANS_SEMI).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(8).align_y(iced::alignment::Vertical::Bottom);
     if !poster.version.is_empty() {
-        song = song.push(text(poster.version.clone()).font(theme::SANS).size(12.5).wrapping(text::Wrapping::None).color(ui::faded(MUTED)));
+        song = song.push(
+            container(text(poster.version.clone()).font(theme::SANS).size(12.5).wrapping(text::Wrapping::None).color(ui::faded(MUTED)))
+                .padding(Padding::ZERO.bottom(ui::baseline_lift(14.0, 12.5))),
+        );
     }
     let mut names = column![container(song).clip(true)].spacing(3);
     let mut credit = row![].spacing(10).align_y(iced::Center);

@@ -2397,6 +2397,16 @@ impl Main {
                     let handle = crate::news::picture(&url).and_then(|bytes| decoded_from(&bytes, POOL_COVER.0, Some(POOL_COVER)));
                     D::Cover(set, handle)
                 }).map(wrap),
+                Effect::Banner(url) => {
+                    if let Some(existing) = self.news_pictures.get(&url).cloned() {
+                        Task::done(wrap(D::Banner(url, Some(existing))))
+                    } else {
+                        ui::in_thread(move || {
+                            let handle = crate::news::picture(&url).and_then(|bytes| decoded_from(&bytes, 1280, None));
+                            D::Banner(url, handle)
+                        }).map(wrap)
+                    }
+                }
                 Effect::Copy(text) => {
                     self.say(self.words.t("duels-copied"));
                     iced::clipboard::write(text)
@@ -2460,8 +2470,12 @@ impl Main {
                         ui::in_thread(move || { let _ = crate::duels::seen(&account, &ids); }).discard()
                     }
                 }
-                Effect::OpenRoom(id) => {
-                    crate::links::open(&format!("https://osu.ppy.sh/multiplayer/rooms/{id}"));
+                Effect::OpenRoom(client, id) => {
+                    let url = match client {
+                        crate::duels::Client::Stable => format!("https://osu.ppy.sh/community/matches/{id}"),
+                        crate::duels::Client::Lazer => format!("https://osu.ppy.sh/multiplayer/rooms/{id}"),
+                    };
+                    crate::links::open(&url);
                     Task::none()
                 }
                 Effect::Invite(player, client) => ui::in_thread(move || {

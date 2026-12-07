@@ -518,7 +518,10 @@ fn big_value<'a>(said: String) -> Element<'a, Message> {
 fn play_right<'a>(ground: &Ground<'a>, pp: Option<String>, accuracy: f32, mods: &[String]) -> Element<'a, Message> {
     let said = ground.words.percent(f64::from(accuracy));
     let top: Element<'a, Message> = match pp {
-        Some(pp) => row![ui::mono_small(said, MUTED), big_value(pp)].spacing(10).align_y(iced::alignment::Vertical::Bottom).into(),
+        Some(pp) => row![
+            container(ui::mono_small(said, MUTED)).padding(Padding::ZERO.bottom(ui::baseline_lift(18.0, 12.0))),
+            big_value(pp),
+        ].spacing(10).align_y(iced::alignment::Vertical::Bottom).into(),
         None => big_value(said),
     };
     let mut right = column![top].spacing(3).align_x(iced::alignment::Horizontal::Right);

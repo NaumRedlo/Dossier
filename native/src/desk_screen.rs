@@ -2840,7 +2840,11 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
         let total = held.len().max(1);
         let show_saved = state.label_saved_tab || (remaining_count == 0 && done_verified > 0);
         aside = aside
-            .push(row![bold(done_verified.to_string(), 24.0 * k, INK), words(w.with("desk-of-total", &[("total", held.len().to_string())]), 14.0 * k, FAINT)].spacing(8).align_y(Alignment::End))
+            .push(row![
+                bold(done_verified.to_string(), 24.0 * k, INK),
+                container(words(w.with("desk-of-total", &[("total", held.len().to_string())]), 14.0 * k, FAINT))
+                    .padding(Padding::ZERO.bottom(ui::baseline_lift(24.0 * k, 14.0 * k))),
+            ].spacing(8).align_y(Alignment::End))
             .push(bar(done_verified as f32 / total as f32, if remaining_count == 0 { GOOD } else { ACCENT }))
             .push(
                 row![

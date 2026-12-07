@@ -14,10 +14,8 @@ pub const SIDE_B: Color = color!(0x5b9bf0);
 pub(crate) const WON: Color = theme::GRADE_A;
 pub(crate) const LOST: Color = color!(0xf06868);
 pub(crate) const CLOCK: Color = theme::GRADE_S;
-const LIVE_WIDTH: f32 = 360.0;
-const WAYS_WIDTH: f32 = 340.0;
-const ROOMY: f32 = 1400.0;
-const PAGE_WIDTH: f32 = 1480.0;
+const LIVE_WIDTH: f32 = 370.0;
+const PAGE_WIDTH: f32 = 1320.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct State {
@@ -42,6 +40,8 @@ pub struct State {
     pub clock_offset_ms: Option<i64>,
     pub covers: std::collections::HashMap<i64, iced::widget::image::Handle>,
     pub asked: std::collections::HashSet<i64>,
+    pub banners: std::collections::HashMap<String, iced::widget::image::Handle>,
+    pub banners_asked: std::collections::HashSet<String>,
     pub acked: Option<String>,
     pub linked: bool,
     pub rated: std::collections::HashMap<String, (Option<String>, Option<String>)>,
@@ -73,6 +73,7 @@ pub struct Moments {
     pub from: Option<Phase>,
     pub phase_at: Option<std::time::Instant>,
     pub met_at: Option<std::time::Instant>,
+    pub frozen_met: Option<f32>,
     pub turns: usize,
     pub turn_at: Option<std::time::Instant>,
     pub sent: Option<String>,
@@ -106,7 +107,7 @@ pub enum Message {
     SelectClient(crate::duels::Client),
     RoomLink(String),
     SubmitRoom,
-    OpenRoom(i64),
+    OpenRoom(crate::duels::Client, i64),
     Cancel,
     Queued(Result<Option<crate::duels::Queue>, String>),
     Answer(String, u32, bool),
@@ -123,6 +124,7 @@ pub enum Message {
     Acted(Result<Duel, String>),
     FeedbackSent(Result<(), String>),
     Cover(i64, Option<iced::widget::image::Handle>),
+    Banner(String, Option<iced::widget::image::Handle>),
     Hover(Option<i64>),
     Copy(String),
     Rate(String, Option<String>, Option<String>),
@@ -149,11 +151,12 @@ pub enum Effect {
     Act(String, &'static str, serde_json::Value, Option<u32>),
     Feedback(String, serde_json::Value),
     Cover(i64),
+    Banner(String),
     Copy(String),
     Link(bool),
     Playing(Option<(String, u32)>),
     Invite(i64, crate::duels::Client),
-    OpenRoom(i64),
+    OpenRoom(crate::duels::Client, i64),
     Tell(Vec<(&'static str, String)>, Vec<i64>),
     Order(crate::duels::Order),
     Stage(i64),
@@ -162,6 +165,7 @@ pub enum Effect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    Generating,
     Room,
     Reveal,
     Draft,
@@ -173,6 +177,7 @@ pub enum Phase {
 
 pub fn phase_of(state: &str) -> Phase {
     match state {
+        "ACCEPTED" | "GENERATING_POOL" | "RANGE_OFFERED" => Phase::Generating,
         "PREPARING" => Phase::Reveal,
         "DRAFTING" | "SELECTING" => Phase::Draft,
         "ROUND_SETUP" | "WAITING_READY" | "STARTING" => Phase::Ready,
@@ -243,7 +248,7 @@ impl State {
                 duel: Some(duel.id.clone()),
                 phase: Some(phase),
                 phase_at: Some(instant),
-                met_at: (phase == Phase::Room).then_some(instant),
+                met_at: matches!(phase, Phase::Generating | Phase::Room).then_some(instant),
                 turns,
                 clock_visible: deadline.is_some(),
                 clock_from: if deadline.is_some() { 1.0 } else { 0.0 },
@@ -281,6 +286,7 @@ impl State {
         let phase_time = since(moments.phase_at);
         since(moments.clock_at) < 0.35
             || since(moments.met_at) < MEET
+            || moments.phase == Some(Phase::Generating)
             || (moments.phase == Some(Phase::Reveal) && phase_time < REVEAL)
             || (moments.phase == Some(Phase::Ready) && moments.from == Some(Phase::Draft) && phase_time < ROUND)
             || (moments.phase == Some(Phase::Result) && moments.from.is_some_and(|from| from != Phase::Result) && phase_time < RESULT)
@@ -350,7 +356,8 @@ impl State {
                 self.failed = Some(why);
                 Vec::new()
             }
-            Message::OpenRoom(id) if id > 0 => vec![Effect::OpenRoom(id)],
+            Message::OpenRoom(client, id) if id > 0 => vec![Effect::OpenRoom(client, id)],
+            Message::OpenRoom(_, _) => Vec::new(),
             Message::RoomLink(link) => {
                 self.room_link = link;
                 Vec::new()
@@ -437,6 +444,13 @@ impl State {
                 let mut effects = Vec::new();
                 if std::mem::take(&mut self.stale) {
                     effects.extend(self.read(duel.id.clone()));
+                }
+                if let Some(meeting) = &duel.meeting {
+                    for url in meeting.players.values().filter_map(|record| record.cover.as_deref()).filter(|url| !url.is_empty()) {
+                        if self.banners_asked.insert(url.to_owned()) {
+                            effects.push(Effect::Banner(url.to_owned()));
+                        }
+                    }
                 }
                 if let Some(pool) = &duel.pool {
                     for set in pool.entries.iter().filter_map(|entry| entry.beatmapset_id) {
@@ -573,6 +587,12 @@ impl State {
             Message::Cover(set, handle) => {
                 if let Some(handle) = handle {
                     self.covers.insert(set, handle);
+                }
+                Vec::new()
+            }
+            Message::Banner(url, handle) => {
+                if let Some(handle) = handle {
+                    self.banners.insert(url, handle);
                 }
                 Vec::new()
             }
@@ -968,8 +988,8 @@ pub(crate) fn outlined_wide<'a, M: Clone + 'a>(inside: Element<'a, M>, on: Optio
 }
 
 fn find_button<'a>(w: &Words, on: Option<Message>) -> Element<'a, Message> {
-    let inside = row![glyph(Icon::Swords, 16.0, Color::WHITE), strong(w.t("duels-find"), theme::BODY, Color::WHITE)].spacing(8).align_y(Alignment::Center);
-    let made = crate::button::button(container(inside).center_y(theme::CONTROL_HEIGHT - 2.0)).padding([0, 14]).style(ui::button_faded(theme::primary));
+    let inside = row![glyph(Icon::Swords, 17.0, Color::WHITE), strong(w.t("duels-find"), 15.0, Color::WHITE)].spacing(9).align_y(Alignment::Center);
+    let made = crate::button::button(container(inside).center_y(44.0)).padding([0, 22]).style(ui::button_faded(theme::primary));
     match on {
         Some(message) => made.on_press(message).into(),
         None => made.into(),
@@ -1050,10 +1070,22 @@ fn action<'a>(w: &Words, state: &State, now: i64) -> Element<'a, Message> {
                 Stage::Challenging => (w.with("duels-challenge-sent", &[("name", name.clone())]), w.t("duels-friendly")),
                 _ => (w.with("duels-busy", &[("name", name.clone())]), format!("{}:{}", duel.wins.a, duel.wins.b)),
             };
-            let note = if stage != Stage::Busy { format!("{} · {}", note, client_name(duel.client)) } else { note };
+            let note_row: Element<'a, Message> = if stage != Stage::Busy {
+                let pill_fill = fa(Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+                let client_badge = container(strong(client_name(duel.client).to_owned(), 11.5, MUTED))
+                    .padding([2, 7])
+                    .style(move |_| container::Style {
+                        background: Some(iced::Background::Color(pill_fill)),
+                        border: iced::Border { radius: 6.0.into(), ..iced::Border::default() },
+                        ..container::Style::default()
+                    });
+                row![words(note, 14.0, FAINT), client_badge].spacing(8).align_y(Alignment::Center).into()
+            } else {
+                words(note, 14.0, FAINT)
+            };
             let mut parts: Vec<Element<'a, Message>> = vec![
                 player_face(&name, them.map(|person| person.osu_user_id), 48.0),
-                column![strong(heading, 18.0, INK), words(note, 14.0, FAINT)].spacing(3).width(Length::Fill).into(),
+                column![strong(heading, 18.0, INK), note_row].spacing(4).width(Length::Fill).into(),
             ];
             if let Some(seconds) = left.filter(|_| stage != Stage::Busy) {
                 parts.push(bold(clock(seconds), 22.0, CLOCK));
@@ -1087,7 +1119,15 @@ pub(crate) fn standing<'a>(w: &Words, me: Option<&Me>, toggle: Element<'a, Messa
     let Some(me) = me else {
         return column![top_row(words(w.t("duels-rating"), 15.0, FAINT)), bold("…".to_owned(), 96.0, INK)].spacing(8).into();
     };
-    let tallies = row![tally(me.won, w.t("duels-won"), WON), tally(me.lost, w.t("duels-lost"), LOST)].spacing(30);
+    let total = me.won + me.lost;
+    let mut tallies = row![tally(me.won, w.t("duels-won"), WON), tally(me.lost, w.t("duels-lost"), LOST)].spacing(30);
+    if total > 0 {
+        let pct = ((me.won as f32 / total as f32) * 100.0).round() as u32;
+        tallies = tallies.push(column![
+            bold(format!("{pct}%"), 28.0, if pct >= 50 { INK } else { MUTED }),
+            words(w.t("duels-winrate"), 14.0, FAINT),
+        ].spacing(2));
+    }
     if me.rating.calibrating {
         let filled = me.rating.played.min(me.rating.needed.max(1));
         let marks = (0..me.rating.needed.max(1)).map(|at| {
@@ -1100,7 +1140,7 @@ pub(crate) fn standing<'a>(w: &Words, me: Option<&Me>, toggle: Element<'a, Messa
         let line = row(marks.collect::<Vec<Element<'a, Message>>>()).spacing(6);
         return column![
             top_row(ui::told(words(w.t("duels-calibration"), 15.0, FAINT), w.t("duels-calibration-note"), 15.0)),
-            row![bold(filled.to_string(), 96.0, INK), container(strong(w.with("duels-calibration-out-of", &[("needed", me.rating.needed.to_string())]), 24.0, MUTED)).padding(Padding { bottom: 16.0, ..Padding::ZERO })].spacing(16).align_y(Alignment::End),
+            row![bold(filled.to_string(), 96.0, INK), container(strong(w.with("duels-calibration-out-of", &[("needed", me.rating.needed.to_string())]), 24.0, MUTED)).padding(Padding { bottom: ui::baseline_lift(96.0, 24.0), ..Padding::ZERO })].spacing(16).align_y(Alignment::End),
             line,
         ].spacing(14).into();
     }
@@ -1108,7 +1148,7 @@ pub(crate) fn standing<'a>(w: &Words, me: Option<&Me>, toggle: Element<'a, Messa
     let spread = me.rating.rd.map(|rd| format!("± {rd}")).unwrap_or_default();
     column![
         top_row(words(w.t("duels-rating"), 15.0, FAINT)),
-        row![bold(rating, 96.0, INK), container(strong(spread, 24.0, MUTED)).padding(Padding { bottom: 16.0, ..Padding::ZERO })].spacing(16).align_y(Alignment::End),
+        row![bold(rating, 96.0, INK), container(strong(spread, 24.0, MUTED)).padding(Padding { bottom: ui::baseline_lift(96.0, 24.0), ..Padding::ZERO })].spacing(16).align_y(Alignment::End),
         tallies,
     ].spacing(14).into()
 }
@@ -1139,28 +1179,22 @@ fn ago(w: &Words, seconds: Option<i64>) -> String {
     }
 }
 
-fn watch_button<'a>(duel: &Running, active: bool) -> Element<'a, Message> {
-    let ink = if active { theme::ACCENT } else { MUTED };
-    let inside = row![glyph(Icon::Eye, 14.0, ink), words(duel.watching.to_string(), 13.0, ink)].spacing(5).align_y(Alignment::Center);
-    let row_fill = fa(ROW);
-    crate::button::button(container(inside).center_y(28.0)).padding([0, 8]).style(move |_, status| {
-        let lit = matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed);
-        iced::widget::button::Style {
-            background: Some(iced::Background::Color(if lit || active { row_fill } else { Color::TRANSPARENT })),
-            text_color: INK,
-            border: iced::Border { radius: theme::CONTROL_RADIUS.into(), ..iced::Border::default() },
-            ..iced::widget::button::Style::default()
-        }
-    }).on_press(if active { Message::Unwatch } else { Message::Watch(duel.id.clone()) }).into()
-}
-
 fn running_panel<'a>(w: &Words, state: &State) -> Element<'a, Message> {
     let live = &state.live;
     let mut list = column![strong(w.t("duels-running"), 17.0, INK)].spacing(12);
     if live.running.is_empty() {
+        let icon_bg = fa(Color::from_rgba(1.0, 1.0, 1.0, 0.04));
+        let icon_badge = container(glyph(Icon::Eye, 22.0, FAINT))
+            .center_x(46.0)
+            .center_y(46.0)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(icon_bg)),
+                border: iced::Border { radius: 999.0.into(), ..iced::Border::default() },
+                ..container::Style::default()
+            });
         let quiet = column![
-            glyph(Icon::Eye, 44.0, FAINT),
-            strong(w.t("duels-quiet"), 16.0, INK),
+            icon_badge,
+            strong(w.t("duels-quiet"), 15.5, INK),
             text(w.t("duels-quiet-note"))
                 .font(theme::SANS)
                 .size(13.0)
@@ -1170,16 +1204,36 @@ fn running_panel<'a>(w: &Words, state: &State) -> Element<'a, Message> {
         .spacing(8)
         .align_x(Alignment::Center)
         .max_width(260.0);
-        list = list.push(container(quiet).center_x(Length::Fill).padding(Padding { top: 14.0, right: 6.0, bottom: 16.0, left: 6.0 }));
+        list = list.push(container(quiet).center_x(Length::Fill).padding(Padding { top: 12.0, right: 6.0, bottom: 14.0, left: 6.0 }));
     } else {
-        let mut rows = column![].spacing(12);
+        let mut rows = column![].spacing(6);
         for duel in &live.running {
+            let active = state.watching.as_ref().is_some_and(|held| held.id == duel.id);
             let note = duel.title.clone().filter(|title| !title.is_empty()).or_else(|| duel.slot.clone()).unwrap_or_else(|| w.t("duels-drafting"));
-            rows = rows.push(row![
+            let eye_ink = if active { theme::ACCENT } else { FAINT };
+            let viewers = row![glyph(Icon::Eye, 13.0, eye_ink), words(duel.watching.to_string(), 12.5, eye_ink)].spacing(4).align_y(Alignment::Center);
+            let inside = row![
                 column![names(w, duel, 14.0), ui::marquee(vec![ui::piece(note, theme::SANS, 12.0, FAINT)])].spacing(2).width(Length::Fill),
                 bold(format!("{}:{}", duel.wins.a, duel.wins.b), 15.0, INK),
-                watch_button(duel, state.watching.as_ref().is_some_and(|held| held.id == duel.id)),
-            ].spacing(10).align_y(Alignment::Center));
+                viewers,
+            ].spacing(10).align_y(Alignment::Center);
+            let row_fill = fa(ROW);
+            let active_edge = fa(Color { a: 0.45, ..theme::ACCENT });
+            rows = rows.push(
+                crate::button::button(container(inside).padding([7, 10]).width(Length::Fill))
+                    .padding(0)
+                    .width(Length::Fill)
+                    .style(move |_, status| {
+                        let lit = matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed);
+                        iced::widget::button::Style {
+                            background: Some(iced::Background::Color(if active || lit { row_fill } else { Color::TRANSPARENT })),
+                            text_color: INK,
+                            border: iced::Border { color: if active { active_edge } else { Color::TRANSPARENT }, width: if active { 1.0 } else { 0.0 }, radius: 10.0.into() },
+                            ..iced::widget::button::Style::default()
+                        }
+                    })
+                    .on_press(if active { Message::Unwatch } else { Message::Watch(duel.id.clone()) }),
+            );
         }
         list = list.push(scrollable(rows).direction(ui::hidden_bar()));
     }
@@ -1199,7 +1253,7 @@ fn finished_panel<'a>(w: &Words, state: &State) -> Element<'a, Message> {
     if live.finished.is_empty() {
         list = list.push(words(w.t("duels-finished-none"), 14.0, FAINT));
     } else {
-        let mut rows = column![].spacing(10);
+        let mut rows = column![].spacing(6);
         for duel in live.finished.iter().take(6) {
             rows = rows.push(archive::match_row(w, duel, ago(w, duel.seconds_ago)));
         }
@@ -1208,24 +1262,84 @@ fn finished_panel<'a>(w: &Words, state: &State) -> Element<'a, Message> {
     container(list).padding(22.0).width(Length::Fill).style(slab_faded()).into()
 }
 
+fn my_recent_panel<'a>(w: &Words, state: &State) -> Option<Element<'a, Message>> {
+    let me = state.player?;
+    let mine: Vec<&Running> = state.live.finished.iter().filter(|duel| duel.players.iter().any(|p| p.player == me)).take(4).collect();
+    if mine.is_empty() {
+        return None;
+    }
+    let header = row![
+        strong(w.t("duels-my-recent"), 16.5, INK),
+        Space::new().width(Length::Fill),
+        ui::small_button(w.t("duels-history"), Message::Archive(archive::Message::Open)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let mut rows = column![].spacing(6);
+    for duel in mine {
+        let them = duel.players.iter().find(|p| p.player != me);
+        let opp_name = them.and_then(|p| p.name.clone()).unwrap_or_default();
+        let my_side_a = duel.players.iter().find(|p| p.player == me).and_then(|p| p.side.as_deref()) == Some("A");
+        let (my_w, their_w) = if my_side_a { (duel.wins.a, duel.wins.b) } else { (duel.wins.b, duel.wins.a) };
+        let won = duel.winner == Some(me) || (duel.winner.is_none() && my_w > their_w);
+        let lost = (duel.winner.is_some() && duel.winner != Some(me)) || (duel.winner.is_none() && their_w > my_w);
+        let (badge_text, badge_colour) = if won {
+            (w.t("duels-badge-win"), WON)
+        } else if lost {
+            (w.t("duels-badge-loss"), LOST)
+        } else {
+            ("—".to_owned(), FAINT)
+        };
+        let badge_fill = fa(Color { a: 0.16, ..badge_colour });
+        let badge = container(strong(badge_text, 12.0, badge_colour))
+            .center_x(28.0)
+            .center_y(24.0)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(badge_fill)),
+                border: iced::Border { radius: 6.0.into(), ..iced::Border::default() },
+                ..container::Style::default()
+            });
+        let inside = row![
+            badge,
+            player_face(&opp_name, them.and_then(|p| p.osu_id), 26.0),
+            container(strong(opp_name, 14.0, INK)).width(Length::Fill).clip(true),
+            bold(format!("{my_w} : {their_w}"), 15.0, if won { WON } else if lost { LOST } else { INK }),
+            words(ago(w, duel.seconds_ago), 12.0, FAINT),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        rows = rows.push(
+            crate::button::button(container(inside).padding([6, 10]).width(Length::Fill))
+                .style(ui::button_faded(theme::quiet))
+                .padding(0)
+                .width(Length::Fill)
+                .on_press(Message::Archive(archive::Message::Select((*duel).clone()))),
+        );
+    }
+    Some(container(column![header, rows].spacing(10)).padding(20.0).width(Length::Fill).style(slab_faded()).into())
+}
+
 fn live_panels<'a>(w: &Words, state: &State) -> Element<'a, Message> {
     column![running_panel(w, state), finished_panel(w, state)].spacing(16).width(Length::Fill).into()
 }
 
-fn ways<'a>(w: &Words, stacked: bool) -> Element<'a, Message> {
+fn ways<'a>(w: &Words) -> Element<'a, Message> {
     let tile = |mark: Icon, title: &str, note: &str| -> Element<'a, Message> {
-        container(column![glyph(mark, 20.0, MUTED), strong(w.t(title), 16.0, INK), words(w.t(note), 14.0, FAINT)].spacing(8))
-            .padding(18)
+        let head = row![glyph(mark, 17.0, MUTED), strong(w.t(title), 14.5, INK)].spacing(8).align_y(Alignment::Center);
+        container(column![head, words(w.t(note), 13.0, FAINT)].spacing(6))
+            .padding(16)
             .width(Length::Fill)
+            .height(118.0)
             .style(slab_faded())
             .into()
     };
-    let tiles = [
+    row![
         tile(Icon::Pool, "duels-way-pool", "duels-way-pool-note"),
         tile(Icon::Ban, "duels-way-draft", "duels-way-draft-note"),
         tile(Icon::Check, "duels-way-room", "duels-way-room-note"),
-    ];
-    if stacked { column(tiles).spacing(12).width(WAYS_WIDTH).into() } else { row(tiles).spacing(12).into() }
+    ]
+    .spacing(12)
+    .into()
 }
 
 pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Message> {
@@ -1240,16 +1354,18 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
         return crate::duel_view::view(state, duel, w, now, wide);
     }
     let wide = wide / grown;
-    let hero = container(column![standing(w, state.me.as_ref(), client_toggle(w, state)), action(w, state, now)].spacing(28)).padding(32).width(Length::Fill).style(slab_faded());
-    let roomy = wide >= ROOMY;
-    let top: Element<'a, Message> = if roomy { row![hero, ways(w, true)].spacing(16).into() } else { column![hero, ways(w, false)].spacing(16).into() };
-    let mut left = column![top].spacing(16).width(Length::Fill);
+    let hero = container(column![standing(w, state.me.as_ref(), client_toggle(w, state)), action(w, state, now)].spacing(24)).padding(28).width(Length::Fill).style(slab_faded());
+    let mut left = column![hero].spacing(16).width(Length::Fill);
+    if let Some(recent) = my_recent_panel(w, state) {
+        left = left.push(recent);
+    }
+    left = left.push(ways(w));
     if let Some(why) = state.failed.as_ref().or(state.roles_failed.as_ref()) {
         left = left.push(row![glyph(Icon::Warn, 16.0, LOST), words(w.with("duels-failed", &[("reason", why.clone())]), 14.0, MUTED)].spacing(8).align_y(Alignment::Center));
     }
     let content_width = (wide - 80.0).clamp(1.0, PAGE_WIDTH);
     let stacked = content_width < 820.0;
-    let left_width = if stacked { content_width } else { content_width - LIVE_WIDTH - 28.0 };
+    let left_width = if stacked { content_width } else { content_width - LIVE_WIDTH - 24.0 };
     if let Some(running) = &state.watching {
         left = column![crate::duel_watch::view(state, running, w, left_width), left].spacing(16).width(Length::Fill);
     }
@@ -1257,7 +1373,7 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
     let body: Element<'a, Message> = if stacked {
         scrollable(column![left, directory].spacing(16)).direction(ui::hidden_bar()).into()
     } else {
-        row![scrollable(left).direction(ui::hidden_bar()).width(Length::Fill), scrollable(container(directory).width(LIVE_WIDTH)).direction(ui::hidden_bar()).width(LIVE_WIDTH).height(Length::Fill)].spacing(28).height(Length::Fill).into()
+        row![scrollable(left).direction(ui::hidden_bar()).width(Length::Fill), scrollable(container(directory).width(LIVE_WIDTH)).direction(ui::hidden_bar()).width(LIVE_WIDTH).height(Length::Fill)].spacing(24).height(Length::Fill).into()
     };
     let page = container(body).width(Length::Fill).max_width(PAGE_WIDTH);
     let home = container(page).padding(Padding { top: 8.0, right: 40.0, bottom: 28.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill);
@@ -1409,8 +1525,8 @@ mod tests {
         let mut state = State { lazer_supported: true, ..Default::default() };
         state.update(Message::SelectClient(crate::duels::Client::Lazer), 100);
         assert_eq!(state.update(Message::Challenge(42), 100), vec![Effect::Invite(42, crate::duels::Client::Lazer)]);
-        assert_eq!(state.update(Message::OpenRoom(123), 100), vec![Effect::OpenRoom(123)]);
-        assert!(state.update(Message::OpenRoom(0), 100).is_empty());
+        assert_eq!(state.update(Message::OpenRoom(crate::duels::Client::Lazer, 123), 100), vec![Effect::OpenRoom(crate::duels::Client::Lazer, 123)]);
+        assert!(state.update(Message::OpenRoom(crate::duels::Client::Stable, 0), 100).is_empty());
     }
 
     #[test]

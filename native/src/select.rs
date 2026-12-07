@@ -1039,7 +1039,7 @@ impl Main {
         let full = max.is_some_and(|max| u32::from(entry.combo) >= max);
         let mut combo_line = row![value(entry.combo.to_string())].spacing(4).align_y(iced::alignment::Vertical::Bottom);
         if let Some(max) = max {
-            combo_line = combo_line.push(container(text(format!("{} {}", w.t("combo-of"), max)).font(theme::SANS).size(theme::CAPTION * grow).wrapping(text::Wrapping::None).color(ui::faded(FAINT))).padding(Padding::ZERO.bottom(4.0 * grow)));
+            combo_line = combo_line.push(container(text(format!("{} {}", w.t("combo-of"), max)).font(theme::SANS).size(theme::CAPTION * grow).wrapping(text::Wrapping::None).color(ui::faded(FAINT))).padding(Padding::ZERO.bottom(ui::baseline_lift(24.0 * grow, theme::CAPTION * grow))));
         }
         let combo_bar = canvas(ComboBar { share: combo_share, full, alpha: ui::fade() }).width(Length::Fill).height(3.0);
         let [c300, c100, c50, miss] = entry.counts;

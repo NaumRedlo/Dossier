@@ -3482,7 +3482,7 @@ fn add_map_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message>
 
 const CATALOG_WIDEST: f32 = 1380.0;
 
-fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<'a, Message> {
+fn catalog_view<'a>(w: &Words, state: &'a State, wide: f32, k: f32) -> Element<'a, Message> {
     let Some(coverage) = &state.desk.coverage else { return panel(words(w.t("desk-loading"), 15.0 * k, FAINT)) };
     let totals = &coverage.totals;
     let group = |value: u32| w.lang().group(u64::from(value));
@@ -3622,8 +3622,27 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         strip = strip.push(button(tight(w.t("desk-unfold-all"), 12.5 * k, MUTED)).padding([4.0 * k, 9.0 * k]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::UnfoldAll));
         table_col = column![container(strip.wrap().vertical_spacing(4)).width(Length::Fixed(inner_table_wide)), table_col].spacing(8.0 * k);
     }
-    let table = container(table_col)
-        .padding([14.0 * k, workspace::INSET]).width(Length::Shrink).height(Length::Shrink).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
+    let aside_wide = if wide < 1160.0 { 280.0 * k } else { 320.0 * k };
+    let table_natural = inner_table_wide + 2.0 * workspace::INSET;
+    let avail = (wide - 80.0).max(400.0);
+    let needs_hscroll = table_natural + workspace::GAP + aside_wide > avail;
+    let table_body: Element<'a, Message> = if needs_hscroll {
+        scrollable(table_col)
+            .direction(iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::new().width(5).scroller_width(5),
+            ))
+            .width(Length::Fill)
+            .into()
+    } else {
+        table_col.into()
+    };
+    let table = container(table_body)
+        .padding([14.0 * k, workspace::INSET])
+        .width(if needs_hscroll { Length::Fill } else { Length::Shrink })
+        .height(Length::Shrink)
+        .max_height(620.0 * k)
+        .id(iced::widget::Id::new("desk-catalog-table"))
+        .style(ui::box_faded(workspace::surface));
     let (aside, tall): (Element<'a, Message>, bool) = if state.adding_map {
         (add_map_view(w, state, k), true)
     } else {
@@ -3634,7 +3653,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     };
     let aside: Element<'a, Message> = container(aside)
         .padding(18)
-        .width(320.0 * k)
+        .width(aside_wide)
         .height(if tall { Length::Fill } else { Length::Shrink })
         .max_height(if state.adding_map { 760.0 } else { 620.0 } * k)
         .id(iced::widget::Id::new("desk-catalog-aside"))
@@ -3643,11 +3662,11 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     let aside = container(occupancy::mark(state, aside, state.band.is_some(), 12.0, |person| {
         person.section == "catalog" && state.band.as_ref().is_some_and(|(slot, band)| person.slot.as_ref() == Some(slot) && person.band == Some(*band))
     }))
-        .width(320.0 * k)
+        .width(aside_wide)
         .height(if tall { Length::Fill } else { Length::Shrink })
         .max_height(if state.adding_map { 760.0 } else { 620.0 } * k);
     let content = row![table, aside].spacing(workspace::GAP).height(Length::Fill);
-    let total_wide = (inner_table_wide + 2.0 * workspace::INSET + workspace::GAP + 320.0 * k).min(CATALOG_WIDEST);
+    let total_wide = (table_natural + workspace::GAP + aside_wide).min(CATALOG_WIDEST);
     container(column![tiles, content].spacing(12).height(Length::Fill)).max_width(total_wide).height(Length::Fill).into()
 }
 

@@ -1263,15 +1263,16 @@ fn me_card<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
         }
         head = head.push(said);
     }
+    let pp_lift = ui::baseline_lift(30.0, 11.0);
     let mut weekly = row![
         text(w.lang().group((f64::from(you.pp) * f).round() as u64)).font(theme::SANS_SEMI).size(30.0).wrapping(text::Wrapping::None).color(ui::faded(INK)),
-        ui::mono_small(w.t("board-pp"), FAINT),
+        container(ui::mono_small(w.t("board-pp"), FAINT)).padding(Padding::ZERO.bottom(pp_lift)),
         ui::grow(),
     ]
     .spacing(6)
     .align_y(iced::alignment::Vertical::Bottom);
     if let Some((delta, _)) = signed(you.gained[0], 0) {
-        weekly = weekly.push(ui::mono_small(w.with("week-delta", &[("value", delta)]), coral));
+        weekly = weekly.push(container(ui::mono_small(w.with("week-delta", &[("value", delta)]), coral)).padding(Padding::ZERO.bottom(pp_lift)));
     }
     let fact = |label: String, value: String, delta: Option<(String, bool)>| -> Element<'a, Message> {
         let mut line = row![text(label).font(theme::SANS).size(12.0).color(ui::faded(MUTED)).width(Length::Fill), ui::mono_small(value, INK)].spacing(8).align_y(iced::Center);

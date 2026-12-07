@@ -5,8 +5,8 @@ use dossier_replay::{GameMode, HitCounts, Mods, Replay, ReplayFrame};
 
 use super::Stage;
 
-pub const SIZE_SPLIT: (u32, u32) = (640, 360);
-pub const SIZE_FOCUS: (u32, u32) = (960, 540);
+pub const SIZE_SPLIT: (u32, u32) = (800, 450);
+pub const SIZE_FOCUS: (u32, u32) = (1280, 720);
 
 #[derive(Debug, Clone)]
 pub struct RenderedFrame {
@@ -61,17 +61,11 @@ fn build_scene<'a>(
     stage: &'a Stage,
     game: &'a dossier_sim::GameState,
     replay: &Replay,
-    frames: &[ReplayFrame],
     size: (u32, u32),
 ) -> dossier_render::Scene<'a> {
     let mut scene = dossier_render::Scene::new(game, stage.render_skin.clone()).signed_by(replay);
     if let Some(bg) = stage.backdrop_for(size) {
         scene = scene.with_backdrop((**bg).clone());
-    }
-    let first_obj_ms = stage.timeline(Mods::new(0)).objects.first().map_or(0.0, |o| o.start_ms);
-    let joined_late = frames.first().is_some_and(|f| (f.time_ms as f64) > first_obj_ms + 500.0);
-    if joined_late {
-        scene = scene.bare();
     }
     scene
 }
@@ -86,7 +80,7 @@ pub fn render_once(
 ) -> crate::film::Frame {
     let replay = synthetic_replay(player_name, mods, frames.to_vec());
     let game = dossier_sim::GameState::with_mods(&stage.map, &replay, sim_mods(mods));
-    let scene = build_scene(stage, &game, &replay, frames, size);
+    let scene = build_scene(stage, &game, &replay, size);
     let layout = dossier_render::Layout::new(size.0, size.1);
     let pixmap = scene.frame(time_ms, &layout);
     crate::film::Frame::new(crate::film::reel(), size.0, size.1, pixmap.take())
@@ -200,7 +194,7 @@ fn run_worker(shared: Arc<Shared>) {
         let has_backdrop = stage.backdrop_for(scene_size).is_some();
         let replay = synthetic_replay(&req.player_name, req.mods, cached_frames.clone());
         let game = dossier_sim::GameState::with_mods(&stage.map, &replay, sim_mods(req.mods));
-        let scene = build_scene(&stage, &game, &replay, &cached_frames, scene_size);
+        let scene = build_scene(&stage, &game, &replay, scene_size);
         let mut drawn_key = (req.time_ms.wrapping_sub(1), req.size);
         let mut current = req;
         loop {

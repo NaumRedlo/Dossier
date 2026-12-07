@@ -54,6 +54,8 @@ pub struct State {
     pub watch_asked: Option<i64>,
     pub watch_frames: [Option<crate::duel_watch::RenderedFrame>; 2],
     pub watch_focus: Option<usize>,
+    pub watch_ended: bool,
+    pub watch_pending: Option<Running>,
     pub roles: Vec<String>,
     pub played_ms: Option<i64>,
     pub hovered: Option<(i64, std::time::Instant)>,
@@ -327,18 +329,23 @@ impl State {
                     if let Some(queue) = &snapshot.queue { self.client = if self.lazer_supported { queue.client } else { crate::duels::Client::Stable }; }
                 }
                 let mut effects = self.follow();
-                if let Some(held) = &self.watching {
-                    if let Some(fresh) = self.live.running.iter().find(|duel| duel.id == held.id) {
+                if let Some(held) = self.watching.clone() {
+                    let instant = std::time::Instant::now();
+                    if let Some(fresh) = self.live.running.iter().find(|duel| duel.id == held.id).cloned() {
+                        self.watch_ended = false;
                         if fresh.beatmap_id != held.beatmap_id {
-                            self.broadcast = Default::default();
-                            self.rounds.clear();
-                            self.heard_states.clear();
-                            self.watch_stage = None;
-                            self.watch_asked = None;
-                            self.watch_frames = [None, None];
+                            if self.watch_draining(instant) {
+                                self.watch_pending = Some(fresh);
+                            } else {
+                                effects.extend(self.switch_watch_map(fresh));
+                            }
+                        } else {
+                            self.watch_pending = None;
+                            self.watching = Some(fresh);
+                            effects.extend(self.ask_stage());
                         }
-                        self.watching = Some(fresh.clone());
-                        effects.extend(self.ask_stage());
+                    } else if self.watch_draining(instant) {
+                        self.watch_ended = true;
                     } else {
                         effects.extend(self.step(Message::Unwatch, now));
                     }
@@ -549,6 +556,8 @@ impl State {
                 self.watch_asked = None;
                 self.watch_frames = [None, None];
                 self.watch_focus = None;
+                self.watch_ended = false;
+                self.watch_pending = None;
                 self.broadcast = Default::default();
                 self.rounds.clear();
                 self.heard_states.clear();
@@ -561,6 +570,18 @@ impl State {
             }
             Message::WatchFocus(focus) => {
                 self.watch_focus = focus;
+                Vec::new()
+            }
+            Message::Frame => {
+                if (self.watch_ended || self.watch_pending.is_some()) && !self.watch_draining(std::time::Instant::now()) {
+                    if let Some(next) = self.watch_pending.take() {
+                        return self.switch_watch_map(next);
+                    }
+                    if self.watch_ended {
+                        self.watch_ended = false;
+                        return self.step(Message::Unwatch, now);
+                    }
+                }
                 Vec::new()
             }
             Message::Choose(slot) => {
@@ -679,6 +700,32 @@ impl State {
         self.watching.is_some() || (self.current().is_some() && self.stage() == Stage::Busy)
     }
 
+    pub fn watch_draining(&self, now: std::time::Instant) -> bool {
+        let Some(running) = &self.watching else { return false };
+        running.players.iter().any(|seat| {
+            let Some(&round) = self.rounds.get(&seat.player) else { return false };
+            let rate = crate::duel_watch::player_mods(running, self.heard_states.get(&seat.player)).speed_multiplier();
+            self.broadcast.has_unplayed(seat.player, round, now, rate, 800)
+        })
+    }
+
+    pub fn watch_active(&self, now: std::time::Instant) -> bool {
+        self.watching.as_ref().is_some_and(|running| running.state == "PLAYING") || self.watch_draining(now)
+    }
+
+    fn switch_watch_map(&mut self, fresh: Running) -> Vec<Effect> {
+        self.broadcast = Default::default();
+        self.rounds.clear();
+        self.heard_states.clear();
+        self.watch_stage = None;
+        self.watch_asked = None;
+        self.watch_frames = [None, None];
+        self.watch_pending = None;
+        self.watch_ended = false;
+        self.watching = Some(fresh);
+        self.ask_stage()
+    }
+
     fn watch(&mut self, running: Running) -> Vec<Effect> {
         let mut effects = Vec::new();
         if let Some(previous) = self.watching.take() {
@@ -690,6 +737,8 @@ impl State {
         self.heard_states.clear();
         self.watch_frames = [None, None];
         self.watch_focus = None;
+        self.watch_ended = false;
+        self.watch_pending = None;
         self.watching = Some(running);
         if !self.linked {
             self.linked = true;
@@ -1365,6 +1414,19 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
     if let Some(duel) = state.shown() {
         return crate::duel_view::view(state, duel, w, now, wide);
     }
+    if let Some(running) = &state.watching {
+        let pad = 24.0;
+        let full = (wide + 80.0 - pad * 2.0).max(1.0);
+        let stage = scrollable(crate::duel_watch::view(state, running, w, full))
+            .direction(ui::hidden_bar())
+            .width(Length::Fill)
+            .height(Length::Fill);
+        return container(stage)
+            .padding(Padding { top: 8.0, right: pad, bottom: 20.0, left: pad })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     let wide = wide / grown;
     let hero = container(column![standing(w, state.me.as_ref(), client_toggle(w, state)), action(w, state, now)].spacing(24)).padding(28).width(Length::Fill).style(slab_faded());
     let mut left = column![hero].spacing(16).width(Length::Fill);
@@ -1377,10 +1439,6 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
     }
     let content_width = (wide - 80.0).clamp(1.0, PAGE_WIDTH);
     let stacked = content_width < 820.0;
-    let left_width = if stacked { content_width } else { content_width - LIVE_WIDTH - 24.0 };
-    if let Some(running) = &state.watching {
-        left = column![crate::duel_watch::view(state, running, w, left_width), left].spacing(16).width(Length::Fill);
-    }
     let directory = live_panels(w, state);
     let body: Element<'a, Message> = if stacked {
         scrollable(column![left, directory].spacing(16)).direction(ui::hidden_bar()).into()
@@ -1699,6 +1757,41 @@ mod tests {
         assert!(state.heard_states.is_empty());
         assert_eq!(state.watching.as_ref().unwrap().beatmap_id, Some(12));
         assert!(state.update(snapshot(vec![]), 0).contains(&Effect::Order(crate::duels::Order::Unwatch("watched".into()))));
+        assert!(state.watching.is_none());
+    }
+
+    #[test]
+    fn spectators_finish_draining_buffered_frames_before_map_change_or_leaving() {
+        let mut state = State::default();
+        let mut game = Running {
+            id: "watched".into(),
+            state: "PLAYING".into(),
+            beatmap_id: Some(11),
+            players: vec![crate::duels::Seat { player: 1, name: Some("A".into()), side: Some("A".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        state.update(Message::Spectate(game.clone()), 0);
+        let now = std::time::Instant::now();
+        state.broadcast.take(1, 1, &[(10_000, 256.0, 192.0, 0), (11_500, 256.0, 192.0, 0)], now);
+        state.rounds.insert(1, 1);
+
+        let snapshot = |running| Message::Loaded(Ok(Snapshot { live: Live { running, ..Default::default() }, ..Default::default() }));
+        game.beatmap_id = Some(12);
+        let effects = state.update(snapshot(vec![game]), 0);
+        assert!(effects.is_empty(), "map change waits until buffered frames finish playing");
+        assert_eq!(state.watching.as_ref().unwrap().beatmap_id, Some(11));
+        assert_eq!(state.watch_pending.as_ref().unwrap().beatmap_id, Some(12));
+
+        let effects = state.update(snapshot(vec![]), 0);
+        assert!(effects.is_empty(), "duel end waits until buffered frames finish playing");
+        assert!(state.watching.is_some());
+        assert!(state.watch_ended);
+
+        // Once the buffer drains (simulated by replacing broadcast with an older timestamp), Frame unwatch fires.
+        state.broadcast = Default::default();
+        state.watch_pending = None;
+        let effects = state.update(Message::Frame, 0);
+        assert!(effects.contains(&Effect::Order(crate::duels::Order::Unwatch("watched".into()))));
         assert!(state.watching.is_none());
     }
 

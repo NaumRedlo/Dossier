@@ -1246,7 +1246,7 @@ impl canvas::Program<Message> for Halves {
     }
 }
 
-fn meeting_side<'a>(w: &Words, duel: &Duel, side: &str, k: f32) -> Element<'a, Message> {
+fn meeting_side<'a>(w: &Words, duel: &Duel, side: &str, k: f32, scale: f32) -> Element<'a, Message> {
     let person_ = seat(duel, side);
     let name = person_.and_then(|person| person.name.clone()).unwrap_or_default();
     let record = person_.and_then(|person| duel.meeting.as_ref()?.players.get(&person.player.to_string()).cloned()).unwrap_or_default();
@@ -1255,32 +1255,33 @@ fn meeting_side<'a>(w: &Words, duel: &Duel, side: &str, k: f32) -> Element<'a, M
     let block = ui::fading(k, || {
         let rating: Element<'a, Message> = match record.rating {
             Some(value) => row![
-                bold(w.lang().group(value.max(0) as u64), 34.0, INK),
-                container(words(format!("± {}", record.rd.unwrap_or_default()), 20.0, MUTED)).padding(Padding::ZERO.bottom(ui::baseline_lift(34.0, 20.0))),
+                bold(w.lang().group(value.max(0) as u64), 34.0 * scale, INK),
+                container(words(format!("± {}", record.rd.unwrap_or_default()), 20.0 * scale, MUTED)).padding(Padding::ZERO.bottom(ui::baseline_lift(34.0 * scale, 20.0 * scale))),
             ].spacing(10).align_y(Alignment::End).into(),
-            None => bold(w.t("duels-calibration"), 28.0, INK),
+            None => bold(w.t("duels-calibration"), 28.0 * scale, INK),
         };
-        let tally = |value: u32, label: String, colour: Color| -> Element<'a, Message> { column![bold(value.to_string(), 24.0, colour), words(label, 13.0, FAINT)].spacing(2).align_x(align).into() };
-        let fitted_name = ui::fitted(&name, theme::SANS_SEMI, 40.0, 340.0);
+        let tally = |value: u32, label: String, colour: Color| -> Element<'a, Message> { column![bold(value.to_string(), 24.0 * scale, colour), words(label, 13.0 * scale, FAINT)].spacing(2).align_x(align).into() };
+        let fitted_name = ui::fitted(&name, theme::SANS_SEMI, 40.0 * scale, 340.0 * scale);
         column![
-            player_face(&name, person_.map(|p| p.osu_user_id), 112.0),
-            bold(fitted_name, 40.0, side_colour(side)),
+            player_face(&name, person_.map(|p| p.osu_user_id), 112.0 * scale),
+            bold(fitted_name, 40.0 * scale, side_colour(side)),
             rating,
             row![tally(record.won, w.t("duels-won"), GOOD), tally(record.lost, w.t("duels-lost"), LOST)].spacing(22),
         ]
-        .spacing(14)
+        .spacing(14.0 * scale)
         .align_x(align)
-        .max_width(360.0)
+        .max_width(360.0 * scale)
     });
+    let pad_x = 60.0 * scale;
     let placed = container(block)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(iced::alignment::Vertical::Center)
-        .padding(Padding { top: 48.0, left: 60.0, right: 60.0, bottom: 96.0 });
+        .padding(Padding { top: 48.0 * scale, left: pad_x, right: pad_x, bottom: 96.0 * scale });
     if left { placed.into() } else { placed.align_x(iced::alignment::Horizontal::Right).into() }
 }
 
-fn meeting_view<'a>(w: &Words, state: &State, duel: &Duel, t: f32) -> Element<'a, Message> {
+fn meeting_view<'a>(w: &Words, state: &State, duel: &Duel, t: f32, wide: f32) -> Element<'a, Message> {
     let enter = ease(t / 0.7);
     let part = ease((t - 3.60) / 0.75);
     let shift_frac = (1.0 - enter) + part;
@@ -1357,17 +1358,20 @@ fn meeting_view<'a>(w: &Words, state: &State, duel: &Duel, t: f32) -> Element<'a
         .padding(Padding { top: 24.0, ..Padding::ZERO })
     });
     let sides = ease((t - 0.45) / 0.6) * content_out;
+    let card_w = (wide * 0.92).clamp(1200.0, 1760.0);
+    let max_h = (card_w * 0.65).clamp(800.0, 1140.0);
+    let scale = (card_w / 1200.0).clamp(1.0, 1.32);
     let card = stack![
         container(halves).width(Length::Fill).height(Length::Fill).clip(true),
         top,
-        meeting_side(w, duel, "A", sides),
-        meeting_side(w, duel, "B", sides),
+        meeting_side(w, duel, "A", sides, scale),
+        meeting_side(w, duel, "B", sides, scale),
         container(vs).center_x(Length::Fill).center_y(Length::Fill),
         container(history).center_x(Length::Fill).align_y(iced::alignment::Vertical::Bottom).height(Length::Fill).padding(Padding { bottom: 26.0, ..Padding::ZERO }),
     ]
     .width(Length::Fill)
     .height(Length::Fill);
-    container(container(card).width(Length::Fill).height(Length::Fill).max_height(800.0))
+    container(container(card).width(Length::Fill).height(Length::Fill).max_height(max_h))
         .center(Length::Fill)
         .into()
 }
@@ -1469,6 +1473,8 @@ pub fn view<'a>(state: &State, duel: &Duel, w: &Words, now: i64, wide: f32) -> E
         Phase::Ready | Phase::Recovery | Phase::Playing => w.with("duels-caption-round", &[("round", duel.rounds.last().map_or(1, |round| round.ordinal.max(1)).to_string())]),
         Phase::Result => String::new(),
     };
+    let in_meeting = matches!(phase, Phase::Generating | Phase::Room)
+        && state.moments.frozen_met.unwrap_or_else(|| crate::duels_screen::since(state.moments.met_at)) < crate::duels_screen::MEET;
     let body: Element<'a, Message> = match phase {
         Phase::Generating | Phase::Room => {
             let met = state.moments.frozen_met.unwrap_or_else(|| crate::duels_screen::since(state.moments.met_at));
@@ -1480,11 +1486,18 @@ pub fn view<'a>(state: &State, duel: &Duel, w: &Words, now: i64, wide: f32) -> E
             };
             if met < crate::duels_screen::MEET {
                 if inner_k <= 0.001 {
-                    meeting_view(w, state, duel, met)
+                    meeting_view(w, state, duel, met, wide)
                 } else {
-                    let room: Element<'a, Message> = ui::fading(inner_k, || column![head(w, state, duel, now, caption, true), Space::new().height(Length::Fill), content, Space::new().height(Length::Fill)].spacing(14)).into();
+                    let room: Element<'a, Message> = container(
+                        ui::fading(inner_k, || column![head(w, state, duel, now, caption, true), Space::new().height(Length::Fill), content, Space::new().height(Length::Fill)].spacing(14))
+                    )
+                    .width(Length::Fill)
+                    .max_width(1200)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .into();
                     // Room reveals underneath while the red/blue halves slide back apart
-                    stack![room, meeting_view(w, state, duel, met)].width(Length::Fill).height(Length::Fill).into()
+                    stack![room, meeting_view(w, state, duel, met, wide)].width(Length::Fill).height(Length::Fill).into()
                 }
             } else {
                 ui::fading(inner_k, || column![head(w, state, duel, now, caption, true), Space::new().height(Length::Fill), content, Space::new().height(Length::Fill)].spacing(14)).into()
@@ -1506,7 +1519,8 @@ pub fn view<'a>(state: &State, duel: &Duel, w: &Words, now: i64, wide: f32) -> E
     if let Some(why) = &state.failed {
         page = page.push(row![glyph(Icon::Warn, 16.0, LOST), words(w.with("duels-failed", &[("reason", why.clone())]), 14.0, MUTED)].spacing(8).align_y(Alignment::Center));
     }
-    let framed = container(container(page).width(Length::Fill).max_width(1200).height(Length::Fill))
+    let outer_max = if in_meeting { (wide * 0.92).clamp(1200.0, 1760.0) } else { 1200.0 };
+    let framed = container(container(page).width(Length::Fill).max_width(outer_max).height(Length::Fill))
         .padding(Padding { top: 8.0, right: 40.0, bottom: 24.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill);
     framed.into()
 }

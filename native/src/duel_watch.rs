@@ -16,7 +16,7 @@ use iced::widget::{column, container, row, Space};
 use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Renderer, Theme};
 
 use crate::duels::Running;
-use crate::duels_screen::{bold, fa, person, slab_faded, strong, words, Message, State, SIDE_A, SIDE_B};
+use crate::duels_screen::{bold, fa, player_face, slab_faded, strong, words, Message, State, SIDE_A, SIDE_B};
 use crate::glyphs::{glyph, Icon};
 use crate::lang::Words;
 use crate::theme::{self, FAINT, INK, MUTED};
@@ -447,16 +447,51 @@ impl<M> canvas::Program<M> for Field {
     }
 }
 
-fn numbers<'a>(w: &Words, said: Option<&serde_json::Value>) -> Element<'a, Message> {
-    let Some(said) = said else { return Space::new().into() };
-    let score = said.get("score").and_then(serde_json::Value::as_i64).unwrap_or_default();
-    let combo = said.get("combo").and_then(serde_json::Value::as_i64).unwrap_or_default();
-    let accuracy = said.get("accuracy").and_then(serde_json::Value::as_f64).unwrap_or_default();
-    row![
-        strong(format!("{combo}x"), 15.0, theme::GRADE_S),
-        words(format!("{:.2}%", accuracy * 100.0).replace('.', ","), 14.0, MUTED),
-        bold(w.lang().group(score.max(0) as u64), 20.0, INK),
-    ].spacing(14).align_y(Alignment::Center).into()
+fn score_text<'a>(w: &Words, score: Option<i64>, side: Color, leading: bool, tied: bool) -> Element<'a, Message> {
+    let Some(score) = score else { return Space::new().into() };
+    let text = w.lang().group(score.max(0) as u64);
+    if leading {
+        bold(text, 28.0, side)
+    } else {
+        bold(text, 20.0, if tied { INK } else { MUTED })
+    }
+}
+
+fn placed_score<'a>(score: Element<'a, Message>, reach: f32, left_side: bool, leading: bool) -> Element<'a, Message> {
+    if !leading {
+        return if left_side {
+            row![Space::new().width(Length::Fill), score].width(Length::Fill).align_y(Alignment::Center).into()
+        } else {
+            row![score, Space::new().width(Length::Fill)].width(Length::Fill).align_y(Alignment::Center).into()
+        };
+    }
+    let inner = (reach.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let outer = 1000u16.saturating_sub(inner);
+    let mut items = row![].width(Length::Fill).align_y(Alignment::Center);
+    if left_side {
+        if outer > 0 { items = items.push(Space::new().width(Length::FillPortion(outer))); }
+        items = items.push(score);
+        if inner > 0 { items = items.push(Space::new().width(Length::FillPortion(inner))); }
+    } else {
+        if inner > 0 { items = items.push(Space::new().width(Length::FillPortion(inner))); }
+        items = items.push(score);
+        if outer > 0 { items = items.push(Space::new().width(Length::FillPortion(outer))); }
+    }
+    items.into()
+}
+
+fn diff_label<'a>(w: &Words, gap: Option<i64>) -> Element<'a, Message> {
+    let Some(gap) = gap else { return Space::new().width(120).into() };
+    let colour = if gap > 0 { SIDE_A } else if gap < 0 { SIDE_B } else { MUTED };
+    let said = if gap == 0 {
+        w.t("duels-watch-even")
+    } else {
+        format!("+{}", w.lang().group(gap.unsigned_abs()))
+    };
+    container(strong(said, 14.0, colour))
+        .width(120)
+        .align_x(iced::alignment::Horizontal::Center)
+        .into()
 }
 
 pub fn player_mods(running: &Running, said: Option<&serde_json::Value>) -> Mods {
@@ -523,26 +558,34 @@ fn plain_button<'a>(inside: Element<'a, Message>, on: Message) -> Element<'a, Me
         .into()
 }
 
-fn side<'a>(w: &Words, state: &State, running: &Running, index: usize, synced: Option<i64>, wide: f32, focused: bool) -> Element<'a, Message> {
+fn viewport_of<'a>(
+    w: &Words,
+    state: &State,
+    running: &Running,
+    index: usize,
+    synced: Option<i64>,
+    playing: bool,
+    wide: f32,
+    focused: bool,
+) -> Element<'a, Message> {
     let Some(seat) = running.players.get(index) else { return Space::new().into() };
     let colour = if seat.side.as_deref() == Some("B") { SIDE_B } else { SIDE_A };
     let round = state.rounds.get(&seat.player).copied().unwrap_or_default();
     let heard = state.heard_states.get(&seat.player);
     let mods = player_mods(running, heard);
-    let playing = running.state == "PLAYING";
     let time = synced.filter(|_| playing);
     let shown = time.map_or(&[][..], |until| state.broadcast.visible_until(seat.player, round, until));
     let arrived = state.watch_stage.as_ref().filter(|(beatmap, _)| Some(*beatmap) == running.beatmap_id);
     let stage = arrived.and_then(|(_, stage)| stage.clone());
-    let tall = if focused { (wide * 9.0 / 16.0).min(560.0) } else { wide * 9.0 / 16.0 };
+    let tall = if focused { (wide * 9.0 / 16.0).min(680.0) } else { wide * 9.0 / 16.0 };
     let rendered = playing
         .then(|| state.watch_frames[index].as_ref())
         .flatten()
         .filter(|frame| Some(frame.beatmap) == running.beatmap_id && frame.player == seat.player && frame.round == round);
-    let viewport: Element<'a, Message> = if let Some(rendered) = rendered {
+    if let Some(rendered) = rendered {
         let edge = fa(Color { a: 0.28, ..colour });
         let ground = fa(GROUND);
-        let picture = container(crate::film::show_rounded(&rendered.frame, crate::film::Fit::Cover, ui::fade(), FRAME_RADIUS))
+        let picture = container(crate::film::show_rounded(&rendered.frame, crate::film::Fit::Contain, ui::fade(), FRAME_RADIUS))
             .width(Length::Fill)
             .height(tall)
             .style(move |_| container::Style {
@@ -586,17 +629,51 @@ fn side<'a>(w: &Words, state: &State, running: &Running, index: usize, synced: O
         } else {
             canvas.into()
         }
-    };
-    let said = if playing { numbers(w, heard) } else { Space::new().into() };
-    let under = row![strong(seat.name.clone().unwrap_or_default(), 16.0, colour), words(mods.acronyms().join(" "), 13.0, MUTED), Space::new().width(Length::Fill), said].spacing(12).align_y(Alignment::Center);
-    column![viewport, under].spacing(8).width(Length::Fill).into()
+    }
 }
 
-fn lead<'a>(w: &Words, state: &State, running: &Running) -> Element<'a, Message> {
+fn single_under<'a>(w: &Words, state: &State, running: &Running, index: usize, playing: bool) -> Element<'a, Message> {
+    let Some(seat) = running.players.get(index) else { return Space::new().into() };
+    let colour = if seat.side.as_deref() == Some("B") { SIDE_B } else { SIDE_A };
+    let score = playing.then(|| score_of(state, seat.player)).flatten();
+    let other = running.players.get(1 - index).and_then(|other| playing.then(|| score_of(state, other.player)).flatten());
+    let gap = score.zip(other).map(|(mine, theirs)| mine - theirs);
+    let leading = gap.is_some_and(|d| d > 0);
+    let tied = gap == Some(0);
+    let mut items = row![Space::new().width(Length::Fill)].spacing(12).align_y(Alignment::Center);
+    if let Some(d) = gap.filter(|d| *d > 0) {
+        items = items.push(strong(format!("+{}", w.lang().group(d as u64)), 14.0, colour));
+    }
+    items = items.push(score_text(w, score, colour, leading, tied));
+    items.into()
+}
+
+fn mirrored_scoreboard<'a>(w: &Words, state: &State, running: &Running, playing: bool) -> Element<'a, Message> {
     let (Some(a), Some(b)) = (running.players.first(), running.players.get(1)) else { return Space::new().into() };
-    let (Some(first), Some(second)) = (score_of(state, a.player), score_of(state, b.player)) else { return Space::new().height(22).into() };
-    if running.state != "PLAYING" {
-        return Space::new().height(22).into();
+    let score_a = playing.then(|| score_of(state, a.player)).flatten();
+    let score_b = playing.then(|| score_of(state, b.player)).flatten();
+    if score_a.is_none() && score_b.is_none() {
+        return Space::new().into();
+    }
+    let gap = score_a.zip(score_b).map(|(first, second)| first - second);
+    let reach = gap.map_or(0.0, |d| share(d.unsigned_abs() as f64 / LEAD_FULL));
+    let a_leads = gap.is_some_and(|d| d > 0);
+    let b_leads = gap.is_some_and(|d| d < 0);
+    let tied = gap == Some(0);
+    let left = placed_score(score_text(w, score_a, SIDE_A, a_leads, tied), reach, true, a_leads);
+    let right = placed_score(score_text(w, score_b, SIDE_B, b_leads, tied), reach, false, b_leads);
+    row![left, diff_label(w, gap), right]
+        .spacing(10)
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn lead_bar<'a>(state: &State, running: &Running, playing: bool) -> Element<'a, Message> {
+    let (Some(a), Some(b)) = (running.players.first(), running.players.get(1)) else { return Space::new().into() };
+    let (Some(first), Some(second)) = (score_of(state, a.player), score_of(state, b.player)) else { return Space::new().height(6).into() };
+    if !playing {
+        return Space::new().height(6).into();
     }
     let gap = first - second;
     let reach = share(gap.unsigned_abs() as f64 / LEAD_FULL);
@@ -624,9 +701,7 @@ fn lead<'a>(w: &Words, state: &State, running: &Running) -> Element<'a, Message>
     } else {
         row![bar(1.0, false)].width(Length::Fill).align_y(Alignment::Center).into()
     };
-    let said = if gap == 0 { w.t("duels-watch-even") } else { format!("+{}", w.lang().group(gap.unsigned_abs())) };
-    let label = container(strong(said, 14.0, if gap == 0 { MUTED } else { colour })).width(120).align_x(iced::alignment::Horizontal::Center);
-    row![left, label, right].spacing(10).align_y(Alignment::Center).width(Length::Fill).height(22).into()
+    row![left, right].spacing(6).align_y(Alignment::Center).width(Length::Fill).height(6).into()
 }
 
 pub fn view<'a>(state: &State, running: &Running, w: &Words, wide: f32) -> Element<'a, Message> {
@@ -634,15 +709,18 @@ pub fn view<'a>(state: &State, running: &Running, w: &Words, wide: f32) -> Eleme
     let inside = (wide - 40.0).max(1.0);
     let field = if stacked { inside } else { (inside - 14.0) / 2.0 };
     let now = std::time::Instant::now();
+    let playing = state.watch_active(now);
     let times = synced_times(state, running, now);
     let focus = state.watch_focus.filter(|idx| *idx < running.players.len());
     let names: Vec<String> = running.players.iter().map(|seat| seat.name.clone().unwrap_or_default()).collect();
     let a = names.first().cloned().unwrap_or_default();
     let b = names.get(1).cloned().unwrap_or_default();
+    let osu_a = running.players.first().and_then(|seat| seat.osu_id);
+    let osu_b = running.players.get(1).and_then(|seat| seat.osu_id);
     let head = container(row![
-        container(plain_button(row![person(&a, 42.0), strong(a.clone(), 18.0, SIDE_A)].spacing(14).align_y(Alignment::Center).into(), Message::WatchFocus(if focus == Some(0) { None } else { Some(0) }))).width(Length::Fill),
+        container(plain_button(row![player_face(&a, osu_a, 42.0), strong(a.clone(), 18.0, SIDE_A)].spacing(14).align_y(Alignment::Center).into(), Message::WatchFocus(if focus == Some(0) { None } else { Some(0) }))).width(Length::Fill),
         plain_button(column![bold(format!("{} : {}", running.wins.a, running.wins.b), 34.0, INK), words(w.t("duels-watching"), 13.0, FAINT)].spacing(2).align_x(Alignment::Center).into(), Message::WatchFocus(None)),
-        container(plain_button(row![strong(b.clone(), 18.0, SIDE_B), person(&b, 42.0)].spacing(14).align_y(Alignment::Center).into(), Message::WatchFocus(if focus == Some(1) { None } else { Some(1) }))).width(Length::Fill).align_x(iced::alignment::Horizontal::Right),
+        container(plain_button(row![strong(b.clone(), 18.0, SIDE_B), player_face(&b, osu_b, 42.0)].spacing(14).align_y(Alignment::Center).into(), Message::WatchFocus(if focus == Some(1) { None } else { Some(1) }))).width(Length::Fill).align_x(iced::alignment::Horizontal::Right),
     ].align_y(Alignment::Center)).width(Length::Fill);
     let title = running.title.clone().unwrap_or_else(|| caption(w, &running.state));
     let mut line = row![
@@ -657,17 +735,36 @@ pub fn view<'a>(state: &State, running: &Running, w: &Words, wide: f32) -> Eleme
         line = line.push(crate::duels_screen::outlined(words(w.t("duels-watch-both"), 14.0, INK), Some(Message::WatchFocus(None))));
     }
     line = line.push(crate::duels_screen::outlined(words(w.t("close"), 14.0, INK), Some(Message::Unwatch)));
-    let fields: Element<'a, Message> = match focus {
-        Some(idx) => side(w, state, running, idx, times[idx], inside, true),
-        None => {
-            let players = [
-                side(w, state, running, 0, times[0], field, false),
-                side(w, state, running, 1, times[1], field, false),
-            ];
-            if stacked { column(players).spacing(14).into() } else { row(players).spacing(14).into() }
-        }
+    let body: Element<'a, Message> = match focus {
+        Some(idx) => column![
+            viewport_of(w, state, running, idx, times[idx], playing, inside, true),
+            single_under(w, state, running, idx, playing),
+        ]
+        .spacing(8)
+        .width(Length::Fill)
+        .into(),
+        None if stacked => column![
+            column![viewport_of(w, state, running, 0, times[0], playing, field, false), single_under(w, state, running, 0, playing)].spacing(8),
+            column![viewport_of(w, state, running, 1, times[1], playing, field, false), single_under(w, state, running, 1, playing)].spacing(8),
+        ]
+        .spacing(14)
+        .width(Length::Fill)
+        .into(),
+        None => column![
+            row![
+                viewport_of(w, state, running, 0, times[0], playing, field, false),
+                viewport_of(w, state, running, 1, times[1], playing, field, false),
+            ]
+            .spacing(14)
+            .width(Length::Fill),
+            lead_bar(state, running, playing),
+            mirrored_scoreboard(w, state, running, playing),
+        ]
+        .spacing(10)
+        .width(Length::Fill)
+        .into(),
     };
-    let panel = column![head, line, lead(w, state, running), fields, words(w.t("duels-delay"), 14.0, FAINT)].spacing(12);
+    let panel = column![head, line, body].spacing(12);
     container(panel).width(Length::Fill).padding(20).style(slab_faded()).into()
 }
 
@@ -727,9 +824,10 @@ mod tests {
         state.rounds.insert(1, 1);
         state.rounds.insert(2, 1);
 
-        let live_now = t0 + Duration::from_millis(1_000);
-        // raw A = 12_000 + (1000 - 3000) = 10_000, raw B = 10_000 + (1000 - 3000) = 8_000 -> synced both to 8_000.
-        assert_eq!(synced_times(&state, &running, live_now), [Some(8_000), Some(8_000)]);
+        let live_now = t0 + Duration::from_millis(200);
+        // raw A = 12_000 + (200 - WATCH_DELAY_MS), raw B = 10_000 + (200 - WATCH_DELAY_MS) -> synced both to B.
+        let expected_b = 10_000 + 200 - crate::duels::WATCH_DELAY_MS;
+        assert_eq!(synced_times(&state, &running, live_now), [Some(expected_b), Some(expected_b)]);
 
         // If player B stops sending frames and stalls (> SYNC_STALL_MS past last frame), player A keeps moving.
         let later = t0 + Duration::from_millis(5_000);

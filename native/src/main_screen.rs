@@ -1776,7 +1776,7 @@ impl Main {
         }
         let moving = self.duels.lively() || self.duels.animating();
         let watching_here = self.duels.watching.is_some() && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels;
-        let watching_live = watching_here && self.duels.watching.as_ref().is_some_and(|running| running.state == "PLAYING");
+        let watching_live = watching_here && self.duels.watch_active(Instant::now());
         if watching_here || moving {
             let every = if moving || watching_live { Duration::from_millis(16) } else { Duration::from_millis(33) };
             parts.push(iced::time::every(every).map(|_| Message::Community(crate::community_screen::Message::Duels(crate::duels_screen::Message::Frame))));
@@ -2302,7 +2302,8 @@ impl Main {
         }
         let now = Instant::now();
         let active = (|| {
-            let running = self.duels.watching.as_ref().filter(|running| running.state == "PLAYING")?;
+            if !self.duels.watch_active(now) { return None; }
+            let running = self.duels.watching.as_ref()?;
             let (beatmap, stage) = self.duels.watch_stage.as_ref()?;
             if Some(*beatmap) != running.beatmap_id { return None; }
             Some((running.clone(), *beatmap, stage.as_ref()?.clone()))
@@ -2364,7 +2365,8 @@ impl Main {
     fn sync_duel_song(&mut self) {
         let now = Instant::now();
         let playing = (|| {
-            let running = self.duels.watching.as_ref().filter(|running| running.state == "PLAYING")?;
+            if !self.duels.watch_active(now) { return None; }
+            let running = self.duels.watching.as_ref()?;
             let (beatmap, stage) = self.duels.watch_stage.as_ref()?;
             if Some(*beatmap) != running.beatmap_id { return None; }
             let stage = stage.as_ref()?;

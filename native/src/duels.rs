@@ -782,7 +782,7 @@ pub fn connect(account: Account, cursor: Option<Receiver<Cursor>>, mut heard: im
     Link { orders }
 }
 
-pub const WATCH_DELAY_MS: i64 = 3000;
+pub const WATCH_DELAY_MS: i64 = 1000;
 const RESTART_MS: i64 = 2000;
 const DRIFT_MS: i64 = 1500;
 
@@ -871,6 +871,13 @@ impl Broadcast {
         self.tracks.get(&(player, round)).map_or(0, |track| track.frames.len())
     }
 
+    pub fn has_unplayed(&self, player: i64, round: u32, now: Instant, rate: f64, tail_ms: i64) -> bool {
+        let Some(track) = self.tracks.get(&(player, round)) else { return false };
+        let Some(last) = track.frames.last() else { return false };
+        let Some(until) = self.until_at_rate(player, round, now, rate) else { return false };
+        until < last.time_ms + tail_ms
+    }
+
     pub fn forget(&mut self, round_before: u32) {
         self.tracks.retain(|(_, round), _| *round >= round_before);
     }
@@ -906,10 +913,12 @@ mod tests {
         for n in 0..=4 {
             broadcast.take_at_rate(1, 2, &[(1500 * n, 2.0, 3.0, 0)], start + Duration::from_secs(n as u64), 1.5);
         }
-        let now = start + Duration::from_secs(5);
+        let now = start + Duration::from_millis(WATCH_DELAY_MS as u64 + 2_000);
         assert_eq!(broadcast.play_time(1, 2, now, 1.5), Some(3000));
         assert_eq!(broadcast.visible_at_rate(1, 2, now, 1.5).len(), 3);
+        assert!(broadcast.has_unplayed(1, 2, now, 1.5, 800));
         assert_eq!(broadcast.play_time(1, 2, now + Duration::from_secs(30), 1.5), Some(6000));
+        assert!(!broadcast.has_unplayed(1, 2, now + Duration::from_secs(30), 1.5, 800));
     }
 
     #[test]

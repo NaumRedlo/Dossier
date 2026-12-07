@@ -4,6 +4,13 @@
     <img src="docs/dossier-wordmark-light.png" width="252" alt="Dossier">
   </picture>
 </h1>
+<p align="center">
+  <a href="https://github.com/NaumRedlo/Dossier/releases/latest"><img src="https://img.shields.io/github/v/release/NaumRedlo/Dossier?style=flat-square&label=release&labelColor=18181b&color=d94a4a" alt="Latest release"></a>
+  <a href="https://github.com/NaumRedlo/Dossier/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NaumRedlo/Dossier/ci.yml?branch=continuum&style=flat-square&label=build&labelColor=18181b" alt="CI status"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-27272a?style=flat-square&labelColor=18181b" alt="Windows | macOS | Linux">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/NaumRedlo/Dossier?style=flat-square&labelColor=18181b&color=27272a" alt="MIT license"></a>
+  <a href="https://github.com/NaumRedlo/Dossier/releases"><img src="https://img.shields.io/github/downloads/NaumRedlo/Dossier/total?style=flat-square&label=downloads&labelColor=18181b&color=27272a" alt="Downloads"></a>
+</p>
 <p align="center">An osu! desktop companion for watching replays, rendering videos and building tournament pools.</p>
 <p align="center"><a href="https://github.com/NaumRedlo/Dossier/releases"><strong>Download Dossier</strong></a> · <a href="#build-from-source">Build from source</a> · <a href="docs/README.md">Documentation</a></p>
 

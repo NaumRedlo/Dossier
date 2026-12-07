@@ -5,7 +5,7 @@
   </picture>
 </h1>
 <p align="center">
-  <a href="https://github.com/NaumRedlo/Dossier/releases/latest"><img src="https://img.shields.io/github/v/release/NaumRedlo/Dossier?style=flat-square&label=release&labelColor=18181b&color=d94a4a" alt="Latest release"></a>
+  <a href="https://github.com/NaumRedlo/Dossier/releases"><img src="https://img.shields.io/github/v/release/NaumRedlo/Dossier?include_prereleases&style=flat-square&label=release&labelColor=18181b&color=d94a4a" alt="Latest release"></a>
   <a href="https://github.com/NaumRedlo/Dossier/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NaumRedlo/Dossier/ci.yml?branch=continuum&style=flat-square&label=build&labelColor=18181b" alt="CI status"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-27272a?style=flat-square&labelColor=18181b" alt="Windows | macOS | Linux">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/NaumRedlo/Dossier?style=flat-square&labelColor=18181b&color=27272a" alt="MIT license"></a>

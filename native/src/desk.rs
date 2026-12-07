@@ -144,6 +144,7 @@ pub struct Task {
     pub state: Option<String>,
     pub map: Map,
     pub opinions: Option<Opinions>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

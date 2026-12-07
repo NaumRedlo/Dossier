@@ -2188,7 +2188,7 @@ desk-duels-empty-title = Looks like nobody is playing right now...
 desk-duels-empty-note = Active and stuck duels will appear here automatically
 desk-guide-common =
     5.0–10.0★ strictly with slot mods; rounds run with NF, so score must be earned across the map
-    Banned: TV Size, Cut Ver, Sped Up, Nightcore, broken stacks, and single-spike filler
+    Banned: TV Size, Sped Up, Nightcore, broken stacks, single-spike filler (Cut Ver. allowed at 2:00+)
     1v1 repeatability: the stronger player in this skill wins, not a coin-flip ending
     Length 1:30–4:30 (DT 2:00+, min 1:45; TB 3:30–6:00); auto-admit Ranked only
     Reserve slots (NM5–FM3) build the pool base for future team modes
@@ -2230,8 +2230,8 @@ desk-guide-hd1 =
 desk-guide-hd2 =
     Note-order memory and dense overlap reading under Hidden without approach-circle cues
     Misreading note order and mistiming entries into dense clusters under HD
-    Hard cap AR ≤ 8.5 (ideal 7.0–8.5) | CS 3.8–4.8 | Dense screen | Readable note order with HD
-    Regular AR 9+ HD maps (HD1) or broken gimmick stacks without logic (NM6)
+    AR ≤ 8.5 (5–6.5★) | AR ≤ 8.8 (6.5–8★) | AR ≤ 9.0 (8★+) | CS 3.8–4.8 | Dense screen with HD
+    Regular AR above cap (HD1) or broken gimmick stacks without logic (NM6)
 desk-guide-hd3 =
     Slider control, alternate tapping, and complex rhythm transitions blind under Hidden
     Sliderbreaks and rhythm slips while reading technical sliders and alt chains with HD
@@ -2296,7 +2296,7 @@ desk-cell-mapper-skew = Mapper skew: the pool generator allows at most 2 maps pe
 desk-cell-issues = Flagged: { $count }
 desk-cell-clean = All clean
 desk-audit-issues-title = Needs attention
-desk-warn-ar-high = AR > 8.5
+desk-warn-ar-high = AR above cap
 desk-warn-cs-low = CS < 6.0 HR
 desk-warn-trimmed = Cut / short version
 desk-warn-short = Too short

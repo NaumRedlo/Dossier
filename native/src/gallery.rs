@@ -1623,7 +1623,7 @@ fn staged_desk() -> crate::desk_screen::State {
         reasons: vec![Reason { feature: "streams.lengths.3-5".into(), weight: 1.2, level: Some(1.4) }, Reason { feature: "angle_deg.p90".into(), weight: 0.8, level: Some(0.9) }, Reason { feature: "streams.lengths.16-31".into(), weight: -0.6, level: Some(0.2) }],
         outside: false, version: "kamerton-3".into(),
     };
-    let task = |kind: &str, reason: &str, slot: Option<&str>, map: Map, ago: i64| Task { secondary: None, tier: None, reasons: Vec::new(), kind: kind.into(), id: Some(map.beatmap_id), reason: reason.into(), since: stamp(ago), slot: slot.map(Into::into), state: None, map, opinions: None };
+    let task = |kind: &str, reason: &str, slot: Option<&str>, map: Map, ago: i64| Task { secondary: None, tier: None, reasons: Vec::new(), kind: kind.into(), id: Some(map.beatmap_id), reason: reason.into(), since: stamp(ago), slot: slot.map(Into::into), state: None, map, opinions: None, ..Default::default() };
     let mut first = task("review", "uncertain_revealed", Some("NM3"), map(5687673, 2612145, "HOT LIMIT", "Extreme", "Nevo", 5.71), 720);
     first.map.model = Some(guess);
     first.map.tags = Some(crate::desk::Tags { raw: "owc2024 qf nm2 stream technical japanese vocaloid".into(), tournaments: vec!["owc2024".into()], stages: vec!["qf".into()], slots: vec!["NM3".into()] });

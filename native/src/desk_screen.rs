@@ -1234,6 +1234,7 @@ impl State {
                     self.prefill_match();
                 }
                 self.picking = false;
+                self.slot_guide = false;
                 self.failed = None;
                 let sets: Vec<Option<i64>> = match tab {
                     Tab::Label => self.next_map().map(|(_, map)| map.beatmapset_id).into_iter().collect(),
@@ -1245,16 +1246,19 @@ impl State {
             Message::Filter(filter) => {
                 self.filter = filter;
                 self.picked = None;
+                self.slot_guide = false;
                 Vec::new()
             }
             Message::NotThis(moving) => {
                 self.moving = moving;
+                self.slot_guide = false;
                 Vec::new()
             }
             Message::Pick(beatmap) => {
                 self.inspecting = None;
                 self.picked = Some(beatmap);
                 self.moving = false;
+                self.slot_guide = false;
                 self.reason.clear();
                 let set = self.task().and_then(|task| task.map.beatmapset_id);
                 self.covered([set])
@@ -1268,8 +1272,10 @@ impl State {
                 let Some(task) = self.task() else { return Vec::new() };
                 let secondary = matches!(decision, "APPROVE" | "MOVE").then(|| self.secondary_for(task)).map(|pick| pick.filter(|pick| Some(pick) != slot.as_ref().or(task.slot.as_ref())));
                 let grade = matches!(decision, "APPROVE" | "MOVE").then(|| (self.tier_for(task), self.marks_for(task)));
-                let post = Post::Review { beatmap: task.map.beatmap_id, decision, slot, secondary, grade, reason: self.reason.trim().to_owned() };
-                self.pending_review = Some(task.map.beatmap_id);
+                let beatmap = task.map.beatmap_id;
+                let post = Post::Review { beatmap, decision, slot, secondary, grade, reason: self.reason.trim().to_owned() };
+                self.slot_guide = false;
+                self.pending_review = Some(beatmap);
                 self.post(post)
             }
             Message::Posted(said) => {
@@ -2311,9 +2317,45 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
     }
     let reason = column![words(w.t("desk-reason"), 13.0 * k, MUTED), field_k(String::new(), &state.reason, Message::Reason, k)].spacing(6);
     let _ = caption;
-    let decision = column![bold(question, 24.0 * k, INK), container(answers).padding(Padding { top: 4.0 * k, bottom: 8.0 * k, ..Padding::ZERO }), grade_row(w, state, task, k), secondary_row(w, state, task, k), reason]
-        .spacing(8)
-        .width(Length::Fill);
+    let guide_slot = (!state.moving).then(|| task.slot.as_deref()).flatten().filter(|slot| slot_rule(w, slot).is_some());
+    let decision: Element<'a, Message> = if state.slot_guide {
+        if let Some(slot) = guide_slot {
+            container(slot_guide_view(w, slot, "desk-back", k))
+                .width(Length::Fill)
+                .height(Length::Fixed(460.0 * k))
+                .into()
+        } else {
+            column![bold(question, 24.0 * k, INK), container(answers).padding(Padding { top: 4.0 * k, bottom: 8.0 * k, ..Padding::ZERO }), grade_row(w, state, task, k), secondary_row(w, state, task, k), reason]
+                .spacing(8)
+                .width(Length::Fill)
+                .into()
+        }
+    } else {
+        let mut q_row = row![bold(question, 24.0 * k, INK)].spacing(8).align_y(Alignment::Center);
+        if guide_slot.is_some() {
+            let help_btn = ui::tip(
+                button(container(glyph(Icon::Help, 16.0 * k, MUTED)).center_x(28.0 * k).center_y(28.0 * k))
+                    .padding(0)
+                    .style(quiet(false, 8.0))
+                    .on_press(Message::SlotGuide(true)),
+                w.t("desk-guide-open"),
+            );
+            q_row = q_row.push(help_btn);
+        }
+        let mut dec = column![q_row].spacing(8).width(Length::Fill);
+        if !task.warnings.is_empty() {
+            let mut warns = row![].spacing(6).align_y(Alignment::Center);
+            for code in &task.warnings {
+                warns = warns.push(warning_badge(w, code, k));
+            }
+            dec = dec.push(warns.wrap().vertical_spacing(4));
+        }
+        dec.push(container(answers).padding(Padding { top: 4.0 * k, bottom: 8.0 * k, ..Padding::ZERO }))
+            .push(grade_row(w, state, task, k))
+            .push(secondary_row(w, state, task, k))
+            .push(reason)
+            .into()
+    };
     let mut summary = column![card].spacing(8);
     if let (false, Some(plain)) = (map.mods.is_empty(), map.plain_stars) {
         summary = summary.push(row![meta_pill("NM".into(), k), stars_of(Some(plain), 12.0 * k)].spacing(8).align_y(Alignment::Center));
@@ -3108,7 +3150,7 @@ fn held_card<'a>(w: &Words, state: &'a State, map: &Held, k: f32) -> Element<'a,
     occupancy::mark(state, card, fresh, 12.0, |person| person.beatmap == Some(map.beatmap_id))
 }
 
-fn slot_guide_view<'a>(w: &Words, slot: &str, k: f32) -> Element<'a, Message> {
+fn slot_guide_view<'a>(w: &Words, slot: &str, back_key: &str, k: f32) -> Element<'a, Message> {
     let close = ui::close_square(Some(Message::SlotGuide(false)), ui::CLOSE_SIDE * k);
     let head = row![
         tag(slot, k),
@@ -3187,7 +3229,7 @@ fn slot_guide_view<'a>(w: &Words, slot: &str, k: f32) -> Element<'a, Message> {
     column![
         head,
         scrollable(body).direction(ui::hidden_bar()).height(Length::Fill),
-        line_button_k(w.t("desk-guide-back"), Some(Message::SlotGuide(false)), k),
+        line_button_k(w.t(back_key), Some(Message::SlotGuide(false)), k),
     ]
     .spacing(12)
     .into()
@@ -3195,7 +3237,7 @@ fn slot_guide_view<'a>(w: &Words, slot: &str, k: f32) -> Element<'a, Message> {
 
 fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &str, band: usize, k: f32) -> Element<'a, Message> {
     if state.slot_guide {
-        return slot_guide_view(w, slot, k);
+        return slot_guide_view(w, slot, "desk-guide-back", k);
     }
     let count = count_of(coverage, slot, band);
     let (_, ink) = tone(count);
@@ -3567,16 +3609,17 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     foot = foot.push(avg_eff);
     let body_rows = scrollable(rows).direction(ui::hidden_bar());
     let mut table_col = column![head, body_rows, container(foot).id(iced::widget::Id::new("desk-catalog-totals"))].spacing(6.0 * k);
+    let inner_table_wide = label_wide + (desk::BANDS.len() as f32) * cell_wide + sum_wide + eff_wide + ((desk::BANDS.len() + 2) as f32) * 5.0;
     if !reserve_only_folded && !folded.is_empty() {
         let mut strip = row![words(w.t("desk-folded"), 12.5 * k, FAINT)].spacing(6).align_y(Alignment::Center);
         for slot in folded {
             strip = strip.push(button(tag(slot, k)).padding(0).style(|_, _| button::Style::default()).on_press(Message::Fold(slot.to_owned())));
         }
         strip = strip.push(button(tight(w.t("desk-unfold-all"), 12.5 * k, MUTED)).padding([4.0 * k, 9.0 * k]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::UnfoldAll));
-        table_col = column![container(strip.wrap().vertical_spacing(4)).width(Length::Fill), table_col].spacing(8.0 * k);
+        table_col = column![container(strip.wrap().vertical_spacing(4)).width(Length::Fixed(inner_table_wide)), table_col].spacing(8.0 * k);
     }
     let table = container(table_col)
-        .padding([14.0 * k, workspace::INSET]).width(Length::Fill).height(Length::Shrink).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
+        .padding([14.0 * k, workspace::INSET]).width(Length::Shrink).height(Length::Shrink).max_height(620.0 * k).id(iced::widget::Id::new("desk-catalog-table")).style(ui::box_faded(workspace::surface));
     let (aside, tall): (Element<'a, Message>, bool) = if state.adding_map {
         (add_map_view(w, state, k), true)
     } else {
@@ -3600,7 +3643,8 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
         .height(if tall { Length::Fill } else { Length::Shrink })
         .max_height(if state.adding_map { 760.0 } else { 620.0 } * k);
     let content = row![table, aside].spacing(workspace::GAP).height(Length::Fill);
-    container(column![tiles, content].spacing(12).height(Length::Fill)).max_width(CATALOG_WIDEST).height(Length::Fill).into()
+    let total_wide = (inner_table_wide + 2.0 * workspace::INSET + workspace::GAP + 320.0 * k).min(CATALOG_WIDEST);
+    container(column![tiles, content].spacing(12).height(Length::Fill)).max_width(total_wide).height(Length::Fill).into()
 }
 
 fn percent(value: Option<f64>) -> (String, Color) {
@@ -4370,14 +4414,22 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
             });
         let content = column![
             icon_badge,
-            strong(w.t(if state.loading { "desk-loading" } else { "desk-duels-empty-title" }), 20.0 * k, INK),
-            words(w.t("desk-duels-empty-note"), 14.0 * k, FAINT),
+            text(w.t(if state.loading { "desk-loading" } else { "desk-duels-empty-title" }))
+                .font(theme::SANS_SEMI)
+                .size(20.0 * k)
+                .color(ui::faded(INK))
+                .align_x(iced::alignment::Horizontal::Center),
+            text(w.t("desk-duels-empty-note"))
+                .font(theme::SANS)
+                .size(14.0 * k)
+                .color(ui::faded(FAINT))
+                .align_x(iced::alignment::Horizontal::Center),
         ]
         .spacing(10)
         .align_x(Alignment::Center);
         let card = container(content)
-            .padding([40.0 * k, 36.0 * k])
-            .center_x(440.0 * k)
+            .padding([36.0 * k, 36.0 * k])
+            .center_x(460.0 * k)
             .center_y(240.0 * k)
             .style(ui::box_faded(workspace::surface));
         return container(card).center_x(Length::Fill).center_y(Length::Fill).into();

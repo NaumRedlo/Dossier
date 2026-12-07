@@ -2998,10 +2998,13 @@ fn band_name(w: &Words, band: usize) -> String {
 
 fn band_pill<'a>(said: String, on: bool, k: f32) -> Element<'a, Message> {
     let fill = ui::faded(if on { ui::mix(ACCENT, theme::GROUND, 0.7) } else { workspace::ITEM });
-    container(strong(said, 12.0 * k, if on { INK } else { MUTED })).padding([4.0 * k, 6.0 * k]).style(move |_| container::Style {
-        background: Some(Background::Color(fill)),
-        border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()
-    }).into()
+    container(text(said).font(theme::SANS_SEMI).size(11.5 * k).color(ui::faded(if on { INK } else { MUTED })).wrapping(text::Wrapping::None))
+        .padding([4.0 * k, 5.0 * k])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(fill)),
+            border: Border { radius: 12.0.into(), ..Border::default() }, ..container::Style::default()
+        })
+        .into()
 }
 
 fn cell_style(fill: Color, ink: Color, chosen: bool, crossed: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
@@ -3313,7 +3316,7 @@ fn add_map_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message>
     scrollable(body).direction(ui::hidden_bar()).height(Length::Fill).into()
 }
 
-const CATALOG_WIDEST: f32 = 1240.0;
+const CATALOG_WIDEST: f32 = 1320.0;
 
 fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<'a, Message> {
     let Some(coverage) = &state.desk.coverage else { return panel(words(w.t("desk-loading"), 15.0 * k, FAINT)) };
@@ -3328,7 +3331,7 @@ fn catalog_view<'a>(w: &Words, state: &'a State, _wide: f32, k: f32) -> Element<
     ]
     .spacing(10);
     let chosen = state.band.as_ref().map(|(slot, band)| (slot.as_str(), *band));
-    let (label_wide, cell_wide, cell_high, sum_wide) = (184.0 * k, 53.0 * k, 42.0 * k, 48.0 * k);
+    let (label_wide, cell_wide, cell_high, sum_wide) = (186.0 * k, 60.0 * k, 42.0 * k, 50.0 * k);
     let slots = state.catalog_slots();
     let reserve_slots: Vec<&str> = slots.iter().map(String::as_str).filter(|slot| !desk::SLOTS.contains(slot)).collect();
     let mut folded = Vec::new();
@@ -3436,16 +3439,14 @@ fn percent(value: Option<f64>) -> (String, Color) {
 }
 
 fn trusted(report: &serde_json::Value, slot: &str) -> Option<(u64, u64, bool)> {
-    let found = report.pointer(&format!("/test/confident/slots/{slot}"))?;
+    let found = report.pointer(&format!("/test/confident/slots/{slot}"))
+        .or_else(|| report.pointer(&format!("/test/confident/reserve_slots/{slot}")))?;
     let count = found.get("count").and_then(serde_json::Value::as_u64)?;
     let right = found.get("right").and_then(serde_json::Value::as_u64)?;
     Some((right, count, count >= TRUSTED_LEAST && right as f64 >= TRUSTED_PRECISION * count as f64))
 }
 
 fn trusted_cell(w: &Words, report: &serde_json::Value, slot: &str) -> (String, Color) {
-    if !desk::SLOTS.contains(&slot) {
-        return (String::new(), FAINT);
-    }
     match trusted(report, slot) {
         Some((right, count, open)) => (w.with("desk-trusted-count", &[("right", right.to_string()), ("count", count.to_string())]), if open { GOOD } else { BAD }),
         None => ("—".to_owned(), FAINT),
@@ -4203,9 +4204,9 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
         .spacing(10)
         .align_x(Alignment::Center);
         let card = container(content)
-            .padding([36.0 * k, 40.0 * k])
-            .width(520.0 * k)
-            .center_x(Length::Fill)
+            .padding([40.0 * k, 36.0 * k])
+            .center_x(440.0 * k)
+            .center_y(240.0 * k)
             .style(ui::box_faded(workspace::surface));
         return container(card).center_x(Length::Fill).center_y(Length::Fill).into();
     }
@@ -5170,5 +5171,11 @@ mod tests {
                 assert_eq!(lines.len(), 3, "slot guide for {slot} must have 3 sections");
             }
         }
+
+        // Reserve slots also display auto-admit metrics from reserve_slots in Model tab
+        let rep = serde_json::json!({ "test": { "confident": { "slots": {}, "reserve_slots": { "DT3": { "count": 12, "right": 11 } } } } });
+        assert_eq!(trusted(&rep, "DT3"), Some((11, 12, true)));
+        assert_eq!(trusted_cell(&w, &rep, "DT3").1, GOOD);
+        assert_eq!(trusted_cell(&w, &rep, "NM5").0, "—");
     }
 }

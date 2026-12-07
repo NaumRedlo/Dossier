@@ -2192,77 +2192,77 @@ desk-guide-common =
     Auto-admit Ranked only, strong Loved/Graveyard manually
 desk-guide-nm1 =
     Pure aim: wide jumps, sharp angles, and clean cursor snaps
-    AR 9.0–9.7 | CS 3.8–4.5 | 170–220 BPM | 1/2 jumps
+    AR 9.0–9.7 | CS 3.8–4.5 | 170–220 BPM | Length 1:30–4:00 | 1/2 jumps
     Long streams (NM2), heavy slider tech (NM4), single-spike farm maps
 desk-guide-nm2 =
     Tapping control, stamina, and cursor flow across sustained 1/4 streams
-    165–210 BPM | 12+ note streams | CS 3.8–4.5
+    165–210 BPM | CS 3.8–4.5 | AR 9.0–9.6 | 12–16+ note streams | Length 2:00–5:00
     Short burst-only maps (NM3/NM4), 220+ BPM raw stamina (NM5)
 desk-guide-nm3 =
     Finger alternation and cursor control across directional chains
-    150–210 BPM | 1/2 alt chains | Moderate bursts
+    150–210 BPM | CS 3.8–4.5 | AR 9.0–9.5 | Extended 1/2 alt chains | Moderate bursts
     Long streams (NM2), heavy slider tech (NM4), plain jumps (NM1)
 desk-guide-nm4 =
     Slider tech, kick sliders, awkward paths, and rhythm switches
-    Complex sliders | Snap changes | 1/3, 1/4, 1/6
+    140–200 BPM | CS 3.8–4.6 | Snap switches (1/3, 1/4, 1/6) | Kick & curved sliders | Awkward angles
     Low-AR reading (HD2/NM6), plain jumps (NM1), simple alt (NM3)
 desk-guide-nm5 =
     Sustained high-BPM tapping endurance across the whole map
-    210+ BPM | Long speed sections | Stamina
+    210+ BPM | CS 3.8–4.5 | AR 9.2–9.8 | Long speed sections | True stamina
     Sub-200 BPM flow streams (NM2) or single-burst maps
 desk-guide-nm6 =
     Unconventional patterns, unusual SVs, dense overlaps, and reading
-    Unusual AR | Gimmicks | Dense reading
+    AR ≤ 8.7 or unusual | Overlaps & gimmicks | Unusual SVs | Non-HD reading
     Broken unreadable stacks or standard low-AR Hidden maps (HD2)
 desk-guide-hd1 =
     Hidden aim control across varied jump distances and sharp turns
-    AR 8.8–9.5 | HD aim | Direction shifts
+    AR 8.8–9.5 | CS 3.8–4.5 | 160–210 BPM | Varied jump spacing | Direction shifts with HD
     Low-AR dense reading (HD2) or heavy slider tech (HD3)
 desk-guide-hd2 =
     Dense overlap reading and disappearing note order under Hidden
-    AR ≤ 8.5 | Ideal 7.5–8.5 | Dense reading
+    AR ≤ 8.5 (ideal 7.5–8.5) | CS 3.8–4.8 | Dense screen | Readable note order with HD
     Regular AR 9+ HD maps (HD1) or broken gimmick stacks (NM6)
 desk-guide-hd3 =
     Slider tech, alternate patterns, and rhythm switches under Hidden
-    HD tech | Rhythm shifts | Sliders
+    AR 8.5–9.4 | CS 3.8–4.5 | Slider tech & alt | Rhythm switches with HD
     Pure low-AR reading (HD2) or plain aim maps (HD1)
 desk-guide-hr1 =
     Crisp jumps and sharp snaps on high AR/OD under Hard Rock
-    CS 3.8–4.4 base | HR aim | High OD
+    CS 3.8–4.4 unmodded | AR 9.0–9.5 (10 HR) | 165–215 BPM | Sharp aim on high OD
     Small circles CS ≥ 4.6 (HR2) or heavy slider tech (HR3)
 desk-guide-hr2 =
     Pinpoint aim precision on small circles under Hard Rock
-    CS ≥ 4.6 base | CS ≥ 6.0 HR | Precision
+    CS ≥ 4.6 unmodded (≥ 6.0 HR) | AR 9.0–9.5 | 150–205 BPM | Small-circle precision
     Regular HR jumps with CS < 4.5 (HR1) or heavy slider tech (HR3)
 desk-guide-hr3 =
     Technical sliders, broken geometry, and rhythm control under Hard Rock
-    HR tech | Broken angles | High OD
+    CS 3.8–4.5 unmodded | AR 9.0–9.5 | Technical sliders & angles | High OD/AR with HR
     Plain HR jumps (HR1) or small-circle precision without tech (HR2)
 desk-guide-dt1 =
     High-speed aim and reaction on fast jumps under Double Time
-    150–195 base | 225–290 DT | AR 8.0–9.3 | 2:00+
+    150–195 BPM unmodded | 225–290 BPM DT | AR 8.0–9.3 unmodded | Length 2:00+ unmodded | 1/2 jumps
     Long fast streams (DT2), sub-1:45 maps, dense bursts (DT3)
 desk-guide-dt2 =
     Tapping speed, control, and stamina on fast streams under Double Time
-    165–205 base | 245–305 DT | 1/4 streams | 2:00+
+    165–205 BPM unmodded | 245–305 BPM DT | AR 8.0–9.2 unmodded | Length 2:00+ unmodded | 1/4 streams
     Jump-focused DT maps (DT1) or short bursts with long breaks (DT3)
 desk-guide-dt3 =
     Finger control and clean entries into repeated short bursts under DT
-    Short DT bursts | Breaks | Finger control
+    155–200 BPM unmodded | 230–300 BPM DT | Short bursts (3–7 notes) | Clean breaks & control
     Continuous stamina streams (DT2) or pure DT jumps (DT1)
 desk-guide-fm1 =
     Free Mod aim map that plays fairly under both HD and HR
-    CS 4.0–4.3 | AR 9.0–9.3 | HD/HR balance
+    CS 4.0–4.3 | AR 9.0–9.3 | 165–210 BPM | Aim & jumps | Balanced HD/HR
     Extreme CS (punishes HR) or low AR (turns into HD2)
 desk-guide-fm2 =
     Free Mod trade-off between HR precision and HD low-AR reading
-    CS 4.4–5.0 | AR 8.0–8.7 | Mod split
+    CS 4.4–5.0 or AR 8.0–8.7 | Length 2:00–4:30 | Trade-off between HR precision & HD reading
     Maps where one mod completely dominates or breaks playability
 desk-guide-fm3 =
     Free Mod tech built around sliders, rhythm shifts, and awkward angles
-    FM tech | Balanced CS/AR
+    CS 3.8–4.4 | AR 8.8–9.3 | Slider tech & rhythm shifts | Fair under both HD and HR
     Simple jump maps (FM1) or extreme AR/CS gimmicks (FM2)
 desk-guide-tb =
     All-round mastery: combines 2–3 skills (aim, streams, tech, reading)
-    3:30+ | Ideal 4:00–6:30 | Varied sections
+    Length 3:30+ (ideal 4:00–6:30) | AR 9.0–9.6 | CS 3.8–4.5 | At least 2–3 skills | Strong climax
     Monotonous 4-minute jumps (NM1) or pure stream marathons (NM2/NM5)

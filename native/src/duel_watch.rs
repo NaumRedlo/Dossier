@@ -541,11 +541,12 @@ fn side<'a>(w: &Words, state: &State, running: &Running, index: usize, synced: O
         .filter(|frame| Some(frame.beatmap) == running.beatmap_id && frame.player == seat.player && frame.round == round);
     let viewport: Element<'a, Message> = if let Some(rendered) = rendered {
         let edge = fa(Color { a: 0.28, ..colour });
+        let ground = fa(GROUND);
         let picture = container(crate::film::show_rounded(&rendered.frame, crate::film::Fit::Cover, ui::fade(), FRAME_RADIUS))
             .width(Length::Fill)
             .height(tall)
             .style(move |_| container::Style {
-                background: Some(Background::Color(fa(GROUND))),
+                background: Some(Background::Color(ground)),
                 border: Border { color: edge, width: 1.0, radius: FRAME_RADIUS.into() },
                 ..container::Style::default()
             });

@@ -1357,7 +1357,7 @@ fn meeting_view<'a>(w: &Words, state: &State, duel: &Duel, t: f32) -> Element<'a
         .padding(Padding { top: 24.0, ..Padding::ZERO })
     });
     let sides = ease((t - 0.45) / 0.6) * content_out;
-    stack![
+    let card = stack![
         container(halves).width(Length::Fill).height(Length::Fill).clip(true),
         top,
         meeting_side(w, duel, "A", sides),
@@ -1366,8 +1366,10 @@ fn meeting_view<'a>(w: &Words, state: &State, duel: &Duel, t: f32) -> Element<'a
         container(history).center_x(Length::Fill).align_y(iced::alignment::Vertical::Bottom).height(Length::Fill).padding(Padding { bottom: 26.0, ..Padding::ZERO }),
     ]
     .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    container(container(card).width(Length::Fill).height(Length::Fill).max_height(800.0))
+        .center(Length::Fill)
+        .into()
 }
 
 const GRID_FROM_HERO: f32 = 105.0;

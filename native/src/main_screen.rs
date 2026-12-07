@@ -804,6 +804,7 @@ pub struct Main {
     pub duel_preview: Option<std::sync::Arc<crate::preview::Preview>>,
     duel_song: Option<(i64, i64, u32, u32, std::sync::Arc<crate::player::Song>)>,
     duel_sounds: Option<(i64, i64, u32, std::sync::Arc<std::sync::Mutex<crate::duel_watch::sound::Sounds>>)>,
+    duel_engine: Option<std::sync::Arc<crate::duel_watch::engine::LiveEngine>>,
     pub duel_leaving: bool,
     pub duel_left: bool,
     pool_covers_asked: std::collections::HashSet<String>,
@@ -1144,6 +1145,7 @@ impl Main {
             duel_preview: None,
             duel_song: None,
             duel_sounds: None,
+            duel_engine: None,
             duel_leaving: false,
             duel_left: false,
             pool_covers_asked: std::collections::HashSet::new(),
@@ -1773,8 +1775,10 @@ impl Main {
             parts.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Community(crate::community_screen::Message::Duels(crate::duels_screen::Message::Clock))));
         }
         let moving = self.duels.lively() || self.duels.animating();
-        if (self.duels.watching.is_some() && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels) || moving {
-            let every = if moving { Duration::from_millis(16) } else { Duration::from_millis(33) };
+        let watching_here = self.duels.watching.is_some() && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels;
+        let watching_live = watching_here && self.duels.watching.as_ref().is_some_and(|running| running.state == "PLAYING");
+        if watching_here || moving {
+            let every = if moving || watching_live { Duration::from_millis(16) } else { Duration::from_millis(33) };
             parts.push(iced::time::every(every).map(|_| Message::Community(crate::community_screen::Message::Duels(crate::duels_screen::Message::Frame))));
         }
         if !self.settings.token.is_empty() && !self.gallery {
@@ -2292,6 +2296,71 @@ impl Main {
         Task::batch(tasks)
     }
 
+    fn sync_duel_watch(&mut self) {
+        if self.gallery {
+            return;
+        }
+        let now = Instant::now();
+        let active = (|| {
+            let running = self.duels.watching.as_ref().filter(|running| running.state == "PLAYING")?;
+            let (beatmap, stage) = self.duels.watch_stage.as_ref()?;
+            if Some(*beatmap) != running.beatmap_id { return None; }
+            Some((running.clone(), *beatmap, stage.as_ref()?.clone()))
+        })();
+        let Some((running, beatmap, stage)) = active else {
+            if let Some(engine) = &self.duel_engine {
+                engine.clear();
+            }
+            self.duels.watch_frames = [None, None];
+            return;
+        };
+        let times = crate::duel_watch::synced_times(&self.duels, &running, now);
+        let focus = self.duels.watch_focus.filter(|idx| *idx < running.players.len());
+        let engine = self.duel_engine.get_or_insert_with(|| std::sync::Arc::new(crate::duel_watch::engine::LiveEngine::new()));
+        for index in 0..2 {
+            if focus.is_some_and(|focused| focused != index) {
+                continue;
+            }
+            let Some(seat) = running.players.get(index) else {
+                self.duels.watch_frames[index] = None;
+                continue;
+            };
+            let round = self.duels.rounds.get(&seat.player).copied().unwrap_or_default();
+            let count = self.duels.broadcast.frame_count(seat.player, round);
+            let Some(time_ms) = times[index].filter(|_| count > 0) else {
+                self.duels.watch_frames[index] = None;
+                continue;
+            };
+            let mods = crate::duel_watch::player_mods(&running, self.duels.heard_states.get(&seat.player));
+            let key = (beatmap, seat.player, round, mods.raw());
+            let frames = engine
+                .needs_frames(index, key, count)
+                .then(|| self.duels.broadcast.frames_of(seat.player, round).to_vec());
+            let size = if focus == Some(index) {
+                crate::duel_watch::engine::SIZE_FOCUS
+            } else {
+                crate::duel_watch::engine::SIZE_SPLIT
+            };
+            engine.push(index, crate::duel_watch::engine::RenderRequest {
+                stage: stage.clone(),
+                beatmap,
+                player: seat.player,
+                player_name: seat.name.clone().unwrap_or_default(),
+                round,
+                mods,
+                time_ms,
+                frame_count: count,
+                frames,
+                size,
+            });
+            if let Some(rendered) = engine.latest(index) {
+                if rendered.beatmap == beatmap && rendered.player == seat.player && rendered.round == round {
+                    self.duels.watch_frames[index] = Some(rendered);
+                }
+            }
+        }
+    }
+
     fn sync_duel_song(&mut self) {
         let now = Instant::now();
         let playing = (|| {
@@ -2299,13 +2368,20 @@ impl Main {
             let (beatmap, stage) = self.duels.watch_stage.as_ref()?;
             if Some(*beatmap) != running.beatmap_id { return None; }
             let stage = stage.as_ref()?;
-            running.players.iter().find_map(|seat| {
+            let synced = crate::duel_watch::synced_times(&self.duels, running, now);
+            let order: [usize; 2] = match self.duels.watch_focus {
+                Some(1) => [1, 0],
+                _ => [0, 1],
+            };
+            order.into_iter().find_map(|index| {
+                let seat = running.players.get(index)?;
                 let round = *self.duels.rounds.get(&seat.player)?;
                 let mods = crate::duel_watch::player_mods(running, self.duels.heard_states.get(&seat.player));
                 let rate = mods.speed_multiplier();
-                let at = self.duels.broadcast.play_time(seat.player, round, now, rate)?;
+                let raw_at = self.duels.broadcast.play_time(seat.player, round, now, rate)?;
                 let clock = self.duels.broadcast.until_at_rate(seat.player, round, now, rate)?;
-                (at >= 0 && clock - at < 350).then_some(((*beatmap, seat.player, round), stage, mods, at))
+                let at = synced[index]?;
+                (at >= 0 && raw_at >= 0 && clock - raw_at < 350).then_some(((*beatmap, seat.player, round), stage, mods, at))
             })
         })();
         let Some(((beatmap, player, round), stage, mods, at)) = playing else {
@@ -2320,7 +2396,7 @@ impl Main {
         let rate = mods.speed_multiplier();
         if let Some((_, _, _, sound)) = &self.duel_sounds {
             if let Ok(mut sound) = sound.lock() {
-                let frames = self.duels.broadcast.visible_at_rate(player, round, now, rate);
+                let frames = self.duels.broadcast.visible_until(player, round, at);
                 sound.advance(stage, mods, frames, at, self.settings.spectator_hitsound_level, self.settings.skin_sounds);
             }
         }
@@ -2339,6 +2415,7 @@ impl Main {
     }
 
     fn duels_work(&mut self, effects: Vec<crate::duels_screen::Effect>) -> Task<Message> {
+        self.sync_duel_watch();
         self.sync_duel_song();
         use crate::duels_screen::{Effect, Message as D, Snapshot};
         let account = crate::duels::Account { server: self.settings.server.clone(), token: self.settings.token.clone(), device: self.settings.device.clone() };

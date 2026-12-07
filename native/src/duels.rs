@@ -853,6 +853,24 @@ impl Broadcast {
         &track.frames[..track.frames.partition_point(|frame| frame.time_ms <= until)]
     }
 
+    pub fn visible_until(&self, player: i64, round: u32, until: i64) -> &[dossier_replay::ReplayFrame] {
+        let Some(track) = self.tracks.get(&(player, round)) else {
+            return &[];
+        };
+        if track.frames.first().is_none_or(|first| until < first.time_ms) {
+            return &[];
+        }
+        &track.frames[..track.frames.partition_point(|frame| frame.time_ms <= until)]
+    }
+
+    pub fn frames_of(&self, player: i64, round: u32) -> &[dossier_replay::ReplayFrame] {
+        self.tracks.get(&(player, round)).map_or(&[], |track| track.frames.as_slice())
+    }
+
+    pub fn frame_count(&self, player: i64, round: u32) -> usize {
+        self.tracks.get(&(player, round)).map_or(0, |track| track.frames.len())
+    }
+
     pub fn forget(&mut self, round_before: u32) {
         self.tracks.retain(|(_, round), _| *round >= round_before);
     }

@@ -1582,6 +1582,7 @@ duels-watch-witness = Кадры приходят, когда у игрока з
 duels-watch-map-loading = Загружаем карту
 duels-watch-no-map = Карту не удалось загрузить, виден только курсор
 duels-watch-even = Поровну
+duels-watch-both = Оба
 community-balance = Баланс
 desk-tab-queue = Очередь
 desk-tab-label = Разметка

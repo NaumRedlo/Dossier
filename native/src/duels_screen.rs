@@ -52,6 +52,8 @@ pub struct State {
     pub heard_states: std::collections::HashMap<i64, serde_json::Value>,
     pub watch_stage: Option<(i64, Option<std::sync::Arc<crate::duel_watch::Stage>>)>,
     pub watch_asked: Option<i64>,
+    pub watch_frames: [Option<crate::duel_watch::RenderedFrame>; 2],
+    pub watch_focus: Option<usize>,
     pub roles: Vec<String>,
     pub played_ms: Option<i64>,
     pub hovered: Option<(i64, std::time::Instant)>,
@@ -134,6 +136,7 @@ pub enum Message {
     Leave,
     Challenge(i64),
     Unwatch,
+    WatchFocus(Option<usize>),
     Frame,
     Clock,
     Profile(i64),
@@ -332,6 +335,7 @@ impl State {
                             self.heard_states.clear();
                             self.watch_stage = None;
                             self.watch_asked = None;
+                            self.watch_frames = [None, None];
                         }
                         self.watching = Some(fresh.clone());
                         effects.extend(self.ask_stage());
@@ -543,6 +547,8 @@ impl State {
                 let Some(previous) = self.watching.take() else { return Vec::new() };
                 self.watch_stage = None;
                 self.watch_asked = None;
+                self.watch_frames = [None, None];
+                self.watch_focus = None;
                 self.broadcast = Default::default();
                 self.rounds.clear();
                 self.heard_states.clear();
@@ -552,6 +558,10 @@ impl State {
                     effects.push(Effect::Link(false));
                 }
                 effects
+            }
+            Message::WatchFocus(focus) => {
+                self.watch_focus = focus;
+                Vec::new()
             }
             Message::Choose(slot) => {
                 if self.moments.sent.is_some() || self.acting {
@@ -678,6 +688,8 @@ impl State {
         self.broadcast = crate::duels::Broadcast::default();
         self.rounds.clear();
         self.heard_states.clear();
+        self.watch_frames = [None, None];
+        self.watch_focus = None;
         self.watching = Some(running);
         if !self.linked {
             self.linked = true;

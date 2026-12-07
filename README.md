@@ -1,109 +1,66 @@
-# Dossier
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/dossier-wordmark.png">
+    <img src="docs/dossier-wordmark-light.png" width="252" alt="Dossier">
+  </picture>
+</h1>
+<p align="center">An osu! desktop companion for watching replays, rendering videos and building tournament pools.</p>
+<p align="center"><a href="https://github.com/NaumRedlo/Dossier/releases"><strong>Download Dossier</strong></a> · <a href="#build-from-source">Build from source</a> · <a href="docs/README.md">Documentation</a></p>
 
-An osu! replay engine, written from scratch: it reads an `.osr`, replays it
-against the beatmap, decides what every click was worth, and draws the result
-as a video.
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screens/astral-quantization.png">
+    <img src="docs/screens/astral-quantization.webp" width="880" alt="Dossier follows Welter’s cursor on the OKSY difficulty of Astral Quantization, updating the combo and hit judgements.">
+  </picture>
+  <br>
+  <em>Rendered from the replay by Dossier.</em>
+</p>
 
-![A frame the engine drew, with nothing behind it but its own HUD](docs/render.png)
+## Run Dossier
 
-[![ci](https://github.com/NaumRedlo/Dossier/actions/workflows/ci.yml/badge.svg)](https://github.com/NaumRedlo/Dossier/actions/workflows/ci.yml)
-[![release](https://img.shields.io/github/v/release/NaumRedlo/Dossier?include_prereleases&label=release)](https://github.com/NaumRedlo/Dossier/releases)
-[![downloads](https://img.shields.io/github/downloads/NaumRedlo/Dossier/total?label=downloads)](https://github.com/NaumRedlo/Dossier/releases)
-[![licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
-![platforms](https://img.shields.io/badge/runs%20on-Windows%2C%20macOS%2C%20Linux%2C%20ARM-lightgrey)
+Download the ZIP for your machine from [Releases](https://github.com/NaumRedlo/Dossier/releases), extract it, then open the application.
 
-Nothing here wraps the game. The replay parser, the beatmap parser, the
-hit-object simulation, the judgement, the renderer and the audio mixer are all
-in this repository, in Rust, with no native dependencies at all — which is why
-it builds on a Raspberry Pi as readily as on a laptop.
+| System | Archive suffix | Open |
+| --- | --- | --- |
+| Windows x64 | `windows-x64.zip` | `dossier.exe` |
+| macOS · Apple silicon | `macos-arm64.zip` | `Dossier.app` |
+| macOS · Intel | `macos-x64.zip` | `Dossier.app` |
+| Linux x64 | `linux-x64.zip` | `dossier` |
 
-## What is in here
+Add your osu! game folder to find local replays. For MP4 export, install FFmpeg and make sure `ffmpeg` is on your path. The interface is available in English and Russian.
 
-| Where | What is there |
-|---|---|
-| `crates/dossier-replay` | `.osr` — the compressed cursor track and what was pressed |
-| `crates/dossier-beatmap` | `.osu` and `.osz` — hit objects, timing, slider curves, storyboards |
-| `crates/dossier-sim` | replay against beatmap: what actually happened, verdict by verdict |
-| `crates/dossier-assay` | star rating and pp, after osu!'s own difficulty and performance calculators |
-| `crates/dossier-render` | frames — skins, cursor, sliders, judgements, the HUD |
-| `crates/dossier-audio` | hit sounds, the song, and the mix of the two |
-| `crates/dossier-produce` | the scene: finding the map and the skin, drawing it, encoding it |
-| `crates/dossier-exhibit` | picking the moments worth showing |
-| `crates/dossier-cli` | the `dossier` program |
-| `crates/dossier-witness` | Witness: reads what a running osu! client holds in memory, and writes nothing |
-| `crates/dossier-overlay` | the messages Witness tells an overlay with, and the rules for live values |
-| `crates/dossier-hud` | lays out and paints the overlay's plates |
-| `native/` | the application — the engine linked in, with a window |
-| `tools/` | the harnesses: danser's own judge, the corpus check, and experimental overlay hosts |
+## From the draft to the round
 
-A replay file records where the cursor was and which buttons were down. It does
-**not** record what each click hit — that has to be reconstructed, and doing so
-is the difference between rendering a replay and animating a beatmap.
+| Pick the map | Watch both players |
+| --- | --- |
+| [![Captains ban and pick from a nine-map duel pool](docs/screens/duel-draft.jpg)](docs/screens/duel-draft.jpg) | [![Two playfields in the duel spectator view](docs/screens/duel-watch.jpg)](docs/screens/duel-watch.jpg) |
 
-## What it models
+The desktop previews use sample players. Open either image for the full-size view.
 
-| Piece | What is modelled |
-|---|---|
-| **Judgement** | Note lock, hit windows, slider heads, ticks, reverses and tails, combo and accuracy — for stable and for lazer, which disagree about several of these |
-| **Scoring** | Stable v1 and v2, lazer's own, the difficulty multiplier, and the mod multipliers as they stand after the June 2026 change |
-| **Spinners** | Stable's acceleration model, counted in half turns the way `osu!.exe` counts them; lazer's frame-rate-independent spin history; RPM, bonus and Spun Out |
-| **Health** | The drain, where a play would have failed, and Easy's two spare lives |
-| **Tracking** | The follow circle only opens once a slide has started, and closes the moment the cursor leaves — as stable does it |
-| **Rendering** | Playfield transform, combo colours and numbers, approach circles, reverse arrows, sliders that grow in and retract behind the ball, the spinner in osu! pixels, key overlay, storyboards, and a HUD taken off the client's own source |
-| **Audio** | The map's own track, plus hit sounds that follow the *judgement* — a missed note is audible by its silence |
+## In the app
 
-## How closely it matches the game
+- **Replays and video.** Watch a play with your skin, hear the hit sounds, export a video or send it to another Dossier player. [Replay library](docs/screens/replay-library.jpg) · [How highlights are selected](docs/exhibit.md)
+- **Pools and collections.** Import beatmap links, IDs or game collections. Arrange maps by slot, publish a pool under a short code or export it as a collection. [Pool editor](docs/screens/pool-editor.jpg) · [Catalogue guide for reviewers (Русский)](docs/pooling-rules.md)
+- **Duels.** Challenge another player or join the rated queue, then ban and pick maps from the generated pool. [Duel rules](docs/duels.md)
+- **Community.** Sign in with osu! to share videos and follow other players. Link Telegram for chat integration with the [1984 bot](https://github.com/NaumRedlo/1984).
+- **Witness.** Follow a live osu!stable play, keep its replay and display an experimental overlay. [What Witness reads](docs/witness.md)
 
-Synthetic tests only say the engine does what its author intended. The thing
-that says it is *right* is the `.osr` header, because osu! wrote it: every
-replay carries the score it earned, and the engine's totals are held up against
-that figure. Where they disagree, the CLI is built to say **where** — which
-slider part was dropped, how hits fall around a window edge, which object the
-game's extra combo break must have landed on.
+## Build from source
 
-As of 11 October 2026, over a corpus of real replays:
+With a stable Rust toolchain installed, launch the desktop app from the repository root. On Debian or Ubuntu, install `libasound2-dev` for desktop audio.
 
-```
-181 exact of 191 (12 lazer), total count error 20, none skipped
-score compared on 187, worst 0.57%, within 0.5% on 186
+```sh
+cargo run --locked --release --manifest-path native/Cargo.toml --bin dossier
 ```
 
-"Exact" means every count and the max combo agree with the header, verdict for
-verdict; it says nothing about pixels, sound or timing of sprites.
-[`docs/corpus-status.md`](docs/corpus-status.md) has the measurement and how to
-repeat it. Every judgement rule that changed was measured over that corpus before
-and after, and several plausible-sounding changes were reverted because it got
-worse. Six rendering optimisations were measured and rejected the same way; the
-numbers are kept as `#[ignore]` benchmarks so nobody builds them twice.
-[`docs/stable-fidelity.md`](docs/stable-fidelity.md) is where the disagreements
-that remain are written down.
+The command-line tools live in the root workspace. To read a replay header, you only need the replay file.
 
-## Getting it
-
-**A build to run.** [The newest release](https://github.com/NaumRedlo/Dossier/releases)
-is a folder rather than an installer — Windows, macOS on ARM and on Intel, Linux on x64.
-`ffmpeg` is the one thing still to install.
-
-**From source.** Rust, and nothing else:
-
-```
-cargo build --release
+```sh
+cargo run --locked --release -p dossier-cli -- inspect "path/to/replay.osr"
 ```
 
-That writes `target/release/dossier`. Try it on a replay:
-
-```
-./target/release/dossier judge path/to/replay.osr
-```
-
-The application is its own workspace, because a window brings several hundred
-crates and the engine's tests should not have to look at them:
-
-```
-cd native && cargo run --release
-```
-
-## CLI
+<details>
+<summary>CLI commands for rendering and analysis</summary>
 
 ```
 dossier assay   [OPTIONS] <map.osu>          star rating and pp of a map, with mods and a play
@@ -122,58 +79,37 @@ dossier sounds  [OPTIONS] [-o kit.wav]       audition a hit-sound kit
 dossier skin    [OPTIONS] -o <folder>        write the skin out for osu! itself
 ```
 
-Video encoding shells out to `ffmpeg`; frames are piped to it already converted
-to YUV, never touching the disk. The rest is 57 crates deep and not one of them
-builds C — no `-sys`, no `cc`, no `nasm`, no `pkg-config` — which is the whole
-of why the claim above about a Raspberry Pi is a fact rather than a hope.
+</details>
 
-## The application
+## Inside the engine
 
-`native/` is what most people actually run. It finds the replays on your
-machine, plays them back and turns them into videos. Around that it has grown
-into a companion for osu!:
+An `.osr` stores cursor positions, button presses and the final totals. Dossier reads the beatmap alongside the replay to reconstruct individual judgements, including slider ticks, reverses and tails. The renderer and audio mixer use those judgements to draw each frame and play its hit sounds.
 
-- **Signing in** takes a Telegram account or just an osu! one. You do not need
-  Telegram to have a profile, titles, pools, news, or to trade videos with
-  other Dossier users; a chat with the bot adds its feed and its ratings on
-  top.
-- **Community** is where the people are: your chat and everyone else who uses
-  Dossier, what they are playing right now, what happened this week, who
-  climbed, who earned which title, and a side-by-side comparison of any few
-  players.
-- **Pools** is an editor for tournament map pools and plain collections. Drop
-  in links, beatmap IDs or the game's own collections, let it suggest a map for
-  an empty slot, publish the result under a short code, save somebody else's
-  pool and write it straight into the game as a collection.
-- **Videos** go to a chat or to another player, and theirs come back to you.
-- **News** gathers osu!'s own news and changelog, r/osugame and any public
-  Telegram channel you add.
-- **Witness** is a small separate program that watches a running osu!stable
-  client. It only ever reads the client's memory. It can tell your chat about a
-  play the moment it ends, keep a replay of every play, and draw an
-  experimental overlay in its own windows over the game.
-  [`docs/witness.md`](docs/witness.md) lists exactly what it reads.
+The October 2026 corpus check reproduced both the hit counts and maximum combo for **181 of 191** distinct replays. Of the 187 plays with a score comparison, 186 were within 0.5% of the recorded score. [Measurements and reproduction steps](docs/corpus-status.md) · [Known differences from stable](docs/stable-fidelity.md)
 
-Everything is in English and in Russian.
+<details>
+<summary>Browse the Rust crates and desktop source</summary>
 
-| The feed of a chat | The pools page |
+| Where | What is there |
 |---|---|
-| ![Live plays and what happened this week](docs/screens/feed.png) | ![Drafts as cards](docs/screens/pools.png) |
+| [crates/dossier-replay](crates/dossier-replay) | `.osr` — the compressed cursor track and what was pressed |
+| [crates/dossier-beatmap](crates/dossier-beatmap) | `.osu` and `.osz` — hit objects, timing, slider curves, storyboards |
+| [crates/dossier-sim](crates/dossier-sim) | replay against beatmap: what actually happened, verdict by verdict |
+| [crates/dossier-assay](crates/dossier-assay) | star rating and pp, after osu!'s own difficulty and performance calculators |
+| [crates/dossier-render](crates/dossier-render) | frames — skins, cursor, sliders, judgements, the HUD |
+| [crates/dossier-audio](crates/dossier-audio) | hit sounds, the song, and the mix of the two |
+| [crates/dossier-produce](crates/dossier-produce) | the scene: finding the map and the skin, drawing it, encoding it |
+| [crates/dossier-exhibit](crates/dossier-exhibit) | picking the moments worth showing |
+| [crates/dossier-cli](crates/dossier-cli) | the `dossier` program |
+| [crates/dossier-witness](crates/dossier-witness) | Witness: reads what a running osu! client holds in memory, and writes nothing |
+| [crates/dossier-overlay](crates/dossier-overlay) | the messages Witness tells an overlay with, and the rules for live values |
+| [crates/dossier-hud](crates/dossier-hud) | lays out and paints the overlay's plates |
+| [native/](native/) | the application — the engine linked in, with a window |
+| [tools/](tools/) | the harnesses: danser's own judge, the corpus check, and experimental overlay hosts |
 
-| The pool editor | A rendered frame |
-|---|---|
-| ![Categories one under another, tiles in rows](docs/screens/pool-editor.png) | ![A frame of a rendered replay](docs/render.png) |
+</details>
 
-The pictures show sample data the application draws for its own tests.
-
-## Rendering for the bot
-
-The bot at [NaumRedlo/1984](https://github.com/NaumRedlo/1984) takes render
-requests from a chat and hands them out to whoever is offering a machine. The
-application pairs with the bot, sends finished videos to a chat, and is where a
-machine offers itself as a worker.
-
-## Licence, and what in here is not ours
+## Licence and credits
 
 The code is under the **MIT** licence. See [LICENSE](LICENSE).
 
@@ -186,6 +122,3 @@ terms:
 - **The application's marks.** The system logos from Simple Icons (CC0 1.0), the
   flags from flag-icons (MIT) and the player's glyphs from Lucide (ISC), each
   with a note beside it in `native/assets/`.
-
-Mod badges are the mods' own names on a coloured plate, drawn by the engine;
-there are no pictures of them any more.

@@ -1540,6 +1540,7 @@ duels-watch-witness = Frames come while the player runs Witness
 duels-watch-map-loading = Loading the map
 duels-watch-no-map = The map did not load, only the cursor is shown
 duels-watch-even = Level
+duels-watch-both = Both
 community-balance = Balance
 desk-tab-queue = Queue
 desk-tab-label = Labelling

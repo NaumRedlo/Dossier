@@ -1,5 +1,8 @@
+pub mod engine;
 mod skin;
 pub mod sound;
+
+pub use engine::RenderedFrame;
 
 use std::io::Read;
 use std::sync::OnceLock;
@@ -10,7 +13,7 @@ use dossier_replay::{bits, Mods};
 use dossier_sim::{TimedKind, TimedObject, Timeline};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::widget::{column, container, row, Space};
-use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
+use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Renderer, Theme};
 
 use crate::duels::Running;
 use crate::duels_screen::{bold, fa, person, slab_faded, strong, words, Message, State, SIDE_A, SIDE_B};
@@ -19,23 +22,31 @@ use crate::lang::Words;
 use crate::theme::{self, FAINT, INK, MUTED};
 use crate::ui;
 
-const FIELD: Size = Size { width: 512.0, height: 384.0 };
 const TRAIL: usize = 60;
 const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 const HIT_FADE_MS: f64 = 150.0;
 const LEAD_FULL: f64 = 100_000.0;
 const SPINNER_REACH: f64 = 180.0;
-
+pub const MAX_SYNC_GAP_MS: i64 = 8_000;
+const SYNC_STALL_MS: i64 = 1_500;
+const FRAME_RADIUS: f32 = 12.0;
 
 const CURSOR: Color = theme::GRADE_S;
 const BODY: Color = Color::from_rgb(0.07, 0.05, 0.06);
 const GROUND: Color = Color::from_rgb(0.035, 0.022, 0.03);
+
+pub struct Backdrops {
+    pub split: Arc<dossier_render::Pixmap>,
+    pub focus: Arc<dossier_render::Pixmap>,
+}
 
 pub struct Stage {
     pub beatmap: i64,
     pub map: Arc<dossier_beatmap::Beatmap>,
     timelines: [OnceLock<Timeline>; 6],
     skin: skin::Skin,
+    pub render_skin: dossier_render::Skin,
+    pub backdrop: OnceLock<Option<Backdrops>>,
     colours: Vec<usize>,
     last_ends: Vec<f64>,
     combos: Vec<u32>,
@@ -76,17 +87,46 @@ impl Stage {
         let timelines: [OnceLock<Timeline>; 6] = std::array::from_fn(|_| OnceLock::new());
         timelines[0].set(plain).ok()?;
         let skin = skin::Skin::load(&parsed, None);
-        Some(Stage { beatmap, map: Arc::new(parsed), timelines, skin, combos, colours, last_ends, length_ms, audio: OnceLock::new(), sounds: dossier_audio::SamplePack::default() })
+        let render_skin = dossier_render::Skin::with_combo_colours(parsed.combo_colours())
+            .with_font(crate::render::hud_font());
+        Some(Stage {
+            beatmap,
+            map: Arc::new(parsed),
+            timelines,
+            skin,
+            render_skin,
+            backdrop: OnceLock::new(),
+            combos,
+            colours,
+            last_ends,
+            length_ms,
+            audio: OnceLock::new(),
+            sounds: dossier_audio::SamplePack::default(),
+        })
     }
 
     pub fn with_skin(mut self, folder: Option<&std::path::Path>) -> Self {
-        if folder.is_some() {
-            self.skin = skin::Skin::load(&self.map, folder);
+        if let Some(folder) = folder {
+            self.skin = skin::Skin::load(&self.map, Some(folder));
+            if folder.is_dir() {
+                self.render_skin = dossier_produce::skin::from_folder(self.render_skin, folder, None);
+            }
         }
         if let (Some(folder), Some(ffmpeg)) = (folder, crate::checks::ffmpeg_on_path()) {
             self.sounds = dossier_audio::SamplePack::load_with_ffmpeg(folder, &ffmpeg);
         }
         self
+    }
+
+    pub fn backdrop_for(&self, size: (u32, u32)) -> Option<&Arc<dossier_render::Pixmap>> {
+        let pair = self.backdrop.get()?.as_ref()?;
+        if size == engine::SIZE_FOCUS {
+            Some(&pair.focus)
+        } else if size == engine::SIZE_SPLIT {
+            Some(&pair.split)
+        } else {
+            None
+        }
     }
 
     pub fn timeline(&self, mods: Mods) -> &Timeline {
@@ -143,9 +183,28 @@ pub fn stage(beatmap: i64) -> Option<Stage> {
 pub fn load_music(stage: &std::sync::Weak<Stage>, set: i64) {
     let Some(archive) = crate::preview::archive(set) else { return };
     let Some(stage) = stage.upgrade() else { return };
+    let origin = dossier_produce::locate::Origin::Archive(archive);
+    let make_bg = |size| {
+        let behind = dossier_produce::scenery::Behind {
+            background: true,
+            storyboard: false,
+            video: false,
+            dim: Some(72),
+            blur: None,
+            ffmpeg: "",
+            size,
+            at_ms: None,
+            scratch: None,
+        };
+        dossier_produce::scenery::backdrop(&behind, &stage.map, &origin, &stage.render_skin).map(Arc::new)
+    };
+    let backdrops = make_bg(engine::SIZE_SPLIT)
+        .zip(make_bg(engine::SIZE_FOCUS))
+        .map(|(split, focus)| Backdrops { split, focus });
+    let _ = stage.backdrop.set(backdrops);
     let folder = crate::sources::own_root().join("cache").join("duel-maps").join(format!("audio-{}", stage.beatmap));
     if std::fs::create_dir_all(&folder).is_ok() {
-        if let Some(path) = dossier_produce::locate::extract_audio(&dossier_produce::locate::Origin::Archive(archive), &stage.map.audio_filename, &folder) {
+        if let Some(path) = dossier_produce::locate::extract_audio(&origin, &stage.map.audio_filename, &folder) {
             let _ = stage.audio.set(path);
         }
     }
@@ -425,38 +484,111 @@ pub fn score_of(state: &State, player: i64) -> Option<i64> {
     state.heard_states.get(&player).and_then(|said| said.get("score")).and_then(serde_json::Value::as_i64)
 }
 
-fn side<'a>(w: &Words, state: &State, running: &Running, index: usize, now: std::time::Instant, wide: f32) -> Element<'a, Message> {
+pub fn synced_times(state: &State, running: &Running, now: std::time::Instant) -> [Option<i64>; 2] {
+    let mut raw = [None; 2];
+    let mut rates = [1.0f64; 2];
+    let mut live = [false; 2];
+    for (index, seat) in running.players.iter().take(2).enumerate() {
+        let round = state.rounds.get(&seat.player).copied().unwrap_or_default();
+        let mods = player_mods(running, state.heard_states.get(&seat.player));
+        let rate = mods.speed_multiplier();
+        rates[index] = rate;
+        let time = state.broadcast.play_time(seat.player, round, now, rate);
+        raw[index] = time;
+        if let (Some(at), Some(clock)) = (time, state.broadcast.until_at_rate(seat.player, round, now, rate)) {
+            live[index] = clock - at < SYNC_STALL_MS;
+        }
+    }
+    if let [Some(ta), Some(tb)] = raw {
+        let same_speed = (rates[0] - rates[1]).abs() < 0.01;
+        let close = (ta - tb).abs() <= MAX_SYNC_GAP_MS;
+        if live[0] && live[1] && same_speed && close {
+            let shared = ta.min(tb);
+            return [Some(shared), Some(shared)];
+        }
+    }
+    raw
+}
+
+fn plain_button<'a>(inside: Element<'a, Message>, on: Message) -> Element<'a, Message> {
+    crate::button::button(inside)
+        .padding(0)
+        .style(|_, _| iced::widget::button::Style {
+            background: None,
+            text_color: INK,
+            border: Border::default(),
+            ..iced::widget::button::Style::default()
+        })
+        .on_press(on)
+        .into()
+}
+
+fn side<'a>(w: &Words, state: &State, running: &Running, index: usize, synced: Option<i64>, wide: f32, focused: bool) -> Element<'a, Message> {
     let Some(seat) = running.players.get(index) else { return Space::new().into() };
     let colour = if seat.side.as_deref() == Some("B") { SIDE_B } else { SIDE_A };
     let round = state.rounds.get(&seat.player).copied().unwrap_or_default();
     let heard = state.heard_states.get(&seat.player);
     let mods = player_mods(running, heard);
-    let rate = mods.speed_multiplier();
-    let shown = state.broadcast.visible_at_rate(seat.player, round, now, rate);
-    let trail: Vec<(f32, f32)> = shown.iter().rev().take(TRAIL).rev().map(|frame| (frame.x, frame.y)).collect();
+    let playing = running.state == "PLAYING";
+    let time = synced.filter(|_| playing);
+    let shown = time.map_or(&[][..], |until| state.broadcast.visible_until(seat.player, round, until));
     let arrived = state.watch_stage.as_ref().filter(|(beatmap, _)| Some(*beatmap) == running.beatmap_id);
     let stage = arrived.and_then(|(_, stage)| stage.clone());
-    let playing = running.state == "PLAYING";
-    let time = state.broadcast.play_time(seat.player, round, now, rate).filter(|_| playing).map(|time| time as f64);
-    let length = running.song_seconds.map(|seconds| f64::from(seconds) * 1000.0).or_else(|| stage.as_ref().map(|stage| stage.length_ms));
-    let progress = time.zip(length).map(|(time, length)| (time / length.max(1.0)) as f32);
-    let note = if !playing {
-        Some((caption(w, &running.state), None))
-    } else if shown.is_empty() {
-        Some((w.t("duels-watch-waiting"), Some(w.t("duels-watch-witness"))))
+    let tall = if focused { (wide * 9.0 / 16.0).min(560.0) } else { wide * 9.0 / 16.0 };
+    let rendered = playing
+        .then(|| state.watch_frames[index].as_ref())
+        .flatten()
+        .filter(|frame| Some(frame.beatmap) == running.beatmap_id && frame.player == seat.player && frame.round == round);
+    let viewport: Element<'a, Message> = if let Some(rendered) = rendered {
+        let edge = fa(Color { a: 0.28, ..colour });
+        let picture = container(crate::film::show_rounded(&rendered.frame, crate::film::Fit::Cover, ui::fade(), FRAME_RADIUS))
+            .width(Length::Fill)
+            .height(tall)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fa(GROUND))),
+                border: Border { color: edge, width: 1.0, radius: FRAME_RADIUS.into() },
+                ..container::Style::default()
+            });
+        plain_button(picture.into(), Message::WatchFocus(if focused { None } else { Some(index) }))
     } else {
-        None
+        let trail: Vec<(f32, f32)> = shown.iter().rev().take(TRAIL).rev().map(|frame| (frame.x, frame.y)).collect();
+        let length = running.song_seconds.map(|seconds| f64::from(seconds) * 1000.0).or_else(|| stage.as_ref().map(|stage| stage.length_ms));
+        let progress = time.map(|t| t as f64).zip(length).map(|(time, length)| (time / length.max(1.0)) as f32);
+        let note = if !playing {
+            Some((caption(w, &running.state), None))
+        } else if shown.is_empty() {
+            Some((w.t("duels-watch-waiting"), Some(w.t("duels-watch-witness"))))
+        } else {
+            None
+        };
+        let corner = match arrived {
+            _ if note.is_some() || running.beatmap_id.is_none() => None,
+            Some((_, None)) => Some(w.t("duels-watch-no-map")),
+            Some((_, Some(_))) => None,
+            None => Some(w.t("duels-watch-map-loading")),
+        };
+        let canvas = Canvas::new(Field {
+            trail,
+            colour,
+            progress,
+            alpha: ui::fade(),
+            stage,
+            time: time.map(|t| t as f64),
+            mods,
+            note,
+            corner,
+        })
+        .width(Length::Fill)
+        .height(tall);
+        if playing && !shown.is_empty() {
+            plain_button(canvas.into(), Message::WatchFocus(if focused { None } else { Some(index) }))
+        } else {
+            canvas.into()
+        }
     };
-    let corner = match arrived {
-        _ if note.is_some() || running.beatmap_id.is_none() => None,
-        Some((_, None)) => Some(w.t("duels-watch-no-map")),
-        Some((_, Some(_))) => None,
-        None => Some(w.t("duels-watch-map-loading")),
-    };
-    let field = Canvas::new(Field { trail, colour, progress, alpha: ui::fade(), stage, time, mods, note, corner }).width(Length::Fill).height(wide * FIELD.height / FIELD.width);
     let said = if playing { numbers(w, heard) } else { Space::new().into() };
     let under = row![strong(seat.name.clone().unwrap_or_default(), 16.0, colour), words(mods.acronyms().join(" "), 13.0, MUTED), Space::new().width(Length::Fill), said].spacing(12).align_y(Alignment::Center);
-    column![field, under].spacing(8).width(Length::Fill).into()
+    column![viewport, under].spacing(8).width(Length::Fill).into()
 }
 
 fn lead<'a>(w: &Words, state: &State, running: &Running) -> Element<'a, Message> {
@@ -501,26 +633,39 @@ pub fn view<'a>(state: &State, running: &Running, w: &Words, wide: f32) -> Eleme
     let inside = (wide - 40.0).max(1.0);
     let field = if stacked { inside } else { (inside - 14.0) / 2.0 };
     let now = std::time::Instant::now();
+    let times = synced_times(state, running, now);
+    let focus = state.watch_focus.filter(|idx| *idx < running.players.len());
     let names: Vec<String> = running.players.iter().map(|seat| seat.name.clone().unwrap_or_default()).collect();
     let a = names.first().cloned().unwrap_or_default();
     let b = names.get(1).cloned().unwrap_or_default();
     let head = container(row![
-        container(row![person(&a, 42.0), strong(a.clone(), 18.0, SIDE_A)].spacing(14).align_y(Alignment::Center)).width(Length::Fill),
-        column![bold(format!("{} : {}", running.wins.a, running.wins.b), 34.0, INK), words(w.t("duels-watching"), 13.0, FAINT)].spacing(2).align_x(Alignment::Center),
-        container(row![strong(b.clone(), 18.0, SIDE_B), person(&b, 42.0)].spacing(14).align_y(Alignment::Center)).width(Length::Fill).align_x(iced::alignment::Horizontal::Right),
+        container(plain_button(row![person(&a, 42.0), strong(a.clone(), 18.0, SIDE_A)].spacing(14).align_y(Alignment::Center).into(), Message::WatchFocus(if focus == Some(0) { None } else { Some(0) }))).width(Length::Fill),
+        plain_button(column![bold(format!("{} : {}", running.wins.a, running.wins.b), 34.0, INK), words(w.t("duels-watching"), 13.0, FAINT)].spacing(2).align_x(Alignment::Center).into(), Message::WatchFocus(None)),
+        container(plain_button(row![strong(b.clone(), 18.0, SIDE_B), person(&b, 42.0)].spacing(14).align_y(Alignment::Center).into(), Message::WatchFocus(if focus == Some(1) { None } else { Some(1) }))).width(Length::Fill).align_x(iced::alignment::Horizontal::Right),
     ].align_y(Alignment::Center)).width(Length::Fill);
     let title = running.title.clone().unwrap_or_else(|| caption(w, &running.state));
-    let line = row![
+    let mut line = row![
         running.slot.as_deref().map(crate::duel_view::slot_tag).unwrap_or_else(|| Space::new().into()),
         strong(title, 18.0, INK),
         running.stars.map(|value| crate::dossier::star_pill(format!("{value:.2}").replace('.', ","), value, 13.0)).unwrap_or_else(|| Space::new().into()),
         Space::new().width(Length::Fill),
         glyph(Icon::Eye, 16.0, FAINT),
         words(running.watching.to_string(), 14.0, FAINT),
-        crate::duels_screen::outlined(words(w.t("close"), 14.0, INK), Some(Message::Unwatch)),
     ].spacing(10).align_y(Alignment::Center);
-    let players = [side(w, state, running, 0, now, field), side(w, state, running, 1, now, field)];
-    let fields: Element<'a, Message> = if stacked { column(players).spacing(14).into() } else { row(players).spacing(14).into() };
+    if focus.is_some() {
+        line = line.push(crate::duels_screen::outlined(words(w.t("duels-watch-both"), 14.0, INK), Some(Message::WatchFocus(None))));
+    }
+    line = line.push(crate::duels_screen::outlined(words(w.t("close"), 14.0, INK), Some(Message::Unwatch)));
+    let fields: Element<'a, Message> = match focus {
+        Some(idx) => side(w, state, running, idx, times[idx], inside, true),
+        None => {
+            let players = [
+                side(w, state, running, 0, times[0], field, false),
+                side(w, state, running, 1, times[1], field, false),
+            ];
+            if stacked { column(players).spacing(14).into() } else { row(players).spacing(14).into() }
+        }
+    };
     let panel = column![head, line, lead(w, state, running), fields, words(w.t("duels-delay"), 14.0, FAINT)].spacing(12);
     container(panel).width(Length::Fill).padding(20).style(slab_faded()).into()
 }
@@ -560,5 +705,57 @@ mod tests {
         let mods = player_mods(&tie, Some(&said));
         assert!(mods.contains(bits::HARD_ROCK) && mods.contains(bits::HIDDEN));
         assert!(player_mods(&tie, None).is_empty());
+    }
+
+    #[test]
+    fn synced_times_locks_both_live_players_to_the_slower_clock_and_releases_on_stall_or_gap() {
+        use std::time::{Duration, Instant};
+        let mut state = State::default();
+        let running = Running {
+            players: vec![
+                crate::duels::Seat { player: 1, name: Some("A".into()), side: Some("A".into()), ..Default::default() },
+                crate::duels::Seat { player: 2, name: Some("B".into()), side: Some("B".into()), ..Default::default() },
+            ],
+            state: "PLAYING".into(),
+            ..Running::default()
+        };
+        let t0 = Instant::now();
+        // Both streams received up to ~12s / ~10s; at t0 + 1s (buffer still full), A is 2s ahead of B.
+        state.broadcast.take(1, 1, &[(5_000, 256.0, 192.0, 0), (12_000, 256.0, 192.0, 0)], t0);
+        state.broadcast.take(2, 1, &[(5_000, 256.0, 192.0, 0), (10_000, 256.0, 192.0, 0)], t0);
+        state.rounds.insert(1, 1);
+        state.rounds.insert(2, 1);
+
+        let live_now = t0 + Duration::from_millis(1_000);
+        // raw A = 12_000 + (1000 - 3000) = 10_000, raw B = 10_000 + (1000 - 3000) = 8_000 -> synced both to 8_000.
+        assert_eq!(synced_times(&state, &running, live_now), [Some(8_000), Some(8_000)]);
+
+        // If player B stops sending frames and stalls (> SYNC_STALL_MS past last frame), player A keeps moving.
+        let later = t0 + Duration::from_millis(5_000);
+        state.broadcast.take(1, 1, &[(16_000, 256.0, 192.0, 0)], later);
+        let [ta, tb] = synced_times(&state, &running, later);
+        assert_eq!(tb, Some(10_000));
+        assert!(ta.unwrap() > 13_000, "player A should not stay frozen on stalled B: {ta:?}");
+
+        // If speed rates differ (e.g. DT vs NM), do not force sync.
+        state.heard_states.insert(1, serde_json::json!({ "mods": bits::DOUBLE_TIME }));
+        state.broadcast.take_at_rate(2, 1, &[(15_000, 256.0, 192.0, 0)], later, 1.0);
+        let [ta_dt, tb_nm] = synced_times(&state, &running, later);
+        assert_ne!(ta_dt, tb_nm);
+    }
+
+    #[test]
+    fn engine_renders_a_real_frame_for_live_duel_watch() {
+        let stage = Stage::read(898576, MAP).expect("map parses");
+        let frames: Vec<dossier_replay::ReplayFrame> = (0..120)
+            .map(|step| dossier_replay::ReplayFrame {
+                time_ms: 35_000 + step * 16,
+                x: 256.0,
+                y: 192.0,
+                keys: dossier_replay::Keys(1),
+            })
+            .collect();
+        let frame = engine::render_once(&stage, "Tester", Mods::new(0), &frames, 36_000.0, engine::SIZE_SPLIT);
+        assert_eq!(frame.bytes(), (engine::SIZE_SPLIT.0 * engine::SIZE_SPLIT.1 * 4) as usize);
     }
 }

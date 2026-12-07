@@ -1888,9 +1888,9 @@ fn duel_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
             let map = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/dossier-assay/corpus/maps/898576.osu")).ok();
             let stage = map.and_then(|text| crate::duel_watch::Stage::read(898_576, &text)).map(std::sync::Arc::new);
             main.duels.watch_asked = Some(898_576);
-            main.duels.watch_stage = Some((898_576, stage));
+            main.duels.watch_stage = Some((898_576, stage.clone()));
             let heard = std::time::Instant::now() - std::time::Duration::from_secs(10);
-            for (player, phase, score, combo, accuracy, mods) in [(4_i64, 0.0_f32, 512_340_i64, 412_i64, 0.9871_f64, 1_u32), (5, 1.7, 498_115, 236, 0.9794, 25)] {
+            for (index, (player, phase, score, combo, accuracy, mods)) in [(4_i64, 0.0_f32, 512_340_i64, 412_i64, 0.9871_f64, 1_u32), (5, 1.7, 498_115, 236, 0.9794, 25)].into_iter().enumerate() {
                 let frames: Vec<(i32, f32, f32, u32)> = (0..375).map(|step| {
                     let t = step as f32 / 60.0 + phase;
                     (35_016 + step * 16, 256.0 + 170.0 * (t * 1.3).sin(), 192.0 + 120.0 * (t * 2.1).cos(), 1)
@@ -1898,6 +1898,24 @@ fn duel_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
                 main.duels.broadcast.take(player, 2, &frames, heard);
                 main.duels.rounds.insert(player, 2);
                 main.duels.heard_states.insert(player, serde_json::json!({ "score": score, "combo": combo, "accuracy": accuracy, "time": 41_000, "mods": mods }));
+                if let Some(stage) = stage.as_deref() {
+                    let player_name = running.players.get(index).and_then(|seat| seat.name.as_deref()).unwrap_or_default();
+                    let rendered = crate::duel_watch::engine::render_once(
+                        stage,
+                        player_name,
+                        dossier_replay::Mods::new(mods),
+                        main.duels.broadcast.frames_of(player, 2),
+                        41_000.0,
+                        crate::duel_watch::engine::SIZE_SPLIT,
+                    );
+                    main.duels.watch_frames[index] = Some(crate::duel_watch::RenderedFrame {
+                        beatmap: 898_576,
+                        player,
+                        round: 2,
+                        time_ms: 41_000,
+                        frame: rendered,
+                    });
+                }
             }
             main.duels.watching = Some(running);
             main

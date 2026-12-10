@@ -153,7 +153,6 @@ pub struct Ground<'a> {
     pub worker_back: u32,
     pub donated: usize,
     pub tray: bool,
-    #[cfg(windows)]
     pub autostart: Option<bool>,
     pub build: &'static str,
     pub pin: Option<&'a crate::community::wire::Pin>,
@@ -189,7 +188,6 @@ pub enum Message {
     ExportedOnly(bool),
     AutoScale(bool),
     CloseToTray(bool),
-    #[cfg(windows)]
     Autostart(bool),
     PoolHints(bool),
     AutoFetchMaps(bool),
@@ -572,7 +570,6 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             if ground.tray {
                 panel = panel.push(container(pill(ground, "close-to-tray", w.t("close-to-tray"), s.close_to_tray, Message::CloseToTray(!s.close_to_tray))).padding(Padding::ZERO.top(10.0)));
             }
-            #[cfg(windows)]
             if let Some(on) = ground.autostart {
                 panel = panel.push(container(pill(ground, "autostart", w.t("autostart"), on, Message::Autostart(!on))).padding(Padding::ZERO.top(10.0)));
             }

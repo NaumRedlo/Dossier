@@ -1,5 +1,32 @@
 use std::path::Path;
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+mod autostart_file;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use autostart_file::{autostart, set_autostart};
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn autostart() -> Option<bool> {
+    None
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn set_autostart(_: bool) -> Result<(), String> {
+    Err("Autostart is unavailable on this platform".to_owned())
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn autostart_executable() -> Result<std::path::PathBuf, String> {
+    // The path is used only for the current user's opt-in login entry, without elevated privileges.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    if !exe.is_absolute() || !exe.is_file() {
+        return Err("The running Dossier executable could not be found".to_owned());
+    }
+    Ok(exe)
+}
+
 #[cfg(windows)]
 const STARTUP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
@@ -26,7 +53,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     use windows_registry::CURRENT_USER;
 
     if enabled {
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let exe = autostart_executable()?;
         let executable = exe.to_str().ok_or_else(|| "Invalid executable path".to_owned())?;
         let command = format!("\"{executable}\"");
         if command.encode_utf16().count() > 260 {
@@ -90,22 +117,31 @@ pub fn window(settings: iced::window::Settings) -> iced::window::Settings {
 }
 
 pub fn entry(exe: &Path, icon: &Path) -> String {
-    let quoted = |path: &Path| {
-        let mut out = String::from("\"");
-        for c in path.to_string_lossy().chars() {
-            if matches!(c, '"' | '`' | '$' | '\\') {
-                out.push_str("\\\\");
-            }
-            out.push(c);
-        }
-        out.push('"');
-        out
-    };
     format!(
         "[Desktop Entry]\nType=Application\nName=Dossier\nComment=osu! replays, videos and pools\nExec={}\nIcon={}\nTerminal=false\nCategories=Game;\nStartupWMClass={APP_ID}\n",
-        quoted(exe),
+        desktop_exec(&exe.to_string_lossy()),
         icon.to_string_lossy(),
     )
+}
+
+fn desktop_exec(path: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in path.chars() {
+        match c {
+            '"' | '`' | '$' => {
+                quoted.push_str("\\\\");
+                quoted.push(c);
+            }
+            '\\' => quoted.push_str(r"\\\\"),
+            '%' => quoted.push_str("%%"),
+            '\n' => quoted.push_str(r"\n"),
+            '\r' => quoted.push_str(r"\r"),
+            '\t' => quoted.push_str(r"\t"),
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 #[cfg(target_os = "linux")]

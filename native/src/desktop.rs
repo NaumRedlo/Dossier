@@ -1,5 +1,47 @@
 use std::path::Path;
 
+#[cfg(windows)]
+const STARTUP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const STARTUP_NAME: &str = "Dossier";
+
+#[cfg(windows)]
+pub fn autostart() -> Option<bool> {
+    let entry = windows_registry::CURRENT_USER.open(STARTUP_KEY)
+        .and_then(|key| key.get_string(STARTUP_NAME));
+    startup_entry(entry).ok().map(|command| command.is_some_and(|command| !command.is_empty()))
+}
+
+#[cfg(windows)]
+fn startup_entry<T>(result: windows_registry::Result<T>) -> Result<Option<T>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if matches!(error.code().0 as u32, 0x8007_0002 | 0x8007_0003) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(windows)]
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+
+    if enabled {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let executable = exe.to_str().ok_or_else(|| "Invalid executable path".to_owned())?;
+        let command = format!("\"{executable}\"");
+        if command.encode_utf16().count() > 260 {
+            return Err("The Windows startup command exceeds 260 characters".to_owned());
+        }
+        return CURRENT_USER.create(STARTUP_KEY)
+            .and_then(|key| key.set_string(STARTUP_NAME, command))
+            .map_err(|error| error.to_string());
+    }
+
+    let removed = CURRENT_USER.options().write().open(STARTUP_KEY)
+        .and_then(|key| key.remove_value(STARTUP_NAME));
+    startup_entry(removed).map(|_| ())
+}
+
 pub fn reveal(path: &Path) -> Result<(), String> {
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     std::fs::metadata(&path).map_err(|e| e.to_string())?;

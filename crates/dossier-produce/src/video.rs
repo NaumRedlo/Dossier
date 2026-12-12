@@ -12,6 +12,7 @@ pub struct Backdrop {
     pub start_ms: f64,
 
     pub dim: f32,
+    pub background: tiny_skia::Color,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -447,6 +448,7 @@ pub fn encode(
     eprintln!("   {workers} render thread(s), {OWNED} frame buffers each");
 
     let mut piping = std::time::Duration::ZERO;
+    let mut last_report = started;
     let outcome: Result<(), String> = std::thread::scope(|scope| {
         for (worker, rx) in inboxes.into_iter().enumerate() {
             let (done_tx, next, drawing) = (done_tx.clone(), &next, &drawing);
@@ -472,13 +474,9 @@ pub fn encode(
                     );
                     let Frame { pixmap, yuv } = &mut buffer;
                     if settings.video.is_some() {
-                        let plane = (pixmap.width() * pixmap.height()) as usize;
-                        let split = yuv.len() - plane;
-                        let (colour, alpha) = yuv.split_at_mut(split);
-                        write_alpha(pixmap, alpha);
-                        to_yuv420(pixmap, colour);
+                        to_yuv420::<true>(pixmap, yuv);
                     } else {
-                        to_yuv420(pixmap, yuv);
+                        to_yuv420::<false>(pixmap, yuv);
                     }
                     drawing.fetch_add(
                         mark.elapsed().as_micros() as u64,
@@ -518,8 +516,9 @@ pub fn encode(
                     return Err(format!("ffmpeg stopped after {wanted} frames: {error}"));
                 }
                 wanted += 1;
-                if wanted.is_multiple_of((settings.fps as u64 * 5).max(1)) {
+                if wanted == 1 || wanted == total || last_report.elapsed() >= std::time::Duration::from_millis(250) {
                     report(wanted, total, started, settings.events);
+                    last_report = std::time::Instant::now();
                 }
             }
         }
@@ -598,6 +597,48 @@ pub fn encode(
     Ok(())
 }
 
+fn backdrop_filter(
+    film: &Backdrop,
+    at: usize,
+    (width, height): (u32, u32),
+    fps: f64,
+    tempo: f64,
+    seek: f64,
+    video_seconds: f64,
+) -> String {
+    // Match background::wash on still frames, including the skin's black point.
+    let dim = film.dim.clamp(0.0, 1.0);
+    let mut chain = format!(
+        "[{at}:v]setpts=(PTS-STARTPTS)/{tempo},\
+         scale={width}:{height}:force_original_aspect_ratio=increase,\
+         crop={width}:{height},setsar=1",
+    );
+    if dim > 0.0 {
+        let keep = 1.0 - dim;
+        let tint = |channel: f32| channel * 255.0 * dim;
+        chain.push_str(&format!(
+            ",format=rgb24,lutrgb=r=val*{keep}+{}:g=val*{keep}+{}:b=val*{keep}+{}",
+            tint(film.background.red()),
+            tint(film.background.green()),
+            tint(film.background.blue()),
+        ));
+    }
+    // Convert once per source frame before fps duplicates it for gameplay.
+    chain.push_str(",format=yuv420p");
+
+    let late = (-seek).max(0.0) / tempo;
+    if late > 0.000_5 {
+        chain.push_str(&format!(",tpad=start_duration={late:.3}"));
+    }
+    // Overlay uses the first input's clock. Preserve the requested gameplay rate.
+    chain.push_str(&format!(",tpad=stop_duration={video_seconds:.3},fps={fps}[bg];"));
+
+    // Keep the overlay in the same limited-range format as the raw YUVA frames.
+    // Automatic negotiation can clip dark pixels even at zero foreground alpha.
+    chain.push_str("[bg][0:v]overlay=eof_action=endall:format=yuv420:alpha=straight[v]");
+    chain
+}
+
 fn spawn(
     settings: &Settings,
     sync: AudioSync,
@@ -665,22 +706,7 @@ fn spawn(
         command.arg("-i").arg(&film.path);
         let at = command_input_index(&mut inputs);
 
-        let keep = 1.0 - film.dim.clamp(0.0, 1.0);
-        let mut chain = format!(
-            "[{at}:v]setpts=(PTS-STARTPTS)/{tempo},\
-             scale={width}:{height}:force_original_aspect_ratio=increase,\
-             crop={width}:{height},setsar=1,\
-             colorchannelmixer=rr={keep}:gg={keep}:bb={keep}",
-            tempo = sync.tempo,
-        );
-
-        let late = (-seek).max(0.0) / sync.tempo;
-        if late > 0.000_5 {
-            chain.push_str(&format!(",tpad=start_duration={late:.3}"));
-        }
-        chain.push_str(&format!(",tpad=stop_duration={video_seconds:.3}[bg];"));
-
-        chain.push_str("[bg][0:v]overlay=eof_action=endall:format=auto:alpha=premultiplied[v]");
+        let chain = backdrop_filter(film, at, settings.size, settings.fps, sync.tempo, seek, video_seconds);
         over_video = Some(chain);
     }
 
@@ -814,6 +840,56 @@ pub fn check_output(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_white_on_white_does_not_turn_grey() {
+        let film = Backdrop {
+            path: Default::default(),
+            start_ms: 0.0,
+            dim: 0.0,
+            background: tiny_skia::Color::BLACK,
+        };
+        let output = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=white@0.5:s=64x64,format=yuva420p"])
+            .args(["-f", "lavfi", "-i", "color=white:s=64x64"])
+            .args(["-filter_complex", &backdrop_filter(&film, 1, (64, 64), 25.0, 1.0, 0.0, 1.0)])
+            .args(["-map", "[v]", "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"])
+            .output();
+        if matches!(&output, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return;
+        }
+        let output = output.unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stdout[..64 * 64].iter().all(|&y| y.abs_diff(235) <= 2));
+    }
+
+    #[test]
+    fn transparent_gameplay_preserves_dimmed_video_levels() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let mut film = Backdrop {
+            path: Default::default(),
+            start_ms: 0.0,
+            dim: 0.82,
+            background: tiny_skia::Color::from_rgba8(12, 12, 16, 255),
+        };
+        for (shade, dim, expected) in [
+            ("black", 0.82, 24), ("gray", 0.82, 44), ("white", 0.82, 64),
+            ("white", 0.0, 235), ("white", 1.0, 27),
+        ] {
+            film.dim = dim;
+            let output = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "color=black@0:s=64x64,format=yuva420p"])
+                .args(["-f", "lavfi", "-i", &format!("color={shade}:s=64x64")])
+                .args(["-filter_complex", &backdrop_filter(&film, 1, (64, 64), 25.0, 1.0, 0.0, 1.0)])
+                .args(["-map", "[v]", "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"])
+                .output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let y = i32::from(output.stdout[0]);
+            assert!((y - expected).abs() <= 2, "{shade} at {dim}: luma {y}, expected {expected}");
+        }
+    }
 
     #[test]
     fn the_processor_keeps_its_old_settings_and_each_card_gets_its_own_quality_words() {
@@ -1076,17 +1152,12 @@ impl Frame {
     }
 }
 
-fn write_alpha(pixmap: &Pixmap, out: &mut [u8]) {
-    for (pixel, slot) in pixmap.pixels().iter().zip(out.iter_mut()) {
-        *slot = pixel.alpha();
-    }
-}
-
 fn yuv_len(width: usize, height: usize) -> usize {
     width * height + 2 * (width / 2) * (height / 2)
 }
 
-fn to_yuv420(pixmap: &Pixmap, out: &mut [u8]) {
+fn to_yuv420<const STRAIGHT_ALPHA: bool>(pixmap: &Pixmap, out: &mut [u8]) {
+    const ZERO: [u8; 256] = [0; 256];
     const YR: i32 = 11_966;
     const YG: i32 = 40_254;
     const YB: i32 = 4_064;
@@ -1101,36 +1172,72 @@ fn to_yuv420(pixmap: &Pixmap, out: &mut [u8]) {
     let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
     let src = pixmap.data();
     let (luma, chroma) = out.split_at_mut(width * height);
-    let (blues, reds) = chroma.split_at_mut((width / 2) * (height / 2));
-
-    for (row, line) in luma.chunks_exact_mut(width).enumerate() {
-        let pixels = &src[row * width * 4..(row + 1) * width * 4];
-        for (out, rgba) in line.iter_mut().zip(pixels.chunks_exact(4)) {
-            let (r, g, b) = (i32::from(rgba[0]), i32::from(rgba[1]), i32::from(rgba[2]));
-            *out = (16 + ((YR * r + YG * g + YB * b + HALF) >> 16)) as u8;
-        }
-    }
-
     let half_width = width / 2;
+    let (chroma, alpha) = chroma.split_at_mut(half_width * height);
+    let (blues, reds) = chroma.split_at_mut(half_width * (height / 2));
+    let span = if STRAIGHT_ALPHA { 64 } else { width };
+
+    // Finish each row pair while its RGBA pixels are still in cache.
     for pair in 0..height / 2 {
-        let top = &src[pair * 2 * width * 4..(pair * 2 + 1) * width * 4];
-        let bottom = &src[(pair * 2 + 1) * width * 4..(pair * 2 + 2) * width * 4];
+        let first = pair * 2 * width;
+        let (top, bottom) = src[first * 4..(first + 2 * width) * 4].split_at(width * 4);
+        for (row, pixels) in [(first, top), (first + width, bottom)] {
+            let line = &mut luma[row..row + width];
+            for (block, (line, pixels)) in line.chunks_mut(span).zip(pixels.chunks(span * 4)).enumerate() {
+                if STRAIGHT_ALPHA {
+                    let at = row + block * span;
+                    let plane = &mut alpha[at..at + line.len()];
+                    if pixels == &ZERO[..pixels.len()] {
+                        line.fill(16);
+                        plane.fill(0);
+                        continue;
+                    }
+                    for (dst, pixel) in plane.iter_mut().zip(pixels.chunks_exact(4)) {
+                        *dst = pixel[3];
+                    }
+                }
+                for (out, rgba) in line.iter_mut().zip(pixels.chunks_exact(4)) {
+                    let (r, g, b) = (i32::from(rgba[0]), i32::from(rgba[1]), i32::from(rgba[2]));
+                    // tiny-skia stores premultiplied RGB. Restore the colour before
+                    // adding the limited-range offset so overlay applies alpha once.
+                    let mut y = YR * r + YG * g + YB * b;
+                    if STRAIGHT_ALPHA && rgba[3] != 0 && rgba[3] != 255 {
+                        y = (y as u32 * 255 / u32::from(rgba[3])) as i32;
+                    }
+                    *out = (16 + ((y + HALF) >> 16)) as u8;
+                }
+            }
+        }
         let u_row = &mut blues[pair * half_width..(pair + 1) * half_width];
         let v_row = &mut reds[pair * half_width..(pair + 1) * half_width];
 
-        for (x, (u, v)) in u_row.iter_mut().zip(v_row.iter_mut()).enumerate() {
-            let mut sums = [0i32; 3];
-            for row in [top, bottom] {
-                for dx in 0..2 {
-                    let at = (x * 2 + dx) * 4;
-                    sums[0] += i32::from(row[at]);
-                    sums[1] += i32::from(row[at + 1]);
-                    sums[2] += i32::from(row[at + 2]);
-                }
+        for ((u_row, v_row), (top, bottom)) in u_row.chunks_mut(span / 2).zip(v_row.chunks_mut(span / 2))
+            .zip(top.chunks(span * 4).zip(bottom.chunks(span * 4)))
+        {
+            if STRAIGHT_ALPHA && top == &ZERO[..top.len()] && bottom == &ZERO[..bottom.len()] {
+                u_row.fill(128);
+                v_row.fill(128);
+                continue;
             }
-            let (r, g, b) = (sums[0] / 4, sums[1] / 4, sums[2] / 4);
-            *u = (128 + ((UR * r + UG * g + UB * b + HALF) >> 16)) as u8;
-            *v = (128 + ((VR * r + VG * g + VB * b + HALF) >> 16)) as u8;
+            for ((u, v), (upper, lower)) in u_row.iter_mut().zip(v_row.iter_mut())
+                .zip(top.chunks_exact(8).zip(bottom.chunks_exact(8)))
+            {
+                let sum = |i: usize| {
+                    i32::from(upper[i]) + i32::from(upper[i + 4])
+                        + i32::from(lower[i]) + i32::from(lower[i + 4])
+                };
+                let sums = [sum(0), sum(1), sum(2)];
+                let coverage = if STRAIGHT_ALPHA { sum(3) } else { 0 };
+                // Chroma is shared by four pixels. Weight by their combined
+                // coverage so transparent neighbours don't desaturate thin edges.
+                let [r, g, b] = if STRAIGHT_ALPHA && coverage > 0 && coverage < 1020 {
+                    sums.map(|c| (c * 255 + coverage / 2) / coverage)
+                } else {
+                    sums.map(|c| c / 4)
+                };
+                *u = (128 + ((UR * r + UG * g + UB * b + HALF) >> 16)) as u8;
+                *v = (128 + ((VR * r + VG * g + VB * b + HALF) >> 16)) as u8;
+            }
         }
     }
 }
@@ -1542,25 +1649,25 @@ mod video_tests {
     fn the_alpha_plane_is_what_was_drawn_and_not_what_was_left_behind() {
         let mut frame = a_frame(true);
         frame.pixmap.fill(tiny_skia::Color::TRANSPARENT);
-        let mut plane = vec![9u8; 8];
-        write_alpha(&frame.pixmap, &mut plane);
+        frame.yuv.fill(9);
+        to_yuv420::<true>(&frame.pixmap, &mut frame.yuv);
         assert!(
-            plane.iter().all(|&a| a == 0),
+            frame.yuv[12..].iter().all(|&a| a == 0),
             "an empty frame was not empty"
         );
 
         frame
             .pixmap
             .fill(tiny_skia::Color::from_rgba8(20, 30, 40, 255));
-        write_alpha(&frame.pixmap, &mut plane);
+        to_yuv420::<true>(&frame.pixmap, &mut frame.yuv);
         assert!(
-            plane.iter().all(|&a| a == 255),
+            frame.yuv[12..].iter().all(|&a| a == 255),
             "a solid frame was not solid"
         );
     }
 
     #[test]
-    fn the_colours_stay_premultiplied() {
+    fn translucent_white_keeps_white_luma_for_straight_overlay() {
         let mut frame = a_frame(true);
         frame
             .pixmap
@@ -1571,5 +1678,50 @@ mod video_tests {
             pixel.red() <= pixel.alpha(),
             "a premultiplied pixel cannot be brighter than its own alpha"
         );
+        to_yuv420::<true>(&frame.pixmap, &mut frame.yuv);
+        assert_eq!(&frame.yuv[..8], &[235; 8]);
+        assert_eq!(&frame.yuv[8..12], &[128; 4]);
+    }
+
+    #[test]
+    fn opaque_frames_match_with_and_without_video_across_row_boundaries() {
+        for width in [2, 62, 64, 66, 130, 1920, 3840] {
+            let mut frame = Frame::new(width, 6, true).unwrap();
+            for (i, pixel) in frame.pixmap.data_mut().chunks_exact_mut(4).enumerate() {
+                let n = i as u8;
+                pixel.copy_from_slice(&[n, n.rotate_left(3), 255 - n, 255]);
+            }
+            let mut opaque = vec![0; yuv_len(width as usize, 6)];
+            to_yuv420::<false>(&frame.pixmap, &mut opaque);
+            to_yuv420::<true>(&frame.pixmap, &mut frame.yuv);
+            let (colour, alpha) = frame.yuv.split_at(opaque.len());
+            assert_eq!(colour, opaque);
+            assert!(alpha.iter().all(|&a| a == 255));
+        }
+    }
+
+    #[test]
+    fn transparent_spans_clear_reused_planes_including_the_last_partial_block() {
+        let mut frame = Frame::new(130, 2, true).unwrap();
+        let len = yuv_len(130, 2);
+        frame.yuv.fill(255);
+        frame.pixmap.data_mut()[256..260].copy_from_slice(&[128, 0, 0, 128]);
+        to_yuv420::<true>(&frame.pixmap, &mut frame.yuv);
+        assert_eq!(frame.yuv[64], 63);
+        assert_eq!(frame.yuv[260 + 32], 102);
+        assert_eq!(frame.yuv[325 + 32], 240);
+        frame.pixmap.fill(tiny_skia::Color::TRANSPARENT);
+        to_yuv420::<true>(&frame.pixmap, &mut frame.yuv);
+        assert!(frame.yuv[..260].iter().all(|&y| y == 16));
+        assert!(frame.yuv[260..len].iter().all(|&c| c == 128));
+    }
+
+    #[test]
+    fn transparent_neighbours_keep_the_red_edge_of_a_badge_saturated() {
+        let mut frame = a_frame(true);
+        frame.pixmap.data_mut()[..4].copy_from_slice(&[128, 0, 0, 128]);
+        to_yuv420::<true>(&frame.pixmap, &mut frame.yuv);
+        assert_eq!(&frame.yuv[..2], &[63, 16]);
+        assert_eq!(&frame.yuv[8..12], &[102, 128, 240, 128]);
     }
 }

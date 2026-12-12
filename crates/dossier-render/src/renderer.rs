@@ -365,6 +365,7 @@ pub struct Scene<'a> {
     hidden: bool,
 
     signature: Option<Signature>,
+    mod_strip: std::sync::OnceLock<(u32, Option<Pixmap>)>,
 
     leaderboard: crate::leaderboard::Leaderboard,
 
@@ -558,6 +559,7 @@ impl<'a> Scene<'a> {
             tally_changes,
             hidden: state.mods().contains(dossier_replay::bits::HIDDEN),
             signature: None,
+            mod_strip: std::sync::OnceLock::new(),
             leaderboard: crate::leaderboard::Leaderboard::default(),
             pictures: std::collections::HashMap::new(),
             keys: KeyTrack::build(
@@ -598,6 +600,7 @@ impl<'a> Scene<'a> {
         } else {
             lazer.iter().map(|m| m.acronym.clone()).collect()
         };
+        self.mod_strip.take();
         self.signature = Some(Signature {
             mods,
             badges,

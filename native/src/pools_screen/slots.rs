@@ -107,7 +107,14 @@ pub(super) fn category_menu<'a>(pool: &Pool, at: usize, lit: bool) -> Element<'a
             None => Message::Category(at, name),
         }
     }).font(theme::MONO_BOLD).text_size(12.0).padding([4, 8]).handle(pick_list::Handle::None).width(wide)
-        .menu_style(|_| iced::widget::overlay::menu::Style { background: Background::Color(theme::GROUND), border: Border { color: crate::theme::outline(MUTED), width: 1.0, radius: 7.0.into() }, text_color: INK, selected_text_color: INK, selected_background: Background::Color(Color::from_rgb8(65, 30, 32)), shadow: iced::Shadow::default() })
+        .menu_style(|_| iced::widget::overlay::menu::Style {
+            background: Color::from_rgb8(22, 19, 25).into(),
+            border: Border::default().rounded(8),
+            text_color: INK,
+            selected_text_color: Color::from_rgb8(255, 112, 122),
+            selected_background: Color::from_rgb8(55, 20, 29).into(),
+            shadow: crate::dropdown::shadow(),
+        })
         .style(move |_, status| pick_list::Style { text_color: ink, placeholder_color: muted, handle_color: muted, background: Background::Color(tinted(base, if matches!(status, pick_list::Status::Hovered | pick_list::Status::Opened { .. }) { 0.28 } else { 0.16 }, k)), border: Border { color: crate::theme::outline(if lit { Color { a: k, ..ACCENT } } else { Color::TRANSPARENT }), width: if lit { 2.0 } else { 0.0 }, radius: 6.0.into() } }).into()
 }
 

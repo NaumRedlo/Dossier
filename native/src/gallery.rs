@@ -553,6 +553,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
     worker.overlay_drawn = Overlay::Settings;
     worker.overlay_fade = iced::Animation::new(true);
     worker.side = crate::settings_screen::Side::Bot;
+    worker.prefs_page = crate::settings_screen::Page::All;
     worker.settings.worker_on = true;
     worker.settings.token = "staged".into();
     worker.ffmpeg_version = Some("7.1".to_owned());
@@ -887,6 +888,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
     failing.error_shown = failing.notices.notices.iter().find(|n| n.mark == crate::notices::Mark::Bad).map(|n| n.id);
     failing.error_fade = iced::Animation::new(true);
     let mut prefs_app = staged(Some(0));
+    prefs_app.prefs_page = crate::settings_screen::Page::All;
     prefs_app.now_unix = NOON;
     prefs_app.overlay = crate::main_screen::Overlay::Settings;
     prefs_app.overlay_drawn = crate::main_screen::Overlay::Settings;

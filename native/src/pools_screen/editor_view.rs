@@ -30,7 +30,8 @@ pub(super) fn menu_box<'a>(inside: Element<'a, Message>, wide: f32, pad: f32, ro
     let k = ui::fade();
     iced::widget::opaque(container(inside).padding(pad).width(wide).style(move |_| container::Style {
         background: Some(Background::Color(Color { a: k, ..fill })),
-        border: Border { color: crate::theme::outline(soft(0.16, k)), width: 1.0, radius: round.into() },
+        border: Border::default().rounded(round),
+        shadow: crate::dropdown::shadow(),
         ..container::Style::default()
     }))
 }

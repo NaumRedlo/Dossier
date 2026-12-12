@@ -29,6 +29,7 @@ pub mod desk_screen;
 pub mod chime;
 pub mod preview;
 pub mod desktop;
+mod dropdown;
 pub mod ffmpeg;
 pub mod film;
 pub mod first_run;
@@ -175,6 +176,7 @@ pub enum Message {
     Monitor(Option<Size>),
     Viewport(Size),
     IntroTick(std::time::Instant),
+    BackgroundIndex,
 }
 
 pub struct Rehearsal {
@@ -248,6 +250,11 @@ impl App {
             }
             let (mut main, task) = Main::new(Words::new(said.lang), said);
             main.notices = notices::Queue::default();
+            if rehearsal.prefs {
+                if let Ok(page) = std::env::var("DOSSIER_PREVIEW_PREFS") {
+                    main.settings.settings_tab = page;
+                }
+            }
             let snap = match &rehearsal.snap_to {
                 Some(_) => {
                     let after = rehearsal.after;
@@ -405,6 +412,7 @@ impl App {
                     let _ = said.save();
                     let (mut main, task) = Main::new(Words::new(said.lang), said);
                     let launched = main.launched();
+                    self.intro = Some(intro::Intro::new(std::time::Instant::now()));
                     self.screen = Screen::Main(main);
                     self.keep_tray();
                     return Task::batch([task, launched]).map(Message::Main);
@@ -511,6 +519,16 @@ impl App {
                 let fit = Size::new(requested.width.max(minimum.width).min(room.width), requested.height.max(minimum.height).min(room.height));
                 refit_window((fit != self.viewport).then_some(fit), minimum)
             }
+            Message::BackgroundIndex => {
+                if let (Screen::Main(main), Some(intro)) = (&mut self.screen, &mut self.intro) {
+                    if main.library.is_none() && intro.can_background() {
+                        main.index_background = true;
+                        intro.leaving = Some(intro.now);
+                        main.unveil(intro.now);
+                    }
+                }
+                Task::none()
+            }
             Message::IntroTick(now) => {
                 let ready = match &self.screen {
                     Screen::Main(main) => main.library.is_some(),
@@ -560,7 +578,14 @@ impl App {
             frames::slow("view", from, &label);
         }
         let intro: Element<'_, Message> = match &self.intro {
-            Some(intro) => intro.view(Message::IntroTick(intro.now)),
+            Some(intro) => {
+                let action = match &self.screen {
+                    Screen::Main(main) if main.library.is_none() && intro.can_background() =>
+                        Some((main.words.t("index-background"), Message::BackgroundIndex)),
+                    _ => None,
+                };
+                intro.view(Message::IntroTick(intro.now), action)
+            }
             None => iced::widget::Space::new().width(Length::Fill).height(Length::Fill).into(),
         };
         ui::scaled(stack![ui::backdrop(&self.backdrop), front, intro]
@@ -636,6 +661,30 @@ pub fn settings() -> iced::Settings {
 mod workspace_tests {
     use super::*;
     static SCALE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn background_index_keeps_the_real_library_pending_and_preserves_navigation() {
+        let start = std::time::Instant::now();
+        let mut main = Main::staged(Words::new(lang::Lang::Ru), Settings::default(), library::Library::default(), None);
+        main.library = None;
+        let mut app = App {
+            screen: Screen::Main(main), backdrop: ui::backdrop_handle(), viewport: WINDOW,
+            measured: false, opened: false, tray: None, hidden: false, focused: true,
+            intro: Some(intro::Intro::new(start)),
+        };
+        let _ = app.handle(Message::BackgroundIndex);
+        assert!(app.intro.as_ref().unwrap().leaving.is_none());
+        let _ = app.handle(Message::IntroTick(start + intro::BACKGROUND_AFTER));
+        let _ = app.handle(Message::BackgroundIndex);
+        assert!(app.intro.as_ref().unwrap().leaving.is_some());
+        let Screen::Main(main) = &mut app.screen else { unreachable!() };
+        assert!(main.index_background && main.library.is_none());
+        main.overlay = main_screen::Overlay::Videos;
+        let _ = main.update(main_screen::Message::Loaded(library::Library { maps: 12, entries: vec![] }));
+        assert_eq!(main.library.as_ref().unwrap().maps, 12);
+        assert!(!main.index_background);
+        assert_eq!(main.overlay, main_screen::Overlay::Videos);
+    }
 
     #[test]
     fn resizing_keeps_main_and_rendering_in_the_same_coordinate_space() {

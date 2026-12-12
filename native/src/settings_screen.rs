@@ -1,5 +1,9 @@
 use std::path::PathBuf;
 
+#[path = "settings_screen_layout.rs"]
+mod layout;
+pub use layout::Page;
+
 use crate::button::{self, button};
 use iced::widget::{column, container, row, text, text_input, Space};
 use crate::glyphs::{glyph, Icon};
@@ -115,6 +119,7 @@ pub fn moved(kept: &[String], all: &[Tile], what: Tile, before: Option<Tile>) ->
     list.iter().map(|tile| tile.tag().to_owned()).collect()
 }
 
+#[derive(Clone)]
 pub struct Ground<'a> {
     pub words: &'a Words,
     pub analyzing_folder: bool,
@@ -122,6 +127,14 @@ pub struct Ground<'a> {
     pub machine: ui::Machine,
     pub machine_name: String,
     pub side: Side,
+    pub page: Page,
+    pub previous: Option<Page>,
+    pub menu: Option<&'a Menu>,
+    pub query: &'a str,
+    pub preview_frame: Option<&'a crate::film::Frame>,
+    pub preview_failed: bool,
+    pub preview_title: Option<&'a str>,
+    pub width: f32,
     pub subscribed: bool,
     pub replays: usize,
     pub videos: usize,
@@ -166,8 +179,28 @@ pub struct Ground<'a> {
     pub witness: &'a crate::witness::Seen,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Menu {
+    pub id: &'static str,
+    pub selected: usize,
+    pub cursor: Option<usize>,
+    pub count: usize,
+    pub choose: fn(usize) -> Message,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
+    Menu(Option<Menu>),
+    ResetPage,
+    Startup(u8),
+    PreviewUpdates(bool),
+    SkinReplays(bool),
+    SkinWatch(bool),
+    SkinExport(bool),
+    SkinCursor(bool),
+    ExportAudio(bool),
+    Page(Page),
+    Search(String),
     Side(Side),
     MapBackdrop(bool),
     Subscribe,
@@ -254,6 +287,7 @@ pub enum Message {
     PlayerLevel(f32),
     PreviewLevel(f32),
     Unlink,
+    SignIn,
     SignOut,
     Accept(crate::inbox::Accept),
     ShareReplays(bool),
@@ -262,6 +296,9 @@ pub enum Message {
 }
 
 pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
+    if ground.page != Page::All {
+        return layout::view(ground);
+    }
     let (kept, all) = match ground.side {
         Side::App => (&ground.settings.tiles_app, &APP[..]),
         Side::Bot => (&ground.settings.tiles_bot, &BOT[..]),
@@ -344,6 +381,15 @@ fn first_letter(name: &str) -> String {
     name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()
 }
 
+fn chat_photo<'a>(handle: &iced::widget::image::Handle, selected: f32) -> Element<'a, Message> {
+    let picture = iced::widget::image(crate::crops::circle(handle))
+        .content_fit(iced::ContentFit::Fill)
+        .width(28.)
+        .height(28.)
+        .opacity(ui::fade());
+    iced::widget::stack![picture, ui::ring(selected, 28.)].width(28.).height(28.).into()
+}
+
 fn chat_line<'a>(
     ground: &Ground<'a>,
     chat: &crate::bot::Chat,
@@ -354,20 +400,12 @@ fn chat_line<'a>(
 ) -> Element<'a, Message> {
     let k = mark_at(ground, &format!("{mark}-{}", chat.id), on);
     let mark: Element<'a, Message> = match face {
-        Some(handle) => {
-            let picture = iced::widget::image(handle.clone())
-                .content_fit(iced::ContentFit::Cover)
-                .width(28.0)
-                .height(28.0)
-                .border_radius(14.0)
-                .opacity(ui::fade());
-            iced::widget::stack![picture, ui::ring(k, 28.0)].width(28.0).height(28.0).into()
-        }
+        Some(handle) => chat_photo(handle, k),
         None => ui::mark(if chat.private { "@" } else { "#" }, on, k, 28.0),
     };
     let words = column![
-        text(chat.title.clone()).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(INK)),
-        text(under).font(theme::SANS).size(11.0).wrapping(text::Wrapping::None).color(ui::faded(MUTED)),
+        text(chat.title.clone()).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).wrapping(text::Wrapping::None).color(ui::faded(INK)),
+        text(under).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).wrapping(text::Wrapping::None).color(ui::faded(MUTED)),
     ]
     .spacing(1);
     button(row![mark, words].spacing(10).align_y(iced::Center))
@@ -382,26 +420,33 @@ fn mark_at(ground: &Ground<'_>, id: &str, on: bool) -> f32 {
 }
 
 fn slide<'a>(ground: &Ground<'a>, id: &'static str, label: String, value: String, at: f32, stops: Vec<f32>, on: impl Fn(f32) -> Message + 'a) -> Element<'a, Message> {
+    if ground.page != Page::All {
+        let steps = if stops.is_empty() { 100 } else { stops.len() + 1 };
+        return layout::level(label, value, ground.slides.get(id).map_or(at, |s| s.0), steps, on);
+    }
     let (shown, snap) = ground.slides.get(id).copied().unwrap_or((at, 1.0));
     ui::steps(label, value, at, shown, snap, stops, on)
 }
 
 fn head<'a>(w: &Words, key: &str) -> Element<'a, Message> {
-    container(ui::section(w.t(key)))
+    container(layout::label(w.t(key), 18., INK))
         .padding(Padding { top: 2.0, right: 0.0, bottom: 12.0, left: 1.0 })
         .into()
 }
 
 fn head_told<'a>(w: &Words, key: &str, words: String) -> Element<'a, Message> {
-    container(ui::told(ui::section(w.t(key)), words, 15.0))
+    container(ui::told(layout::label(w.t(key), 18., INK), words, 15.0))
         .padding(Padding { top: 2.0, right: 0.0, bottom: 12.0, left: 1.0 })
         .into()
 }
 
 fn line<'a>(ground: &Ground<'a>, id: &str, glyph: &str, name: String, under: String, on: bool, press: Option<Message>) -> Element<'a, Message> {
+    if ground.page == Page::Game && id != "add-folder" {
+        return layout::divided(layout::setting(name, Some(under), layout::switch(ground, id, on, press)));
+    }
     let k = mark_at(ground, id, on);
     let mut words = column![
-        container(text(name).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(INK)))
+        container(text(name).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).wrapping(text::Wrapping::None).color(ui::faded(INK)))
             .width(Length::Fill)
             .clip(true),
     ]
@@ -409,7 +454,7 @@ fn line<'a>(ground: &Ground<'a>, id: &str, glyph: &str, name: String, under: Str
     .width(Length::Fill);
     if !under.is_empty() {
         words = words.push(
-            container(text(under).font(theme::SANS).size(11.0).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(MUTED)))
+            container(text(under).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(MUTED)))
                 .width(Length::Fill)
                 .clip(true),
         );
@@ -426,8 +471,8 @@ fn icon_line<'a>(ground: &Ground<'a>, id: &str, icon: Icon, name: String, under:
     let disc = ui::mark(" ", on, k, 28.0);
     let face = iced::widget::stack![disc, container(glyph(icon, 15.0, if on { iced::Color::WHITE } else { MUTED })).center(28.0)].width(28.0).height(28.0);
     let words = column![
-        text(name).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(INK)),
-        text(under).font(theme::SANS).size(11.0).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(MUTED)),
+        text(name).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).wrapping(text::Wrapping::None).color(ui::faded(INK)),
+        text(under).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(MUTED)),
     ]
     .spacing(1)
     .width(Length::Fill);
@@ -459,9 +504,19 @@ fn switch_row<'a>(ground: &Ground<'a>, id: &str, name: String, tag: Option<Strin
 }
 
 fn switch_sized<'a>(ground: &Ground<'a>, id: &str, name: String, tag: Option<String>, told: Option<String>, on: bool, press: Option<Message>, fill: bool) -> Element<'a, Message> {
+    if fill && ground.page != Page::All {
+        let control = layout::switch(ground, id, on, None);
+        let mut row = layout::setting(name, told.or(tag), control);
+        if let Some(msg) = press {
+            row = button(row).width(Length::Fill).padding(0).style(theme::bare).on_press(msg).into();
+        } else {
+            row = ui::fading(0.55, || row);
+        }
+        return layout::divided(row);
+    }
     let k = mark_at(ground, id, on);
     let live = press.is_some();
-    let mut inside = row![text(name).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(if live { INK } else { MUTED }))]
+    let mut inside = row![text(name).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).wrapping(text::Wrapping::None).color(ui::faded(if live { INK } else { MUTED }))]
         .spacing(8)
         .align_y(iced::Center);
     if let Some(tag) = tag {
@@ -486,7 +541,7 @@ fn switch_sized<'a>(ground: &Ground<'a>, id: &str, name: String, tag: Option<Str
 fn figure<'a>(value: String, under: String) -> Element<'a, Message> {
     column![
         text(value).font(theme::SANS_SEMI).size(22.0).wrapping(text::Wrapping::None).color(ui::faded(INK)),
-        text(under).font(theme::SANS).size(11.0).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(FAINT)),
+        text(under).font(theme::SANS).size(14.).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(FAINT)),
     ]
     .spacing(2)
     .into()
@@ -526,9 +581,21 @@ pub fn nearest(fraction: f32, of: &[u32]) -> u32 {
 fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
     let w = ground.words;
     let s = ground.settings;
+    let modern = ground.page != Page::All;
+    let deed = |words, msg, hot| -> Element<'a, Message> {
+        if modern {
+            layout::action(layout::label(words, 15., if hot { ACCENT } else { INK }), msg)
+        } else {
+            deed(words, msg, hot)
+        }
+    };
+    let toggle = if ground.page == Page::All { chip } else { pill };
+    let choices = |items: Vec<Element<'a, Message>>, gap| -> Element<'a, Message> {
+        if ground.page == Page::All { ui::wrap(items, gap).into() } else { column(items).into() }
+    };
     match tile {
         Tile::Render => column![
-            head(w, "render-tile"),
+            head(w, if ground.page == Page::All { "render-tile" } else { "prefs-render-tile" }),
             container(
                 column![
                     slide(ground, "height", w.t("render-size"), format!("{}p", s.render_height), at(s.render_height, &HEIGHTS), stops(&HEIGHTS), Message::Height),
@@ -560,9 +627,11 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             let mut panel = column![
                 head_told(w, "look-tile", w.t("scale-space-note")),
                 pill(ground, "auto-scale", w.t("scale-to-monitor"), s.ui_scale == 0, Message::AutoScale(s.ui_scale != 0)),
-                container(ui::steps_released(w.t("scale"), value, fraction, moving, snap, Message::Scale, || Message::ScaleDone))
-                    .width(280.0)
-                    .padding(Padding::ZERO.top(8.0)),
+                if ground.page == Page::All {
+                    container(ui::steps_released(w.t("scale"), value, fraction, moving, snap, Message::Scale, || Message::ScaleDone)).width(280.).into()
+                } else {
+                    layout::scale_row(ground)
+                },
             ]
             .spacing(2);
             if ground.tray {
@@ -571,12 +640,12 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             panel = panel.push(container(pill(ground, "pool-hints", w.t("pool-hints"), s.pool_guide.on, Message::PoolHints(!s.pool_guide.on))).padding(Padding::ZERO.top(10.0)));
             panel = panel.push(container(pill(ground, "auto-fetch-maps", w.t("auto-fetch-maps"), s.auto_fetch_maps, Message::AutoFetchMaps(!s.auto_fetch_maps))).padding(Padding::ZERO.top(10.0)));
             if let Some(badge) = ground.badge {
-                let mut seen = row![text(w.t("badge-seen")).font(theme::SANS).size(theme::CAPTION).color(ui::faded(MUTED))].spacing(6).align_y(iced::Center);
+                let mut seen = row![text(w.t("badge-seen")).font(theme::SANS).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).color(ui::faded(MUTED))].spacing(6).align_y(iced::Center);
                 if badge.show_badge {
                     seen = seen.push(crate::badge::mark(badge.tier.rank, badge.stage, 20.0));
                 }
                 if badge.show_title && !badge.title.name.is_empty() {
-                    seen = seen.push(text(crate::billing::tier_name(&badge.title.name, w)).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(crate::badge::title_colour(badge.title.rank, badge.stage))));
+                    seen = seen.push(text(crate::billing::tier_name(&badge.title.name, w)).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).color(ui::faded(crate::badge::title_colour(badge.title.rank, badge.stage))));
                 }
                 panel = panel.push(container(ui::section(w.t("badge-heading"))).padding(Padding::ZERO.top(18.0)));
                 panel = panel.push(container(seen).padding(Padding::ZERO.top(8.0)));
@@ -588,7 +657,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                         let on = badge.show_title && tier.offer == badge.title.offer;
                         let ink = crate::badge::title_colour(tier.rank, if on { badge.stage } else { 1 });
                         choice = choice.push(
-                            button(text(crate::billing::tier_name(&tier.name, w)).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(ink)))
+                            button(text(crate::billing::tier_name(&tier.name, w)).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).color(ui::faded(ink)))
                                 .padding([7, 12])
                                 .style(ui::button_faded(move |_: &iced::Theme, _| button::Style {
                                     background: on.then_some(iced::Background::Color(iced::Color { a: 0.16, ..ink })),
@@ -600,7 +669,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                                 .on_press(Message::WearTitle(tier.offer.clone())),
                         );
                     }
-                    panel = panel.push(container(text(w.t("badge-wear")).font(theme::SANS).size(theme::CAPTION).color(ui::faded(MUTED))).padding(Padding::ZERO.top(12.0)));
+                    panel = panel.push(container(text(w.t("badge-wear")).font(theme::SANS).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).color(ui::faded(MUTED))).padding(Padding::ZERO.top(12.0)));
                     panel = panel.push(container(choice.wrap()).padding(Padding::ZERO.top(8.0)));
                 }
             }
@@ -608,14 +677,14 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
         }
         Tile::Device => column![
             head(w, "device-tile"),
-            container(row![ui::badge(ground.machine, 24.0), text(ground.machine_name.clone()).font(theme::SANS).size(11.0).color(ui::faded(FAINT))].spacing(8).align_y(iced::Center))
+            container(row![ui::badge(ground.machine, 24.0), text(ground.machine_name.clone()).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(FAINT))].spacing(8).align_y(iced::Center))
                 .padding(Padding::ZERO.bottom(4.0)),
             container(
                 text_input("", ground.renaming.unwrap_or(&s.device))
                     .on_input(Message::Rename)
                     .on_submit(Message::RenameDone)
                     .font(theme::MONO)
-                    .size(theme::CAPTION)
+                    .size(if ground.page == Page::All { theme::CAPTION } else { 15. })
                     .padding([6, 10])
                     .width(180.0)
                     .style(theme::field_faded(ui::fade()))
@@ -654,8 +723,8 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 Status::Watching => w.t("witness-watching"),
                 Status::Playing => seen.state.as_ref().map_or_else(|| w.t("witness-watching"), |state| w.with("witness-playing", &[("map", state.map_line())])),
             };
-            let line = |said: String, colour: iced::Color, top: f32| container(text(said).font(theme::SANS).size(11.0).color(ui::faded(colour))).width(300.0).padding(Padding::ZERO.top(top));
-            let mut panel = column![if running { head(w, "witness-tile") } else { head_told(w, "witness-tile", w.t("witness-off-note")) }].spacing(2);
+            let line = |said: String, colour: iced::Color, top: f32| container(text(said).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(colour))).width(if ground.page == Page::All { Length::Fixed(300.0) } else { Length::Fill }).padding(Padding::ZERO.top(top));
+            let mut panel = column![if running { head(w, if ground.page == Page::All { "witness-tile" } else { "prefs-witness-tile" }) } else { head_told(w, if ground.page == Page::All { "witness-tile" } else { "prefs-witness-tile" }, w.t("witness-off-note")) }].spacing(2);
             if running && !said.is_empty() {
                 panel = panel.push(line(said, if matches!(seen.status, Status::Unavailable | Status::LaunchFailed(_)) { theme::ACCENT } else { FAINT }, 0.0));
             }
@@ -692,7 +761,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
         }
         Tile::Overlay => {
             let running = s.witness_on;
-            let note = |said: String, colour: iced::Color, top: f32| container(text(said).font(theme::SANS).size(11.0).color(ui::faded(colour))).width(300.0).padding(Padding::ZERO.top(top));
+            let note = |said: String, colour: iced::Color, top: f32| container(text(said).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(colour))).width(if ground.page == Page::All { Length::Fixed(300.0) } else { Length::Fill }).padding(Padding::ZERO.top(top));
             let mut panel = column![head_told(w, "overlay-tile", w.t(if running { "overlay-keys" } else { "overlay-off-note" }))].spacing(2);
             let press = running.then_some(Message::WitnessOverlay(!s.witness_overlay));
             panel = panel.push(container(switch_row(ground, "witness-overlay", w.t("witness-overlay"), Some(w.t("witness-experimental")), s.witness_overlay, press)).padding(Padding::ZERO.top(if running { 0.0 } else { 10.0 })));
@@ -707,7 +776,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             let scale = u32::from(dossier_hud::SCALES[dossier_hud::nearest_scale(s.overlay_scale)]);
             panel = panel.push(
                 container(slide(ground, "overlay-scale", w.t("overlay-scale"), format!("{scale} %"), at(scale, &scales), stops(&scales), Message::OverlayScale))
-                    .width(360.0)
+                    .width(if ground.page == Page::All { Length::Fixed(360.) } else { Length::Fill })
                     .padding(Padding::ZERO.top(10.0)),
             );
             let shows = [
@@ -730,7 +799,14 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             panel.into()
         }
         Tile::Sources => {
-            let mut rows = column![head(w, "sources")].spacing(2);
+            let mut rows = if modern {
+                let add = if ground.analyzing_folder {
+                    layout::label(w.t("folder-analyzing"), 14., MUTED)
+                } else {
+                    deed(w.t("add-folder"), Message::AddFolder, false)
+                };
+                column![row![layout::label(w.t("sources"), 18., INK), ui::grow(), add].align_y(iced::Center)].spacing(8)
+            } else { column![head(w, "sources")].spacing(2) };
             for (at, source) in s.sources.iter().enumerate() {
                 let mut under = match (source.replay_count, source.maps) {
                     (replays, Some(maps)) if maps > 0 => format!("{}  {}", w.count("replays-count", replays), w.count("maps-count", maps)),
@@ -762,15 +838,15 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 rows = rows.push(
                     row![
                         container(source_line).width(Length::Fill),
-                        ui::small_button(w.t("delete"), Message::RemoveSource(at)),
+                        deed(w.t("delete"), Message::RemoveSource(at), true),
                     ]
                     .spacing(4)
                     .align_y(iced::Center),
                 );
             }
-            rows.push(line(ground, "add-folder", "+", w.t(if ground.analyzing_folder { "folder-analyzing" } else { "add-folder" }), String::new(), false, (!ground.analyzing_folder).then_some(Message::AddFolder)))
-                .push(container(pill(ground, "exported-only", w.t("exported-only"), s.exported_only, Message::ExportedOnly(!s.exported_only))).padding(Padding::ZERO.top(8.0)))
-                .width(Length::Fixed(360.0))
+            if !modern { rows = rows.push(line(ground, "add-folder", "+", w.t(if ground.analyzing_folder { "folder-analyzing" } else { "add-folder" }), String::new(), false, (!ground.analyzing_folder).then_some(Message::AddFolder))); }
+            rows.push(container(pill(ground, "exported-only", w.t("exported-only"), s.exported_only, Message::ExportedOnly(!s.exported_only))).padding(Padding::ZERO.top(8.0)))
+                .width(if ground.page == Page::All { Length::Fixed(360.0) } else { Length::Fill })
                 .into()
         }
         Tile::Skins => {
@@ -796,7 +872,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                     framed,
                     text(ui::shortened(name, 26))
                         .font(theme::SANS)
-                        .size(11.0)
+                        .size(if ground.page == Page::All { 11. } else { 14. })
                         .align_x(iced::Center)
                         .width(64.0)
                         .height(28.0)
@@ -845,7 +921,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             };
             let mut under = column![].spacing(4);
             if let Some(said) = said {
-                under = under.push(text(said).font(theme::SANS).size(11.0).wrapping(text::Wrapping::None).color(ui::faded(FAINT)));
+                under = under.push(text(said).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).wrapping(text::Wrapping::None).color(ui::faded(FAINT)));
             }
             let under: Element<'a, Message> = under.into();
             let deeds = row![
@@ -854,12 +930,12 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 deed(w.t("skins-folder"), Message::OpenSkinsFolder, false)
             ]
             .spacing(6);
-            column![head_told(w, "skins", w.t("skin-reorder-hint")), strip, container(under).padding(Padding::ZERO.top(2.0)), container(deeds).padding(Padding::ZERO.top(6.0))]
+            column![head_told(w, if ground.page == Page::All { "skins" } else { "prefs-skins" }, w.t("skin-reorder-hint")), strip, container(under).padding(Padding::ZERO.top(2.0)), container(deeds).padding(Padding::ZERO.top(6.0))]
                 .spacing(2)
                 .into()
         }
         Tile::Sound => column![
-            head(w, "sound"),
+            head(w, if ground.page == Page::All { "sound" } else { "prefs-sound" }),
             container(
                 column![
                     slide(ground, "music", w.t("music"), percent(s.music_level), s.music_level, Vec::new(), Message::Music),
@@ -870,7 +946,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                     slide(ground, "preview", w.t("preview-sound"), percent(s.preview_level), s.preview_level, Vec::new(), Message::PreviewLevel),
                 ]
                 .spacing(6)
-                .width(260.0)
+                .width(if ground.page == Page::Sound { Length::Fill } else { Length::Fixed(260.0) })
             )
             .padding(Padding::ZERO.top(6.0)),
         ]
@@ -884,21 +960,21 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                     slide(ground, "blur", w.t("background-blur"), percent(s.background_blur), s.background_blur, Vec::new(), Message::Blur),
                 ]
                 .spacing(6)
-                .width(280.0)
+                .width(if ground.page == Page::All { Length::Fixed(280.0) } else { Length::Fill })
             )
             .padding(Padding { top: 6.0, right: 0.0, bottom: 4.0, left: 0.0 }),
-            ui::wrap(
+            choices(
                 vec![
-                    chip(ground, "hud", w.t("hud"), s.hud, Message::Hud(!s.hud)),
-                    chip(ground, "cursor-grows", w.t("cursor-grows"), s.cursor_grows, Message::CursorGrows(!s.cursor_grows)),
-                    chip(ground, "map-sounds", w.t("map-sounds"), s.map_sounds, Message::MapSounds(!s.map_sounds)),
-                    chip(ground, "skin-sounds", w.t("skin-sounds"), s.skin_sounds, Message::SkinSounds(!s.skin_sounds)),
+                    toggle(ground, "hud", w.t("hud"), s.hud, Message::Hud(!s.hud)),
+                    toggle(ground, "cursor-grows", w.t("cursor-grows"), s.cursor_grows, Message::CursorGrows(!s.cursor_grows)),
+                    toggle(ground, "map-sounds", w.t("map-sounds"), s.map_sounds, Message::MapSounds(!s.map_sounds)),
+                    toggle(ground, "skin-sounds", w.t("skin-sounds"), s.skin_sounds, Message::SkinSounds(!s.skin_sounds)),
                 ],
                 6.0,
             ),
         ]
         .spacing(4)
-        .width(Length::Shrink)
+        .width(if ground.page == Page::All { Length::Shrink } else { Length::Fill })
         .into(),
         Tile::Elements => column![
             head(w, "elements-tile"),
@@ -908,29 +984,37 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                     slide(ground, "meter-size", w.t("meter-size"), format!("{} %", s.meter_size), at(s.meter_size, &METER_SIZES), stops(&METER_SIZES), Message::MeterSize),
                 ]
                 .spacing(6)
-                .width(ELEMENTS_WIDE)
+                .width(if ground.page == Page::All { Length::Fixed(ELEMENTS_WIDE) } else { Length::Fill })
             )
             .padding(Padding { top: 6.0, right: 0.0, bottom: 4.0, left: 0.0 }),
-            container(ui::wrap(
+            container(choices(
                 Effect::ALL
                     .into_iter()
                     .map(|effect| {
                         let on = s.effect(effect);
-                        chip(ground, effect.tag(), w.t(effect.tag()), on, Message::Effect(effect, !on))
+                        toggle(ground, effect.tag(), w.t(effect.tag()), on, Message::Effect(effect, !on))
                     })
                     .collect(),
                 6.0,
             ))
-            .width(ELEMENTS_WIDE),
-            container(ui::told(ui::label(w.t("video-board"), MUTED), w.t("video-board-note"), 14.0)).padding(Padding::ZERO.top(10.0)),
-            row![
-                chip(ground, "video-board-global", w.t("video-board-global"), !s.video_board_chat, Message::VideoBoardChat(false)),
-                chip(ground, "video-board-chat", w.t("video-board-chat"), s.video_board_chat, Message::VideoBoardChat(true)),
-            ]
-            .spacing(6),
+            .width(if ground.page == Page::All { Length::Fixed(ELEMENTS_WIDE) } else { Length::Fill }),
+            if modern {
+                let board = layout::dropdown(ground, "video-board",
+                    vec![w.t("video-board-global"), w.t("video-board-chat")],
+                    usize::from(s.video_board_chat), 190., |i| Message::VideoBoardChat(i == 1));
+                layout::divided(layout::setting(w.t("video-board"), Some(w.t("video-board-note")), board))
+            } else {
+                column![
+                    ui::told(ui::label(w.t("video-board"), MUTED), w.t("video-board-note"), 14.0),
+                    row![
+                        chip(ground, "video-board-global", w.t("video-board-global"), !s.video_board_chat, Message::VideoBoardChat(false)),
+                        chip(ground, "video-board-chat", w.t("video-board-chat"), s.video_board_chat, Message::VideoBoardChat(true)),
+                    ].spacing(6)
+                ].into()
+            },
         ]
         .spacing(4)
-        .width(Length::Shrink)
+        .width(if ground.page == Page::All { Length::Shrink } else { Length::Fill })
         .into(),
         Tile::Videos => column![
             head(w, "videos"),
@@ -971,13 +1055,17 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                     }));
                 }
             }
-            let mut legend = column![].spacing(5);
+            let mut legend = column![].spacing(if modern { 0 } else { 5 });
             for (key, size, colour) in parts {
                 let swatch = container(Space::new().width(12.0).height(3.0)).style(move |_| container::Style {
                     background: Some(iced::Background::Color(iced::Color { a: k, ..colour })),
                     border: iced::Border { radius: 4.0.into(), ..iced::Border::default() },
                     ..container::Style::default()
                 });
+                if modern {
+                    legend = legend.push(layout::divided(row![swatch, layout::label(w.t(key), 15., INK), ui::grow(), layout::label(w.mb(size), 15., MUTED)].spacing(10).height(44).align_y(iced::Center).into()));
+                    continue;
+                }
                 legend = legend.push(
                     row![swatch, text(w.t(key)).font(theme::SANS).size(12.0).color(ui::faded(MUTED)), ui::grow(), text(w.mb(size)).font(theme::MONO).size(12.0).color(ui::faded(INK))]
                         .spacing(8)
@@ -985,14 +1073,14 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 );
             }
             column![
-                head(w, "storage"),
+                head(w, if ground.page == Page::All { "storage" } else { "prefs-storage" }),
                 figure(w.mb(store.data), format!("{} {}", w.t("storage-app"), w.mb(store.app))),
                 container(bar).padding(Padding { top: 10.0, right: 0.0, bottom: 8.0, left: 0.0 }),
                 legend,
-                container(row![deed(w.t("in-folder"), Message::OpenData, false), deed(w.t("clear-cache"), Message::ClearAppCache, true)].spacing(6)).padding(Padding::ZERO.top(8.0)),
+                container(row![ui::grow(), deed(w.t("in-folder"), Message::OpenData, false), deed(w.t("clear-cache"), Message::ClearAppCache, true)].spacing(6)).padding(Padding::ZERO.top(8.0)),
             ]
             .spacing(2)
-            .width(Length::Fixed(260.0))
+            .width(if ground.page == Page::All { Length::Fixed(260.0) } else { Length::Fill })
             .into()
         }
         Tile::Builds => {
@@ -1038,7 +1126,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 }
                 U::Source => (String::new(), FAINT),
             };
-            let said = text(said).font(theme::SANS).size(11.0).width(Length::Fixed(300.0)).color(ui::faded(colour));
+            let said = text(said).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).width(if ground.page == Page::All { Length::Fixed(300.0) } else { Length::Fill }).color(ui::faded(colour));
             let mut deeds = row![].spacing(6);
             match ground.update {
                 U::Found(_) | U::Failed { release: Some(_), .. } | U::Ready { .. } => deeds = deeds.push(deed(w.t("update-now"), Message::Update, false)),
@@ -1046,6 +1134,14 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 _ => {}
             }
             let deeds = deeds.push(deed(w.t("whats-new"), Message::WhatsNew, false)).push(deed("ffmpeg".to_owned(), Message::GetFfmpeg, false));
+            if modern {
+                return column![
+                    head(w, "builds"),
+                    row![figure(engine, under), ui::grow(), deeds.wrap()].spacing(12).align_y(iced::Center),
+                    said,
+                    pill(ground, "quiet-updates", w.t("quiet-updates"), s.quiet_updates, Message::QuietUpdates(!s.quiet_updates)),
+                ].spacing(8).into();
+            }
             column![
                 head(w, "builds"),
                 figure(engine, under),
@@ -1056,6 +1152,10 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             .spacing(2)
             .into()
         }
+        Tile::Account if s.token.is_empty() => column![
+            head(w, if ground.page == Page::All { "account" } else { "prefs-account" }),
+            deed(w.t("prefs-login"), Message::SignIn, true),
+        ].spacing(12).into(),
         Tile::Account => {
             let name = ground
                 .account
@@ -1083,7 +1183,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 face,
                 column![
                     text(name).font(theme::SANS_SEMI).size(theme::BODY).wrapping(text::Wrapping::None).color(ui::faded(INK)),
-                    text(under).font(theme::MONO).size(11.0).wrapping(text::Wrapping::None).color(ui::faded(FAINT)),
+                    text(under).font(theme::MONO).size(if ground.page == Page::All { 11. } else { 14. }).wrapping(text::Wrapping::None).color(ui::faded(FAINT)),
                 ]
                 .spacing(2),
             ]
@@ -1093,7 +1193,10 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             if apart {
                 deeds = deeds.push(deed(w.t("link-telegram"), Message::LinkTelegram, false));
             }
-            column![head(w, "account"), who, container(deeds).padding(Padding::ZERO.top(6.0))].spacing(2).into()
+            if modern {
+                return column![head(w, "prefs-account"), row![who, ui::grow(), deeds].align_y(iced::Center)].into();
+            }
+            column![head(w, if ground.page == Page::All { "account" } else { "prefs-account" }), who, container(deeds).padding(Padding::ZERO.top(6.0))].spacing(2).into()
         }
         Tile::Chats => {
             let mut rows = column![head(w, "videos-go-to")].spacing(2);
@@ -1104,11 +1207,11 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 rows = rows.push(chat_line(ground, chat, face, under, Some(chat.id) == here, ("chat", Message::Chat(chat.id))));
             }
             if ground.account.is_some_and(|me| !me.telegram) {
-                rows = rows.push(container(text(w.t("no-telegram-chats")).font(theme::SANS).size(11.0).color(ui::faded(FAINT))).width(Length::Fixed(196.0)));
+                rows = rows.push(container(text(w.t("no-telegram-chats")).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(FAINT))).width(if ground.page == Page::All { Length::Fixed(196.0) } else { Length::Fill }));
             } else if ground.chats.is_empty() {
                 let words = column![
-                    text(s.linked_as.clone()).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(INK)),
-                    text(w.t("private-chat")).font(theme::SANS).size(11.0).wrapping(text::Wrapping::None).color(ui::faded(MUTED)),
+                    text(s.linked_as.clone()).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).wrapping(text::Wrapping::None).color(ui::faded(INK)),
+                    text(w.t("private-chat")).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).wrapping(text::Wrapping::None).color(ui::faded(MUTED)),
                 ]
                 .spacing(1);
                 let own = row![ui::mark("@", true, mark_at(ground, "chat-own", true), 28.0), words].spacing(10).align_y(iced::Center);
@@ -1125,9 +1228,9 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 rows = rows.push(icon_line(ground, &key, icon, w.t(&key), w.t(&format!("{key}-how")), on, ground.accept_ready.then_some(Message::Accept(accept))));
             }
             if ground.accept_unregistered {
-                rows = rows.push(container(text(w.t("accept-unregistered")).font(theme::SANS).size(11.0).color(ui::faded(FAINT))).padding(Padding::ZERO.top(6.0)));
+                rows = rows.push(container(text(w.t("accept-unregistered")).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(FAINT))).padding(Padding::ZERO.top(6.0)));
             }
-            container(rows).width(Length::Fixed(196.0)).into()
+            container(rows).width(if ground.page == Page::All { Length::Fixed(196.0) } else { Length::Fill }).into()
         }
         Tile::Community => community_tile(ground),
         Tile::Worker => worker_tile(ground),
@@ -1136,8 +1239,8 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             row![
                 ui::badge(ground.machine, 28.0),
                 column![
-                    text(s.device.clone()).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(INK)),
-                    text(w.t("linked-status")).font(theme::SANS).size(11.0).wrapping(text::Wrapping::None).color(ui::faded(MUTED)),
+                    text(s.device.clone()).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(INK)),
+                    text(w.t("linked-status")).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).wrapping(text::Wrapping::None).color(ui::faded(MUTED)),
                 ]
                 .spacing(1)
                 .width(Length::Fill),
@@ -1148,7 +1251,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             container(deed(w.t("unlink"), Message::Unlink, true)).padding(Padding::ZERO.top(6.0)),
         ]
         .spacing(2))
-        .width(268.0)
+        .width(if ground.page == Page::All { Length::Fixed(268.0) } else { Length::Fill })
         .into(),
     }
 }
@@ -1158,9 +1261,12 @@ fn link_rows<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let link = &ground.link;
     let moment = |at: i64| format!("{} {}", w.day(at, ground.now_unix), w.clock(at));
     let fact = |label: String, value: String, colour: iced::Color| -> Element<'a, Message> {
+        if ground.page != Page::All {
+            return layout::divided(layout::setting(label, None, layout::label(value, 15., colour)));
+        }
         row![
             text(label).font(theme::SANS).size(11.5).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(MUTED)).width(118.0),
-            text(value).font(theme::MONO).size(11.0).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(colour)).width(Length::Fill),
+            text(value).font(theme::MONO).size(if ground.page == Page::All { 11. } else { 14. }).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(colour)).width(Length::Fill),
         ]
         .spacing(10)
         .align_y(iced::Top)
@@ -1208,7 +1314,7 @@ fn community_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let s = ground.settings;
     let pinned = ground.pin.and_then(|pin| pin.chat);
     let free_at = ground.pin.and_then(|pin| pin.free_at).filter(|at| *at > ground.now_unix);
-    let mut body = column![head(w, "community-tile")].spacing(2);
+    let mut body = column![head(w, if ground.page == Page::All { "community-tile" } else { "prefs-community-tile" })].spacing(2);
     let groups: Vec<&crate::bot::Chat> = ground.chats.iter().filter(|chat| !chat.private).collect();
     for chat in &groups {
         let face: Option<&iced::widget::image::Handle> = ground.chat_faces.get(&chat.id);
@@ -1222,7 +1328,7 @@ fn community_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         (Some(_), None) => w.t("pin-can-move"),
         (None, _) => w.t("pin-first"),
     };
-    body = body.push(container(text(said).font(theme::SANS).size(11.0).color(ui::faded(FAINT))).width(300.0).padding(Padding::ZERO.top(6.0)));
+    body = body.push(container(text(said).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(FAINT))).width(if ground.page == Page::All { Length::Fixed(300.0) } else { Length::Fill }).padding(Padding::ZERO.top(6.0)));
     body = body.push(container(pill(ground, "people-everyone", w.t("people-everyone"), s.people_everyone, Message::PeopleEveryone(!s.people_everyone))).padding(Padding::ZERO.top(14.0)));
     if let Some(sharing) = ground.share_replays {
         body = body.push(container(pill_told(ground, "share-replays", w.t("share-replays"), w.t("share-replays-about"), sharing.on, Message::ShareReplays(!sharing.on))).padding(Padding::ZERO.top(8.0)));
@@ -1237,9 +1343,9 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let k = ui::fade();
     let on = s.worker_on;
     let (green, gold) = (theme::HIT_100, theme::GRADE_S);
-    let small = |words: String, colour: iced::Color| -> Element<'a, Message> { text(words).font(theme::SANS).size(11.0).color(ui::faded(colour)).into() };
+    let small = |words: String, colour: iced::Color| -> Element<'a, Message> { text(words).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(colour)).into() };
     let (said, colour) = worker_said(w, ground.worker, on);
-    let mut state = row![text(ui::shortened(said, 40)).font(theme::SANS_SEMI).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(colour))]
+    let mut state = row![text(ui::shortened(said, 40)).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).wrapping(text::Wrapping::None).color(ui::faded(colour))]
         .spacing(8)
         .align_y(iced::Center)
         .width(Length::Fill);
@@ -1248,7 +1354,7 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             state = state.push(ui::grow()).push(ui::mono_small(w.with("worker-fps", &[("n", format!("{}", fps.round() as u64))]), MUTED));
         }
     }
-    let mut body = column![head_told(w, "worker", w.t("worker-about")), pill(ground, "worker", w.t("worker-take"), on, Message::Worker(!on))].spacing(2).width(Length::Fixed(330.0));
+    let mut body = column![head_told(w, if ground.page == Page::All { "worker" } else { "prefs-worker" }, w.t("worker-about")), pill(ground, "worker", w.t("worker-take"), on, Message::Worker(!on))].spacing(2).width(if ground.page == Page::Worker { Length::Fill } else { Length::Fixed(330.0) });
     body = body.push(container(state).padding(Padding::ZERO.top(10.0)));
     let current = match ground.worker {
         Some(W::Taken { title } | W::Getting { title, .. } | W::Polishing { title }) => Some((title.clone(), None, None)),
@@ -1289,7 +1395,7 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         problems.push(w.t("worker-no-ffmpeg"));
     }
     for problem in problems {
-        body = body.push(container(row![text("✕").font(theme::SANS_SEMI).size(11.0).color(ui::faded(ACCENT)), small(problem, INK)].spacing(6)).padding(Padding::ZERO.top(6.0)));
+        body = body.push(container(row![text("✕").font(theme::SANS_SEMI).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(ACCENT)), small(problem, INK)].spacing(6)).padding(Padding::ZERO.top(6.0)));
     }
     match ground.worker_last {
         Some(W::Delivered { title }) => body = body.push(container(small(ui::shortened(w.with("worker-last-delivered", &[("title", title.clone())]), 60), green)).padding(Padding::ZERO.top(6.0))),
@@ -1300,7 +1406,7 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     }
     if !s.token.is_empty() {
         let waiting = ground.farm.map_or(0, |farm| farm.waiting);
-        let mut farm = column![text(w.t("farm-head")).font(theme::SANS_SEMI).size(theme::CAPTION).color(ui::faded(INK)), small(w.with("farm-waiting", &[("n", waiting.to_string())]), MUTED)]
+        let mut farm = column![text(w.t("farm-head")).font(theme::SANS_SEMI).size(if ground.page == Page::All { theme::CAPTION } else { 15. }).color(ui::faded(INK)), small(w.with("farm-waiting", &[("n", waiting.to_string())]), MUTED)]
             .spacing(6);
         let workers = ground.farm.map(|farm| farm.workers.clone()).unwrap_or_default();
         if workers.is_empty() {
@@ -1451,6 +1557,42 @@ pub const ACCENT_HINT: iced::Color = ACCENT;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a GPU for the final scaled chat image"]
+    fn chat_photos_keep_a_clear_perimeter_after_scaling() {
+        let photo = iced::widget::image::Handle::from_rgba(128, 128, vec![255; 128 * 128 * 4]);
+        for percent in [100, 125, 150] {
+            let factor = percent as f32 / 100.;
+            let avatars = row![chat_photo(&photo, 0.), chat_photo(&photo, 1.)].spacing(12);
+            let page = container(avatars).padding(8).style(|_| container::Style {
+                background: Some(iced::Color::BLACK.into()), ..Default::default()
+            });
+            let size = iced::Size::new(84. * factor, 44. * factor);
+            let mut sim = iced_test::Simulator::with_size(crate::gallery::settings_once(), size, ui::scaled(page, factor));
+            let shot = sim.snapshot(&theme::theme()).unwrap();
+            let stem = std::env::temp_dir().join(format!("chat-photo-{percent}-{}", std::process::id()));
+            let file = crate::gallery::write_snapshot(&shot, &stem).unwrap();
+            let pixels = ::image::open(file).unwrap().to_rgb8();
+            let scale = pixels.width() as f32 / 84.;
+            for centre in [22., 62.] {
+                let mut radii = Vec::new();
+                for angle in 0..360 {
+                    let (dy, dx) = (angle as f32).to_radians().sin_cos();
+                    let distance = (0..(16. * scale) as u32).rev().find(|&r| {
+                        let x = (centre * scale + dx * r as f32) as u32;
+                        let y = (22. * scale + dy * r as f32) as u32;
+                        pixels.get_pixel(x, y).0[0] > 128
+                    }).unwrap();
+                    radii.push(distance);
+                }
+                let min = *radii.iter().min().unwrap();
+                let max = *radii.iter().max().unwrap();
+                assert!(min as f32 >= 12. * scale && max as f32 <= 14. * scale && max - min <= 2,
+                    "scale {percent}%, centre {centre}, radii {min}..{max}");
+            }
+        }
+    }
 
     #[test]
     fn every_tile_has_fully_arrived_once_the_settings_have() {

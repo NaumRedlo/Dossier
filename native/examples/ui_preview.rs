@@ -16,6 +16,12 @@ fn main() -> Result<(), String> {
     let (_, mut main) = gallery::main_states(lang).into_iter()
         .find(|(candidate, _)| candidate == &name)
         .ok_or_else(|| format!("Unknown gallery frame: {name}"))?;
+    if let Ok(page) = std::env::var("DOSSIER_PREVIEW_PREFS") {
+        use dossier_native::settings_screen::Page;
+        main.prefs_page = Page::saved(&page);
+        main.side = main.prefs_page.side();
+        main.skin_faces.insert(PathBuf::new(), iced::widget::image::Handle::from_rgba(160, 160, dossier_native::settings::own_skin_picture(160)));
+    }
     let size = std::env::var("DOSSIER_PREVIEW_SIZE").ok().and_then(|said| {
         let (wide, high) = said.split_once('x')?;
         Some(Size::new(wide.parse().ok()?, high.parse().ok()?))

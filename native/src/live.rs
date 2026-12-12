@@ -11,6 +11,7 @@ pub const EASE: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Default)]
 pub struct Control {
+    preview: Option<crate::render::Play>,
     stop: AtomicBool,
     paused: AtomicBool,
     suspended: AtomicBool,
@@ -26,6 +27,14 @@ fn ease(k: f64) -> f64 {
 }
 
 impl Control {
+    pub fn preview(play: crate::render::Play) -> Self {
+        Self { preview: Some(play), ..Self::default() }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        if self.preview.is_some() { (640, 360) } else { SIZE }
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.request();
@@ -105,37 +114,85 @@ pub fn play(ask: Ask, control: Arc<Control>) -> iced::Task<Frame> {
     })
 }
 
+// Keep only the most recent decoded skin. Sprites and mod icons are Arc-backed.
+// The map palette matters when the skin does not define its own combo colours.
+fn replay_skin(base: dossier_render::Skin, folder: &std::path::Path) -> dossier_render::Skin {
+    struct Cached {
+        folder: PathBuf,
+        modified: Option<std::time::SystemTime>,
+        loaded: Instant,
+        palette: Vec<[u8; 4]>,
+        skin: dossier_render::Skin,
+    }
+    static LAST: Mutex<Option<Cached>> = Mutex::new(None);
+    let palette: Vec<_> = base.combo_colours.iter().map(|c| {
+        let c = c.to_color_u8();
+        [c.red(), c.green(), c.blue(), c.alpha()]
+    }).collect();
+    let modified = folder.metadata().and_then(|m| m.modified()).ok();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = last.as_ref().filter(|hit| {
+        hit.folder == folder && hit.modified == modified && hit.loaded.elapsed() < Duration::from_secs(60)
+            && hit.palette == palette
+    }) {
+        return hit.skin.clone();
+    }
+    let skin = dossier_produce::skin::from_folder(base, folder, None);
+    *last = Some(Cached { folder: folder.into(), modified, loaded: Instant::now(), palette, skin: skin.clone() });
+    skin
+}
+
 fn run(ask: &Ask, control: &Control, push: &mut dyn FnMut(Frame) -> bool) -> Result<(), String> {
+    if control.stopped() { return Ok(()); }
     let bytes = std::fs::read(&ask.replay).map_err(|e| e.to_string())?;
     let replay = dossier_replay::Replay::parse(&bytes).map_err(|e| e.to_string())?;
+    if control.stopped() { return Ok(()); }
     let found = locate::load_map(&ask.map, &ask.map_hash)?;
     let beatmap = dossier_beatmap::Beatmap::parse(&found.text).map_err(|e| e.to_string())?;
     if replay.mode == dossier_replay::GameMode::Mania {
         return run_mania(&replay, &beatmap, &found.origin, (ask.start, ask.once), control, push);
     }
+    if control.stopped() { return Ok(()); }
     let state = dossier_sim::GameState::new(&beatmap, &replay);
 
     let mut skin = dossier_render::Skin::with_combo_colours(beatmap.combo_colours());
     skin = skin.with_font(crate::render::hud_font());
     if let Some(folder) = ask.skin.as_ref().filter(|folder| folder.is_dir()) {
-        skin = dossier_produce::skin::from_folder(skin, folder, None);
+        if control.stopped() { return Ok(()); }
+        skin = replay_skin(skin, folder);
     }
+    if let Some(play) = control.preview {
+        play.dress(&mut skin);
+    }
+    if control.stopped() { return Ok(()); }
     let layering = skin.sprites.as_ref().is_none_or(|s| s.ini().layered_hit_sounds);
-    let scene = dossier_render::Scene::new(&state, skin).signed_by(&replay).bare();
+    let scene = dossier_render::Scene::new(&state, skin).signed_by(&replay);
+    let scene = match control.preview {
+        Some(play) if play.hud => {
+            let (strains, span_ms) = if play.strain_graph { crate::render::strains_of(&state) } else { Default::default() };
+            scene.with_leaderboard(dossier_render::Leaderboard {
+                player: replay.player.clone(),
+                pace: if play.pp_counter { crate::render::pace_of(&found.text, &state, replay.mods.raw()) } else { Vec::new() },
+                strains, span_ms, ..Default::default()
+            })
+        }
+        _ => scene.bare(),
+    };
     let fired = dossier_produce::hitsounds::sounded(&state, &beatmap, layering);
     let behind = scenery::Behind {
         background: true,
-        storyboard: false,
+        storyboard: control.preview.is_some_and(|p| p.storyboard),
         video: false,
-        dim: None,
-        blur: None,
+        dim: control.preview.map(|p| p.dim.min(100)),
+        blur: control.preview.map(|p| p.blur.min(100)),
         ffmpeg: "",
-        size: SIZE,
+        size: control.size(),
         at_ms: None,
         scratch: None,
     };
+    if control.stopped() { return Ok(()); }
     let scene = scenery::dress(scene, &behind, &beatmap, (&found.text, &found.origin), &fired);
-    let layout = dossier_render::Layout::new(SIZE.0, SIZE.1);
+    let layout = dossier_render::Layout::new(control.size().0, control.size().1);
 
     let (from_ms, to_ms) = state.span_ms();
     roll(control, push, (from_ms, to_ms), state.playback_rate(), (ask.start, ask.once), |at_ms| scene.frame(at_ms, &layout))
@@ -147,22 +204,22 @@ fn run_mania(replay: &dossier_replay::Replay, beatmap: &dossier_beatmap::Beatmap
         background: true,
         storyboard: false,
         video: false,
-        dim: None,
-        blur: None,
+        dim: control.preview.map(|p| p.dim.min(100)),
+        blur: control.preview.map(|p| p.blur.min(100)),
         ffmpeg: "",
-        size: SIZE,
+        size: control.size(),
         at_ms: None,
         scratch: None,
     };
     let background = scenery::backdrop(&behind, beatmap, origin, &dossier_render::Skin::default());
     let scene = dossier_render::mania::Mania::new(&judged.playback, &judged.judge, judged.trace.as_deref())
         .with_font(crate::render::hud_font())
-        .over(background)
-        .bare();
-    let layout = dossier_render::Layout::new(SIZE.0, SIZE.1);
+        .over(background);
+    let scene = if control.preview.is_some_and(|p| p.hud) { scene } else { scene.bare() };
+    let layout = dossier_render::Layout::new(control.size().0, control.size().1);
     let span = scene.span_ms();
     roll(control, push, span, judged.playback.clock_rate(), reach, |at_ms| {
-        let mut pixmap = dossier_render::Pixmap::new(SIZE.0, SIZE.1).expect("a live frame has a size");
+        let mut pixmap = dossier_render::Pixmap::new(control.size().0, control.size().1).expect("a live frame has a size");
         dossier_render::Picture::draw_into(&scene, &mut pixmap, at_ms, &layout, None);
         pixmap
     })
@@ -227,13 +284,15 @@ fn roll(control: &Control, push: &mut dyn FnMut(Frame) -> bool, (from_ms, to_ms)
             control.settled.store(true, Ordering::SeqCst);
             continue;
         }
-        if !asked || drawn.is_some_and(|at| now.duration_since(at) < step.mul_f64(0.9)) {
+        // Settings already pace requests from the UI clock. A second limiter drops
+        // the next request whenever the timer fires a little early.
+        if !asked || control.preview.is_none() && drawn.is_some_and(|at| now.duration_since(at) < step.mul_f64(0.9)) {
             continue;
         }
         drawn = Some(now);
         let pixmap = draw(at_ms);
         let rgba = pixmap.take();
-        let frame = crate::film::Frame::new(reel, SIZE.0, SIZE.1, rgba);
+        let frame = crate::film::Frame::new(reel, control.size().0, control.size().1, rgba);
         if !push(Frame::Picture { frame, at_ms, from_ms, to_ms }) {
             return Ok(());
         }
@@ -276,6 +335,49 @@ pub fn dim_at(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an installed local osu! replay and its map"]
+    fn settings_preview_draws_local_replay_with_and_without_hud() {
+        let library = crate::library::read(&[crate::sources::own().unwrap()]);
+        let entry = library.entries.iter().find(|e| e.mania.is_none() && e.map.is_some()).expect("local standard replay");
+        let ask = Ask {
+            replay: entry.path.clone(),
+            map: entry.map.as_ref().unwrap().file.clone(),
+            map_hash: entry.map_hash.clone(),
+            skin: None,
+            start: 0.35,
+            once: false,
+        };
+        let draw = |hud| {
+            let control = Control::preview(crate::render::Play { hud, ..Default::default() });
+            let mut first = None;
+            let mut times = Vec::new();
+            let mut started = Instant::now();
+            run(&ask, &control, &mut |picture| {
+                if let Frame::Picture { frame, .. } = picture {
+                    assert_eq!(frame.bytes(), 640 * 360 * 4);
+                    if first.is_some() {
+                        times.push(started.elapsed());
+                        if times.len() == 30 { return false; }
+                    }
+                    started = Instant::now();
+                    control.request();
+                    if first.is_some() { return true; }
+                    let iced::widget::image::Handle::Rgba { pixels, .. } = frame.still() else { panic!("no pixels") };
+                    first = Some(pixels);
+                    return true;
+                }
+                false
+            }).unwrap();
+            times.sort();
+            eprintln!("HUD={hud} median {:?}, p95 {:?}", times[15], times[28]);
+            first.unwrap()
+        };
+        let bare = draw(false);
+        let hud = draw(true);
+        assert!(bare.iter().zip(hud.iter()).filter(|(a, b)| a != b).count() > 500);
+    }
 
     #[test]
     fn suspended_renderer_waits_for_resume_and_stop_wakes_the_worker() {

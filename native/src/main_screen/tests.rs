@@ -2529,3 +2529,112 @@ fn title_filters_and_sorting_update_state_and_live_events_refresh_community() {
     assert!(task.units() >= 1, "live WebSocket event triggers community refresh");
     assert!(main.community_asked.is_some());
 }
+
+#[test]
+fn dropdown_keyboard_selection_and_escape() {
+    use super::{prefs, Message, Overlay};
+    use iced::keyboard::key::Named;
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::Ru).into_iter().find(|(name, _)| name == "main-prefs").unwrap();
+    main.prefs_page = prefs::Page::General;
+    let menu = prefs::Menu {
+        id: "start", selected: 0, cursor: None, count: 3,
+        choose: |index| prefs::Message::Search(index.to_string()),
+    };
+    let _ = main.prefs(prefs::Message::Menu(Some(menu)));
+    if let Some(path) = std::env::var_os("DOSSIER_DROPDOWN_SNAPSHOT") {
+        let shot = crate::gallery::snapshot_main(&main, iced::Size::new(1280., 820.)).unwrap();
+        crate::gallery::write_snapshot(&shot, std::path::Path::new(&path)).unwrap();
+    }
+    let _ = main.update(Message::Key(Named::ArrowUp));
+    assert_eq!(main.prefs_menu.unwrap().cursor, Some(2));
+    let _ = main.update(Message::Escape);
+    assert!(main.prefs_menu.is_none() && main.overlay == Overlay::Settings);
+    let _ = main.prefs(prefs::Message::Menu(Some(menu)));
+    let _ = main.update(Message::Key(Named::ArrowDown));
+    let _ = main.update(Message::PoolHot(crate::pools_screen::Hot::Confirm));
+    assert_eq!(main.prefs_query, "1");
+    assert!(main.prefs_menu.is_none());
+}
+
+
+#[test]
+fn settings_page_transition_keeps_the_navigation_and_finishes() {
+    use super::{prefs, Message, Overlay};
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::Ru).into_iter().find(|(name, _)| name == "main-prefs").unwrap();
+    main.prefs_page = prefs::Page::General;
+    // Keep this test independent of the user's saved settings.
+    main.settings.settings_tab = prefs::Page::Sound.tag().to_owned();
+    let _ = main.update(Message::Prefs(prefs::Message::Page(prefs::Page::Sound)));
+    assert_eq!(main.overlay, Overlay::Settings);
+    assert_eq!(main.prefs_previous, Some(prefs::Page::General));
+    let now = std::time::Instant::now();
+    let mid = main.side_fade.interpolate(0., 1., now + super::OVERLAY_FADE / 2);
+    assert!(mid > 0. && mid < 1.);
+    assert!(!main.side_fade.is_animating(now + super::OVERLAY_FADE));
+}
+
+#[test]
+#[ignore = "renders replay controls at several window sizes using the GPU"]
+fn replay_controls_at_window_sizes() {
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::Ru).into_iter()
+        .find(|(name, _)| name == "main-rest").unwrap();
+    let video = crate::videos::Video::from_render(main.chosen_entry().unwrap(), "test.mp4".into(), 5000, 1920, 1080, 60.);
+    main.settings.token = "staged".into();
+    main.account = Some(crate::bot::Me { telegram_id: 7, name: "Test".into(), username: "test".into(), avatar: false, telegram: true, player: None });
+    let dir = std::env::temp_dir().join("dossier-replay-controls");
+    for (width, height, scale) in [(820, 600, 100), (1024, 640, 100), (1280, 800, 125), (1920, 1080, 150)] {
+        main.width = width as f32;
+        main.height = height as f32;
+        main.settings.ui_scale = scale;
+        for open in [false, true] {
+            main.store.videos.clear();
+            if width == 820 || width == 1280 { main.store.videos.push(video.clone()); }
+            main.share_open = open;
+            let size = iced::Size::new(width as f32, height as f32);
+            let shot = crate::gallery::snapshot_main(&main, size).unwrap();
+            crate::gallery::write_snapshot(&shot, &dir.join(format!("{width}-{scale}-{open}"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn old_live_failure_cannot_stop_a_new_preview() {
+    use super::{live, Main, Message};
+    let mut main = Main::staged(crate::lang::Words::new(crate::lang::Lang::En), crate::settings::Settings::default(), crate::library::Library::default(), None);
+    let old = std::sync::Arc::new(live::Control::default());
+    let current = std::sync::Arc::new(live::Control::default());
+    main.live = Some(super::Live {
+        control: current.clone(), for_path: "new.osr".into(), frame: None, at_ms: 0.,
+        fade: iced::Animation::new(false), rest: iced::Animation::new(false),
+    });
+    let _ = main.handle(Message::Live(old, live::Frame::Failed("previous".into())));
+    assert!(std::sync::Arc::ptr_eq(&main.live.as_ref().unwrap().control, &current));
+    let _ = main.handle(Message::Live(current, live::Frame::Failed("current".into())));
+    assert!(main.live.is_none());
+}
+
+#[test]
+fn community_cache_cannot_replace_a_newer_feed_or_cross_accounts() {
+    use super::{CommunityCache, Main, Message};
+    let mut main = Main::staged(crate::lang::Words::new(crate::lang::Lang::En), Default::default(), Default::default(), None);
+    main.settings.token = "test".into();
+    main.settings.chat_id = Some(-100);
+    main.community = None;
+    let cached = |epoch, chat| Message::CommunityCache(epoch, Some(chat), Box::new(CommunityCache {
+        catalog: Some((Some(42), chat_catalogue())),
+        news: Default::default(),
+        card: None,
+        osu: None,
+    }));
+    let epoch = main.billing_epoch;
+    let _ = main.update(cached(epoch + 1, -100));
+    let _ = main.update(cached(epoch, -200));
+    assert!(main.community.is_none());
+    let _ = main.update(cached(epoch, -100));
+    assert_eq!(main.community.as_ref().unwrap().group, "Osu Squad");
+    main.community.as_mut().unwrap().group = "Fresh".into();
+    main.news.mark("fresh", 100);
+    let _ = main.update(cached(epoch, -100));
+    assert_eq!(main.community.as_ref().unwrap().group, "Fresh");
+    assert_eq!(main.news.fetched_at("fresh"), Some(100));
+}

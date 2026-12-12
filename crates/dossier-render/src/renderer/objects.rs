@@ -1888,6 +1888,7 @@ impl Scene<'_> {
     }
 
     pub(super) fn draw_cursor(&self, pixmap: &mut Pixmap, time_ms: f64, layout: &Layout) {
+        if self.skin.cursor_scale <= 0.0 { return; }
         let track = self.state.cursor_track();
         let radius = layout.length(9.0);
 

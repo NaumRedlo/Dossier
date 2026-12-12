@@ -337,6 +337,8 @@ pub enum Message {
     Rollback,
     Train,
     Delete,
+    Restore(i64),
+    RestoreAbort,
     Again,
     Stuck(String),
     WatchDuel(String),
@@ -473,6 +475,7 @@ pub struct State {
     pub nothing_new: bool,
     pub moving: bool,
     pub confirming: bool,
+    pub restoring: Option<i64>,
     pub revoking: Option<(i64, String)>,
     pub inspected: Option<Task>,
     pub inspecting: Option<i64>,
@@ -1280,6 +1283,7 @@ impl State {
             }
             Message::Posted(said) => {
                 self.posting = false;
+                self.restoring = None;
                 if said.is_err() {
                     self.pending_review = None;
                     self.training = None;
@@ -1481,6 +1485,20 @@ impl State {
                 let reason = self.reason.trim().to_owned();
                 self.version = None;
                 self.post(Post::Delete { version, reason })
+            }
+            Message::Restore(beatmap) => {
+                if self.posting || self.loading { return Vec::new(); }
+                if self.restoring != Some(beatmap) {
+                    self.restoring = Some(beatmap);
+                    return Vec::new();
+                }
+                self.restoring = None;
+                let reason = self.reason.trim().to_owned();
+                self.post(Post::Review { beatmap, decision: "RESTORE", slot: None, secondary: None, grade: None, reason })
+            }
+            Message::RestoreAbort => {
+                self.restoring = None;
+                Vec::new()
             }
             Message::Again => {
                 if self.posting { return Vec::new(); }
@@ -4252,6 +4270,7 @@ fn mark_of(action: &str) -> (Icon, Color) {
         "map_approve" => (Icon::Check, GOOD),
         "map_move" => (Icon::Right, UNSURE),
         "map_reject" => (Icon::Ban, BAD),
+        "map_restore" => (Icon::Undo, GOOD),
         "map_quarantine" => (Icon::Warn, UNSURE),
         "map_add" => (Icon::Plus, GOOD),
         "discover" | "discover_result" => (Icon::Search, MUTED),
@@ -4276,7 +4295,7 @@ fn badge<'a>(icon: Icon, colour: Color, k: f32) -> Element<'a, Message> {
     }).into()
 }
 
-fn journal_row<'a>(w: &Words, state: &'a State, entry: &desk::Entry, open: bool, k: f32) -> Element<'a, Message> {
+fn journal_row<'a>(w: &Words, state: &'a State, entry: &desk::Entry, open: bool, restorable: bool, k: f32) -> Element<'a, Message> {
     let (icon, colour) = mark_of(&entry.action);
     let who = if entry.role == "SYSTEM" { "Kamerton".to_owned() } else { entry.name.clone().unwrap_or_else(|| entry.actor.to_string()) };
     let mut meta = vec![who, role_name(w, &entry.role)];
@@ -4309,7 +4328,7 @@ fn journal_row<'a>(w: &Words, state: &'a State, entry: &desk::Entry, open: bool,
         line = line.push(cover(state, Some(set), 64.0 * k, 38.0 * k, 7.0));
     }
     let made = container(line).padding([10.0 * k, 12.0 * k]).width(Length::Fill);
-    match beatmap.filter(|_| open && !state.posting) {
+    let main: Element<'a, Message> = match beatmap.filter(|_| open && !state.posting) {
         Some(id) => button(made).padding(0).style(ui::button_faded(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed).then_some(Background::Color(workspace::HOVER)),
             text_color: INK,
@@ -4317,7 +4336,15 @@ fn journal_row<'a>(w: &Words, state: &'a State, entry: &desk::Entry, open: bool,
             ..button::Style::default()
         })).on_press(Message::Inspect(id)).into(),
         None => made.into(),
+    };
+    let Some(id) = beatmap.filter(|_| restorable) else { return main };
+    let sure = state.restoring == Some(id);
+    let may = !state.posting && !state.loading;
+    let mut side = row![container(line_button_k(w.t(if sure { "desk-journal-restore-sure" } else { "desk-journal-restore" }), may.then_some(Message::Restore(id)), k)).width(150.0 * k)].spacing(6).align_y(Alignment::Center);
+    if sure {
+        side = side.push(container(line_button_k(w.t("desk-journal-restore-abort"), may.then_some(Message::RestoreAbort), k)).width(100.0 * k));
     }
+    row![main, side].spacing(8).align_y(Alignment::Center).into()
 }
 
 fn journal_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f32) -> Element<'a, Message> {
@@ -4344,7 +4371,10 @@ fn journal_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: 
             }
             day = label;
         }
-        log = log.push(journal_row(w, state, entry, open, k));
+        let restorable = open && entry.action == "map_reject" && !state.desk.journal.iter().any(|later| {
+            later.id > entry.id && later.target == entry.target && matches!(later.action.as_str(), "map_restore" | "map_approve" | "map_move" | "map_add")
+        });
+        log = log.push(journal_row(w, state, entry, open, restorable, k));
     }
     if shown.is_empty() {
         let said = if state.loading { "desk-loading" } else if state.desk.journal.is_empty() { "desk-journal-empty" } else { "desk-journal-none-here" };
@@ -4909,6 +4939,20 @@ mod tests {
         assert_eq!(skill(&w, "EZ1"), "");
         assert_eq!(skill(&w, "NM9"), "");
         assert_eq!(feature(&w, "no.such_path"), "no.such_path");
+    }
+
+    #[test]
+    fn restoring_a_map_from_the_journal_takes_a_second_press_and_can_be_dropped() {
+        let w = Words::new(crate::lang::Lang::Ru);
+        let mut state = State::default();
+        assert!(state.update(Message::Restore(7), &w).is_empty() && state.restoring == Some(7));
+        assert!(state.update(Message::RestoreAbort, &w).is_empty() && state.restoring.is_none());
+        state.update(Message::Restore(7), &w);
+        state.update(Message::Restore(8), &w);
+        assert_eq!(state.restoring, Some(8), "asking about another map moves the question");
+        let effects = state.update(Message::Restore(8), &w);
+        assert_eq!(effects, [Effect::Post(Post::Review { beatmap: 8, decision: "RESTORE", slot: None, secondary: None, grade: None, reason: String::new() })]);
+        assert!(state.restoring.is_none() && state.posting);
     }
 
     #[test]

@@ -85,7 +85,7 @@ impl Main {
         let Some(map) = entry.map.as_ref() else {
             return iced::Task::none();
         };
-        let ask = live::Ask { replay: entry.path.clone(), map: map.file.clone(), map_hash: entry.map_hash.clone(), skin: self.settings.skin.clone(), start, once: true };
+        let ask = live::Ask { replay: entry.path.clone(), map: map.file.clone(), map_hash: entry.map_hash.clone(), skin: self.settings.skin.clone().filter(|_| self.settings.skin_replays), start, once: true };
         let control = std::sync::Arc::new(live::Control::default());
         control.request();
         self.reel.serial += 1;

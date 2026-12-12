@@ -11,7 +11,7 @@ pub const LOGO_IN: f32 = 0.8;
 pub const SPIN_AFTER: f32 = 0.7;
 pub const SPIN_IN: f32 = 0.5;
 pub const LEAST: Duration = Duration::from_millis(1800);
-pub const MOST: Duration = Duration::from_secs(10);
+pub const BACKGROUND_AFTER: Duration = Duration::from_secs(10);
 pub const OUT: f32 = 0.7;
 pub const LOGO: f32 = 2.2;
 pub const SPINNER: f32 = 44.0;
@@ -57,14 +57,18 @@ impl Intro {
 
     pub fn may_leave(&self, ready: bool) -> bool {
         let age = self.now.saturating_duration_since(self.born);
-        self.leaving.is_none() && ((ready && age >= LEAST) || age >= MOST)
+        self.leaving.is_none() && ready && age >= LEAST
+    }
+
+    pub fn can_background(&self) -> bool {
+        self.leaving.is_none() && self.now.saturating_duration_since(self.born) >= BACKGROUND_AFTER
     }
 
     pub fn done(&self) -> bool {
         self.out() >= 1.0
     }
 
-    pub fn view<'a, Message: Clone + 'a>(&self, swallow: Message) -> Element<'a, Message> {
+    pub fn view<'a, Message: Clone + 'a>(&self, swallow: Message, background: Option<(String, Message)>) -> Element<'a, Message> {
         let veil = self.veil();
         let logo = self.logo();
         let spin = self.spinner();
@@ -76,7 +80,12 @@ impl Intro {
         let turning = Canvas::new(Spinner { seconds: self.age(), alpha: spin }).width(SPINNER).height(SPINNER);
         let middle = column![mark, Space::new().height(SPINNER_GAP), turning].align_x(iced::Center);
         let middle = container(middle).width(Length::Fill).height(Length::Fill).center(Length::Fill);
-        let layers = stack![ground, middle].width(Length::Fill).height(Length::Fill);
+        let mut layers = stack![ground, middle].width(Length::Fill).height(Length::Fill);
+        if let Some((label, msg)) = background {
+            let action = container(ui::quiet(label, Some(msg))).center(Length::Fill)
+                .padding(iced::Padding::ZERO.top(200.));
+            layers = layers.push(action);
+        }
         if veil > 0.5 {
             opaque(mouse_area(layers).on_press(swallow).interaction(mouse::Interaction::Idle))
         } else {
@@ -138,7 +147,9 @@ mod tests {
         assert!(!at(1.0).may_leave(true), "too early even when ready");
         assert!(!at(3.0).may_leave(false), "waits for the library");
         assert!(at(3.0).may_leave(true));
-        assert!(at(10.5).may_leave(false), "never stays forever");
+        assert!(!at(9.9).can_background());
+        assert!(at(10.).can_background());
+        assert!(!at(10.5).may_leave(false));
         let leaving = |seconds: f32| Intro { born, now: born + Duration::from_secs_f32(3.0 + seconds), leaving: Some(born + Duration::from_secs(3)) };
         assert!(leaving(0.2).veil() > 0.99, "the logo leaves before the dark lifts");
         assert!(leaving(0.4).logo() < 0.1);

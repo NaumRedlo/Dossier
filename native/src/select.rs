@@ -1,6 +1,6 @@
 use crate::button::{self, button};
 use iced::widget::{canvas, column, container, image, mouse_area, row, stack, text, text_input, Space};
-use iced::{mouse, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{mouse, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
 
 use super::{Main, Message, Overlay};
 use crate::carousel::{self, Filter, Group, Laid, Row, Sort};
@@ -223,7 +223,7 @@ impl Main {
     }
 
     pub(super) fn carousel_width(&self) -> f32 {
-        (self.width * 0.36).clamp(400.0, 560.0)
+        (self.width * 0.36).clamp(320.0, 560.0).min(self.width * 0.46)
     }
 
     pub(super) fn own_name(&self) -> String {
@@ -859,7 +859,7 @@ impl Main {
         };
         let when = match self.group {
             Group::Days => w.clock(entry.played_at),
-            _ => format!("{} {}", w.day(entry.played_at, self.now_unix), w.clock(entry.played_at)),
+            _ => w.with("replay-when", &[("day", w.day(entry.played_at, self.now_unix)), ("time", w.clock(entry.played_at))]),
         };
         let small = |said: String| text(said).font(theme::MONO).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(MUTED));
         let sub: Element<'_, Message> = if self.group == Group::Flat { row![small(entry.player.clone()), small(when)].spacing(12).into() } else { small(when).into() };
@@ -960,7 +960,7 @@ impl Main {
 
     pub(super) fn scene_layout(&self) -> SceneLayout {
         let room = (self.width - self.carousel_width() - 80.0).max(200.0);
-        let narrow = room < 640.0;
+        let narrow = room < 640.0 || (self.height - TOP - 28. - HEAD_H - STATS_H - 2. * SCENE_GAP) * 16. / 9. < 640.;
         let below = HEAD_H + STATS_H + 2.0 * SCENE_GAP + if narrow { ACTIONS_H + STATS_H + STATS_GAP + SCENE_GAP } else { 0.0 };
         let height = (self.height - TOP - 28.0).max(240.0);
         let tall = (room * 9.0 / 16.0).min(height - below).max(120.0);
@@ -1006,20 +1006,24 @@ impl Main {
             for acronym in entry.mods.iter().filter(|acronym| crate::modicons::shown(acronym)) {
                 name = name.push(super::mod_badge_sized(acronym, 20.0 * grow));
             }
-            let song = row![].spacing(8).align_y(iced::Center).push(container(text(entry.song().unwrap_or_else(|| w.t("unknown-map"))).font(theme::SANS).size(theme::BODY * grow).wrapping(text::Wrapping::None).color(ui::faded(MUTED))).width(Length::Fill).clip(true));
             let when = row![
-                text(format!("{} {}", w.day(entry.played_at, self.now_unix), w.clock(entry.played_at))).font(theme::MONO).size(theme::CAPTION * grow).color(ui::faded(FAINT)),
+                text(w.with("replay-when", &[("day", w.day(entry.played_at, self.now_unix)), ("time", w.clock(entry.played_at))])).font(theme::MONO).size(theme::CAPTION * grow).color(ui::faded(FAINT)),
                 text(self.client_said(entry)).font(theme::MONO).size(theme::CAPTION * grow).color(ui::faded(match entry.client {
                     crate::library::Client::Stable => theme::SHARED,
                     crate::library::Client::Lazer => ACCENT,
                 })),
             ]
             .spacing(12);
-            let identity = container(column![name, song, when].spacing(2.0 * grow)).width(Length::Fill);
+            let identity = container(column![name, when].spacing(2.0 * grow)).width(Length::Fill);
             let head = row![self.rank_tile(entry.grade, RANK_LARGE * grow, self.glowing()), identity].spacing(16).align_y(iced::Center).width(wide);
             (head, self.stats_panel(entry, rating, wide, grow, narrow))
         });
-        let actions = ui::scaled(row![self.share_button(entry), self.action(entry)].spacing(8).align_y(iced::Center), ACTIONS_SCALE * grow.min(1.2));
+        let required = ["render", "render-later", "open", "get-the-map"].iter()
+            .map(|key| ui::text_width(&w.t(key), theme::SANS_SEMI, theme::BODY))
+            .fold(0.0, f32::max) + ui::text_width(&w.t("share"), theme::SANS_SEMI, theme::BODY) + 64.;
+        let room = if narrow { wide } else { wide - RANK_LARGE * grow - 210. };
+        let scale = (ACTIONS_SCALE * grow.min(1.2)).min(room / required).max(0.7);
+        let actions = ui::scaled(row![self.share_button(entry), self.action(entry)].spacing(8).align_y(iced::Center), scale);
         let mut head = head;
         let gap = SCENE_GAP * grow;
         if narrow {
@@ -1110,44 +1114,50 @@ impl Main {
     }
 
     fn share_button<'a>(&'a self, entry: &'a Entry) -> Element<'a, Message> {
-        let _ = entry;
-        ui::quiet(self.words.t("share"), Some(Message::ShareMenu(!self.share_open)))
-    }
-
-    pub(super) fn share_layer_menu(&self) -> Element<'_, Message> {
-        let Some(entry) = self.chosen_entry().filter(|_| self.share_open && self.overlay == Overlay::None) else {
-            return Space::new().width(Length::Fill).height(Length::Fill).into();
-        };
-        let w = &self.words;
-        let video = self.store.videos.iter().find(|video| !video.replay_hash.is_empty() && video.replay_hash == entry.replay_hash);
-        let mut list = column![].spacing(2);
-        let item = |label: String, message: Option<Message>| {
-            button(container(text(label).font(theme::SANS).size(13.0).color(ui::faded(if message.is_some() { INK } else { FAINT }))).center_y(32.0))
-                .padding([0, 12])
-                .width(Length::Fill)
-                .style(ui::button_faded(option_style(false)))
-                .on_press_maybe(message)
-        };
-        if self.has_telegram() {
-            list = list.push(item(w.t("share-chat"), video.map(|video| Message::ShareVideo(video.path.clone()))));
-        }
-        if self.signed_in() {
-            list = list.push(item(w.t("share-player"), video.map(|video| Message::SendToPlayer(video.path.clone()))));
-        }
-        list = list.push(item(w.t("show-in-folder"), Some(Message::OpenFolder)));
-        if video.is_none() {
-            list = list.push(container(text(w.t("share-needs-video")).font(theme::SANS).size(theme::CAPTION).color(ui::faded(FAINT))).padding([6, 12]));
-        }
-        let k = ui::fade();
-        let menu = container(list).padding(4).width(240.0).style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: k, ..Color::from_rgb(0.09, 0.027, 0.043) })),
-            border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.07 * k)), width: 1.0, radius: 10.0.into() },
-            shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.45 * k), offset: Vector::new(0.0, 16.0), blur_radius: 40.0 },
-            ..container::Style::default()
+        let anchor = ui::quiet(self.words.t("share"), Some(Message::ShareMenu(!self.share_open)));
+        let menu = self.share_open.then(|| {
+            let w = &self.words;
+            let video = self.store.videos.iter().find(|video| video.replay == entry.path || (!video.replay_hash.is_empty() && video.replay_hash == entry.replay_hash));
+            use crate::glyphs::{glyph, Icon};
+            let item = |icon, key: &str, message| {
+                let content = row![
+                    glyph(icon, 16., MUTED),
+                    text(w.t(key)).font(theme::SANS_SEMI).size(13.).color(ui::faded(INK)),
+                ].align_y(iced::Center).spacing(10);
+                button(container(content).center_y(36.))
+                    .padding([0, 10])
+                    .width(Length::Fill)
+                    .style(ui::button_faded(option_style(false)))
+                    .on_press(message)
+            };
+            let mut list = column![item(Icon::Copy, "share-result", Message::CopyResult)].spacing(2);
+            if let Some(id) = entry.map.as_ref().and_then(|map| map.set_id).filter(|id| *id > 0) {
+                list = list.push(item(Icon::Link, "share-map", Message::CopyMapLink(id)));
+            }
+            list = list.push(item(Icon::File, "share-file", Message::OpenFolder));
+            if let Some(video) = video {
+                let available = self.sending.as_ref().is_none_or(|send| send.over.is_some());
+                if available && self.signed_in() {
+                    list = list.push(item(Icon::Person, "share-player", Message::SendToPlayer(video.path.clone())));
+                }
+                if available && self.has_telegram() {
+                    list = list.push(item(Icon::Send, "share-chat", Message::ShareVideo(video.path.clone())));
+                }
+                list = list.push(item(Icon::Film, "share-video-file", Message::RevealSharedVideo(video.path.clone())));
+            } else if entry.map.is_some() && self.ffmpeg.is_some()
+                && !self.queued.iter().any(|queued| queued.path == entry.path)
+                && !self.rendering.as_ref().is_some_and(|job| job.path == entry.path && !job.is_over())
+            {
+                list = list.push(item(Icon::Film, if self.render_running() { "render-later" } else { "render" }, Message::Render));
+            }
+            container(list).padding(6).width(256).style(ui::box_faded(|_| container::Style {
+                background: Some(Color::from_rgb8(22, 19, 25).into()),
+                border: Border::default().rounded(12),
+                shadow: crate::dropdown::shadow(),
+                ..Default::default()
+            })).into()
         });
-        let veil = mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_press(Message::ShareMenu(false));
-        let placed = container(menu).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Bottom).padding(Padding { top: 0.0, right: 40.0, bottom: 28.0 + 66.0 + 16.0 + 64.0, left: 0.0 });
-        stack![veil, placed].width(Length::Fill).height(Length::Fill).into()
+        ui::under_leaning(anchor, menu, Message::ShareMenu(false), ui::Lean::Left(0.), 6.)
     }
 
     pub(super) fn client_said(&self, entry: &Entry) -> String {

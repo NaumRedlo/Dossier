@@ -3,6 +3,7 @@ mod account;
 mod pictures;
 mod billing;
 mod video_control;
+mod settings_preview;
 
 mod video_view;
 const VIDEO_THUMB: (u32, u32) = (96, 54);
@@ -96,6 +97,8 @@ pub enum Message {
     PointerActivity(Point),
     RestCheck(Instant),
     Reel(u64, live::Frame),
+    PreviewPulse,
+    PreviewPicture(u64, live::Frame),
     Community(crate::community_screen::Message),
     NewsBuilds(Result<Vec<crate::news::Build>, String>),
     NewsStories(Result<Vec<crate::news::Story>, String>),
@@ -132,6 +135,7 @@ pub enum Message {
     CardArrived(Result<crate::community::wire::Card, String>),
     Flag(String, Option<Vec<u8>>),
     CommunityTick,
+    CommunityCache(u64, Option<i64>, Box<CommunityCache>),
     FarmTick,
     WorkerSwitch(bool),
     Worked(crate::worker::Step),
@@ -143,6 +147,8 @@ pub enum Message {
     NewsTick,
     ClipFetched(String, Result<(PathBuf, videos::Probe), String>),
     OsuProfile(Result<crate::community::wire::Card, String>),
+    CoverReady(crate::dossier::CoverKey, Option<image::Handle>),
+    CachedPersonCard(String, crate::community::wire::Card),
     PersonCard(String, Result<crate::community::wire::Card, String>),
     PersonDossier(crate::dossier_cache::Request, Result<crate::community::wire::Me, String>),
     PersonDossierCached(crate::dossier_cache::Request, Option<crate::dossier_cache::Entry>),
@@ -267,6 +273,9 @@ pub enum Message {
     HoverStaged(usize),
     Show(Overlay),
     OpenFolder,
+    CopyResult,
+    CopyMapLink(u64),
+    RevealSharedVideo(PathBuf),
     SortBy(crate::carousel::Sort),
     GroupBy(crate::carousel::Group),
     CarouselDrag(f32),
@@ -301,7 +310,7 @@ pub enum Message {
     Look,
     StopLook,
     Looked(scan::Step),
-    Live(live::Frame),
+    Live(std::sync::Arc<live::Control>, live::Frame),
     TogglePlay,
     Strip(scrollable::Viewport),
     ScrubTo(f32),
@@ -611,9 +620,15 @@ pub struct Main {
     pub overlay_fade: Animation<bool>,
     pub ground_fade: Animation<bool>,
     pub behind_fade: Animation<bool>,
+    backdrops: crate::dossier::Backdrops,
     pub own_cover_fade: Animation<bool>,
     pub overlay_drawn: Overlay,
     pub side: Side,
+    pub prefs_page: prefs::Page,
+    prefs_previous: Option<prefs::Page>,
+    prefs_menu: Option<prefs::Menu>,
+    prefs_query: String,
+    sample: settings_preview::Sample,
     pub renaming: Option<String>,
     pub chats: Vec<crate::bot::Chat>,
     everyone: Vec<crate::community::wire::Person>,
@@ -680,6 +695,7 @@ pub struct Main {
     pub(crate) farm: Option<crate::bot::Farm>,
     pub update: UpdateState,
     pub reading: Option<library::Reading>,
+    pub(crate) index_background: bool,
     refreshing: bool,
     refreshed_at: Instant,
     covers_asked: std::collections::HashSet<String>,
@@ -952,9 +968,15 @@ impl Main {
             overlay_fade: Animation::new(false).duration(OVERLAY_FADE).easing(crate::motion::CURVE),
             ground_fade: Animation::new(false).duration(GROUND_UP).easing(crate::motion::CURVE),
             behind_fade: Animation::new(false).duration(SWAP).easing(crate::motion::CURVE),
+            backdrops: Default::default(),
             own_cover_fade: Animation::new(false).duration(GROUND_UP).easing(crate::motion::CURVE),
             overlay_drawn: Overlay::None,
             side: Side::App,
+            prefs_page: prefs::Page::General,
+            prefs_previous: None,
+            prefs_menu: None,
+            prefs_query: String::new(),
+            sample: settings_preview::Sample::default(),
             renaming: None,
             everyone: Vec::new(),
             worn: std::collections::HashMap::new(),
@@ -1021,6 +1043,7 @@ impl Main {
             farm: None,
             update: UpdateState::Unknown,
             reading: None,
+            index_background: false,
             refreshing: false,
             refreshed_at: Instant::now(),
             covers_asked: std::collections::HashSet::new(),
@@ -1161,13 +1184,18 @@ impl Main {
             _ => Task::none(),
         };
         let who = made.ask_who();
-        let warm = if made.settings.token.is_empty() { Task::none() } else { warm_pictures() };
+        let warm = if made.settings.token.is_empty() { Task::none() } else { load_community_cache(made.billing_epoch, made.community_chat()) };
         let warm = if made.settings.worker_on { Task::batch([warm, made.start_worker()]) } else { warm };
         let duels = if made.settings.token.is_empty() { Task::none() } else { Task::done(Message::Community(crate::community_screen::Message::Duels(crate::duels_screen::Message::Again))) };
         (made, Task::batch([read_library(sources, Message::Loaded), adopt, who, warm, duels]))
     }
 
     pub fn launched(&mut self) -> Task<Message> {
+        let start = match self.settings.start_page {
+            1 => Task::done(Message::Show(Overlay::Videos)),
+            2 => Task::done(Message::Show(Overlay::Community)),
+            _ => Task::none(),
+        };
         crate::updates::touched();
         crate::render::share_cpu(self.settings.cpu_share);
         let ffmpeg = self.ffmpeg.clone();
@@ -1187,9 +1215,9 @@ impl Main {
         let pictures = Task::batch([self.preload_pictures(), self.billing_asks(false)]);
         if matches!(crate::updates::place(), crate::updates::Place::Source) {
             self.update = UpdateState::Source;
-            return Task::batch([version, pin, witness, pictures]);
+            return Task::batch([start, version, pin, witness, pictures]);
         }
-        Task::batch([version, self.check_update(), pin, witness, pictures])
+        Task::batch([start, version, self.check_update(), pin, witness, pictures])
     }
 
     fn preload_pictures(&mut self) -> Task<Message> {
@@ -1524,7 +1552,8 @@ impl Main {
             return Task::none();
         }
         self.update = UpdateState::Checking;
-        ui::in_thread(crate::updates::check).map(Message::UpdateChecked)
+        let preview = self.settings.preview_updates;
+        ui::in_thread(move || crate::updates::check_channel(preview)).map(Message::UpdateChecked)
     }
 
     fn get_update(&mut self, wanted: bool) -> Task<Message> {
@@ -1614,7 +1643,8 @@ impl Main {
             return self.resting.is_animating(self.now) || self.reel.fading(self.now)
                 || self.live.as_ref().is_some_and(|live| !live.control.settled());
         }
-        self.rendering.as_ref().is_some_and(|r| !r.is_over())
+        self.backdrops.waiting()
+            || self.rendering.as_ref().is_some_and(|r| !r.is_over())
             || self.fetch_running()
             || matches!(self.looking, Some(scan::Step::Looking { .. }))
             || self.live.as_ref().is_some_and(|l| l.fade.is_animating(self.now) || !(l.control.paused() && l.control.settled()))
@@ -1796,6 +1826,10 @@ impl Main {
             parts.push(iced::time::every(MINIMIZED_POLL).map(|_| Message::PollMinimized));
             return Subscription::batch(parts);
         }
+        if self.preview_visible() {
+            let fps = if self.sample.failed || !self.sample.active() { 4 } else { self.settings.render_fps.clamp(1, 60) };
+            parts.push(iced::time::every(Duration::from_secs_f64(1.0 / fps as f64)).map(|_| Message::PreviewPulse));
+        }
         if self.can_rest() != self.resting.value() && self.away.is_none() {
             parts.push(iced::time::every(self.rest_check_in(Instant::now())).map(Message::RestCheck));
         }
@@ -1845,7 +1879,7 @@ impl Main {
         if self.overlay == Overlay::Community {
             parts.push(iced::time::every(NEWS_EVERY).map(|_| Message::NewsTick));
         }
-        if self.overlay == Overlay::Settings && self.side == Side::Bot && !self.settings.token.is_empty() {
+        if self.overlay == Overlay::Settings && self.prefs_page == prefs::Page::Worker && !self.settings.token.is_empty() {
             parts.push(iced::time::every(Duration::from_secs(10)).map(|_| Message::FarmTick));
         }
         let live_waiting = self.community.as_ref().is_some_and(|catalog| self.live_shown < catalog.live.len());
@@ -1951,7 +1985,7 @@ impl Main {
                 replay: entry.path.clone(),
                 map: map.file.clone(),
                 map_hash: entry.map_hash.clone(),
-                skin: self.settings.skin.clone(),
+                skin: self.settings.skin.clone().filter(|_| self.settings.skin_replays),
                 start: 0.0,
                 once: false,
             })
@@ -1964,7 +1998,7 @@ impl Main {
         };
         let control = std::sync::Arc::new(live::Control::default());
         control.suspend(self.minimized);
-        if self.away.is_some() {
+        if self.away.is_some() || self.overlay != Overlay::None {
             control.pause(true);
         }
         self.live = Some(Live {
@@ -1972,10 +2006,10 @@ impl Main {
             for_path: ask.replay.clone(),
             frame: None,
             at_ms: 0.0,
-            fade: Animation::new(false).duration(LIVE_FADE).easing(crate::motion::CURVE),
+            fade: Animation::new(false).duration(crate::motion::STATE).easing(crate::motion::CURVE),
             rest: Animation::new(false).duration(LIVE_FADE).easing(crate::motion::CURVE),
         });
-        live::play(ask, control).map(Message::Live)
+        live::play(ask, control.clone()).map(move |frame| Message::Live(control.clone(), frame))
     }
 
     fn fetch_for_chosen(&self) -> Task<Message> {
@@ -2517,7 +2551,7 @@ impl Main {
                 }
                 Effect::Stage(beatmap) if self.gallery => Task::done(wrap(D::Staged(beatmap, None))),
                 Effect::Stage(beatmap) => {
-                    let skin = self.settings.skin.clone();
+                    let skin = self.settings.skin.clone().filter(|_| self.settings.skin_watch);
                     ui::streamed(move |push| {
                         let stage = crate::duel_watch::stage(beatmap).map(|stage| std::sync::Arc::new(stage.with_skin(skin.as_deref())));
                         let music = stage.as_ref().and_then(|stage| Some((std::sync::Arc::downgrade(stage), stage.map.metadata.beatmapset_id.filter(|id| *id > 0)?)));
@@ -2960,12 +2994,14 @@ impl Main {
 
     pub fn unveil(&mut self, now: Instant) {
         self.arrive = Animation::new(false).duration(ARRIVE).easing(crate::motion::CURVE).go(true, now);
-        if self.library.is_some() {
+        if self.library.is_some() || self.index_background {
             self.enter = Animation::new(false).duration(ENTER).easing(crate::motion::CURVE).go(true, now);
         }
     }
 
     pub fn set_focused(&mut self, focused: bool, now: Instant) {
+        if !focused { self.prefs_menu = None; }
+        self.sample.suspend(self.minimized || (!focused && self.settings.pause_unfocused));
         if !focused {
             self.focus_lost.get_or_insert(now);
             return;
@@ -3099,6 +3135,7 @@ impl Main {
         if self.minimized == minimized { return; }
         crate::frames::mark("window", Instant::now(), if minimized { "minimized" } else { "restored" });
         self.minimized = minimized;
+        self.sample.suspend(minimized || (self.focus_lost.is_some() && self.settings.pause_unfocused));
         if let Some(live) = &self.live { live.control.suspend(minimized); }
         if let Some((_, live)) = &self.reel.now { live.control.suspend(minimized); }
         if minimized {
@@ -3121,12 +3158,26 @@ impl Main {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // Preview frames only update the sample, never the library or community.
+        if matches!(message, Message::PreviewPulse | Message::PreviewPicture(..)) {
+            return self.handle(message);
+        }
         let task = self.handle(message);
+        if !self.preview_open() && self.sample.active() {
+            self.sample.clear();
+        }
         let task = if self.duels.watching.is_some() && (self.overlay != Overlay::Community || self.community_section != crate::community_screen::Section::Duels || self.duels.shown().is_some()) {
             let effects = self.duels.update(crate::duels_screen::Message::Unwatch, self.now_unix);
             Task::batch([task, self.duels_work(effects)])
         } else {
             task
+        };
+        let task = match self.backdrops.next() {
+            Some(work) => Task::batch([task, ui::in_thread(move || {
+                let (key, picture) = work();
+                Message::CoverReady(key, picture)
+            })]),
+            None => task,
         };
         let task = match self.missed_pictures_task() {
             Some(missed) => Task::batch([task, missed]),
@@ -3206,6 +3257,11 @@ impl Main {
             Message::RestCheck(now) => {
                 self.now = now;
                 self.check_rest(now)
+            }
+            Message::PreviewPulse => self.preview_pulse(),
+            Message::PreviewPicture(serial, frame) => {
+                self.sample.receive(serial, frame);
+                Task::none()
             }
             Message::Reel(serial, frame) => {
                 if !self.resting.value() && !self.rest_waiting && !self.resting.is_animating(Instant::now()) {
@@ -3311,7 +3367,10 @@ impl Main {
                 self.now_unix = unix_now();
                 let entries = self.entries().to_vec();
                 self.store.marry(&entries);
-                self.enter = Animation::new(false).duration(ENTER).easing(crate::motion::CURVE).go(true, Instant::now());
+                if !self.index_background {
+                    self.enter = Animation::new(false).duration(ENTER).easing(crate::motion::CURVE).go(true, Instant::now());
+                }
+                self.index_background = false;
                 let first = self.visible().first().copied();
                 self.chosen = first;
                 Task::batch([self.fetch_for_chosen(), self.thumbs_task(), self.covers_task(), self.start_live(), self.watch_task(), self.donate_task(), self.replays_give_task(), self.shared_faces_task(), self.ratings_task()])
@@ -3556,6 +3615,15 @@ impl Main {
             }
             Message::Key(key) => {
                 use iced::keyboard::key::Named;
+                if let Some(menu) = &mut self.prefs_menu {
+                    let step = match key {
+                        Named::ArrowUp => menu.count - 1,
+                        Named::ArrowDown => 1,
+                        _ => return Task::none(),
+                    };
+                    menu.cursor = Some((menu.cursor.unwrap_or(menu.selected) + step) % menu.count);
+                    return Task::none();
+                }
                 let watching = self.player.is_some();
                 match (key, watching) {
                     (Named::ArrowLeft, true) => self.update(Message::SeekBy(-5000)),
@@ -3597,6 +3665,12 @@ impl Main {
                 }
             }
             Message::Escape => {
+                if self.prefs_menu.take().is_some() { return Task::none(); }
+                if self.overlay == Overlay::Community && (self.people_orders_open || self.title_orders_open) {
+                    self.people_orders_open = false;
+                    self.title_orders_open = false;
+                    return Task::none();
+                }
                 if self.removal.is_some() || self.removal_left.is_some() {
                     return self.update(Message::KeepReplays);
                 }
@@ -3926,6 +4000,10 @@ impl Main {
                 self.pools.shift = held;
                 Task::none()
             }
+            Message::PoolHot(crate::pools_screen::Hot::Confirm) if self.prefs_menu.is_some() => {
+                let menu = self.prefs_menu.take().unwrap();
+                self.prefs((menu.choose)(menu.cursor.unwrap_or(menu.selected)))
+            }
             Message::PoolHot(crate::pools_screen::Hot::Confirm) if self.overlay == Overlay::None && self.focus.is_some() => match self.focused() {
                 Some(select::Focus::Head(first)) | Some(select::Focus::Replay(first)) => {
                     self.focus = None;
@@ -4087,6 +4165,7 @@ impl Main {
                 Task::none()
             }
             Message::Show(overlay) => {
+                self.prefs_menu = None;
                 let now = Instant::now();
                 if overlay != self.overlay {
                     self.feed_offset = 0.0;
@@ -4094,10 +4173,11 @@ impl Main {
                     self.release_held();
                 }
                 if overlay == Overlay::Settings {
-                    self.side = match self.settings.settings_tab.as_str() {
-                        "bot" => Side::Bot,
-                        _ => Side::App,
-                    };
+                    self.prefs_query.clear();
+                    self.prefs_previous = None;
+                    self.side_fade = Animation::new(true);
+                    self.prefs_page = prefs::Page::saved(&self.settings.settings_tab);
+                    self.side = self.prefs_page.side();
                     let renders = self.settings.renders_dir();
                     let songs = crate::sources::own_root().join("Songs");
                     let root = crate::sources::own_root();
@@ -4688,6 +4768,30 @@ impl Main {
                 None => Task::none(),
             },
             Message::CommunityTick => self.community_task(false),
+            Message::CommunityCache(epoch, chat, cache) => {
+                // A late disk read must never replace a newer feed or another account.
+                if epoch != self.billing_epoch || self.settings.token.is_empty() || chat != self.community_chat() {
+                    return Task::none();
+                }
+                if !self.news_loaded {
+                    self.news = cache.news;
+                    self.news_loaded = true;
+                }
+                if self.community.is_none() {
+                    if let Some((at, catalog)) = cache.catalog {
+                        self.community_fetch = crate::community_screen::Fetch::Fresh(at.unwrap_or(self.now_unix));
+                        self.live_shown = catalog.live.len();
+                        self.community = Some(catalog);
+                        self.community_card = cache.card;
+                    }
+                }
+                if self.osu_card.is_none() {
+                    self.osu_card = cache.osu;
+                    self.desk.supporter = self.osu_card.as_ref().is_some_and(|card| card.is_supporter);
+                }
+                self.remerge();
+                Task::none()
+            }
             Message::Witness(event) => {
                 if self.witness_control.is_none() {
                     return Task::none();
@@ -4800,6 +4904,16 @@ impl Main {
                 Task::batch([pictures, pools, self.share_task(), self.overlay_avatar_task()])
             }
             Message::OsuProfile(Err(_)) => Task::none(),
+            Message::CoverReady(key, picture) => {
+                self.backdrops.finish(key, picture);
+                Task::none()
+            }
+            Message::CachedPersonCard(name, card) => {
+                if self.people_cards.contains_key(&name) { return Task::none(); }
+                let wanted = card.pictures();
+                self.people_cards.insert(name, card);
+                self.pictures_task(wanted)
+            }
             Message::PersonCard(name, said) => {
                 self.people_asked.remove(&format!("card:{name}"));
                 match said {
@@ -5045,13 +5159,38 @@ impl Main {
                 }
                 Task::none()
             }
+            Message::CopyResult => {
+                self.share_open = false;
+                let Some(entry) = self.chosen_entry() else { return Task::none(); };
+                let mut result = entry.player.clone();
+                if let Some(map) = entry.map_line() {
+                    result.push_str(&format!(" — {map}"));
+                }
+                if !entry.mods.is_empty() {
+                    result.push_str(&format!(" +{}", entry.mods.join("")));
+                }
+                result.push_str(&format!(" · {} · {}×", self.words.percent(entry.accuracy), entry.combo));
+                self.say(self.words.t("share-result-copied"));
+                iced::clipboard::write(result)
+            }
+            Message::CopyMapLink(id) => {
+                self.share_open = false;
+                self.say(self.words.t("pool-copied-link"));
+                iced::clipboard::write(format!("https://osu.ppy.sh/beatmapsets/{id}"))
+            }
+            Message::RevealSharedVideo(path) => {
+                self.share_open = false;
+                reveal_path(path)
+            }
             Message::OpenFolder => {
+                self.share_open = false;
                 if let Some(entry) = self.chosen_entry() {
                     return reveal_path(entry.path.clone());
                 }
                 Task::none()
             }
             Message::Render => {
+                self.share_open = false;
                 let Some(entry) = self.chosen_entry() else {
                     return Task::none();
                 };
@@ -5264,8 +5403,8 @@ impl Main {
                 self.looking = Some(step);
                 Task::none()
             }
-            Message::Live(frame) => {
-                let Some(live) = &mut self.live else {
+            Message::Live(source, frame) => {
+                let Some(live) = self.live.as_mut().filter(|l| std::sync::Arc::ptr_eq(&l.control, &source)) else {
                     return Task::none();
                 };
                 match frame {
@@ -5405,7 +5544,7 @@ impl Main {
                     self.side_open.go_mut(false, now);
                 }
                 let rest = self.check_rest(now);
-                let dt = now.saturating_duration_since(self.now).as_secs_f32().min(1.0 / 30.0);
+                let dt = now.saturating_duration_since(self.now).as_secs_f32().min(0.1);
                 if self.scenes_due {
                     self.scenes_due = false;
                     let load = self.scenes_for_notices();
@@ -5916,13 +6055,14 @@ impl Main {
             (false, None) => blank(),
         };
         let early = self.arrive.interpolate(0.0, 1.0, self.now) * (1.0 - self.cinema.interpolate(0.0, 1.0, self.now)) * awake;
-        let crest = ui::fading(early, ui::brand);
-        let crest: Element<'_, Message> = pin(crest).x(CREST_HOME.0).y(CREST_HOME.1).into();
+        let crest = ui::fading(early, || ui::brand_scaled(1.0));
+        let (x, y) = CREST_HOME;
+        let crest: Element<'_, Message> = pin(crest).x(x).y(y).into();
         let sheet = self.overlay_fade.interpolate(0.0, 1.0, self.now);
         let showing = self.overlay != Overlay::None || self.overlay_fade.is_animating(self.now);
         let late = ((k - 0.7) / 0.3).clamp(0.0, 1.0);
         let watching = 1.0 - self.cinema.interpolate(0.0, 1.0, self.now);
-        let chrome_layer: Element<'_, Message> = if loaded && watching * awake > 0.001 {
+        let chrome_layer: Element<'_, Message> = if (loaded || self.index_background) && watching * awake > 0.001 {
             ui::fading(alpha * late * watching * awake, || self.chrome())
         } else {
             blank()
@@ -5967,7 +6107,6 @@ impl Main {
         let skin_ask = self.skin_delete_layer();
         let removal_ask = self.removal_layer();
         let witness_ask = self.witness_ask_layer();
-        let share_menu: Element<'_, Message> = if loaded && self.overlay == Overlay::None { self.share_layer_menu() } else { blank() };
         let resting: Element<'_, Message> = if rest > 0.001 || self.resting.value() {
             let mark = container(ui::fading(rest, || ui::brand_scaled(REST_BRAND_SCALE))).id(iced::widget::Id::new("rest-mark"));
             let mark = container(mark).width(Length::Fill).height(Length::Fill).padding(28).align_y(iced::alignment::Vertical::Bottom);
@@ -5979,7 +6118,7 @@ impl Main {
         } else { blank() };
         let mini = self.mini_player_layer();
         let rest_scene = if loaded { self.reel_view(rest) } else { blank() };
-        let layers = stack![scene_before, scene, body, share_menu, bubble, ground, own_cover, overlay, chrome_layer, crest, mini, person, duel_glow, room, ask, sharing, duel_strip, toasts, menu, billing, signing, skin_ask, removal_ask, witness_ask, duel_leaving, failure, rest_scene, resting];
+        let layers = stack![scene_before, scene, body, bubble, ground, own_cover, overlay, chrome_layer, crest, mini, person, duel_glow, room, ask, sharing, duel_strip, toasts, menu, billing, signing, skin_ask, removal_ask, witness_ask, duel_leaving, failure, rest_scene, resting];
         layers.width(Length::Fill).height(Length::Fill).into()
     }
 
@@ -6015,7 +6154,7 @@ impl Main {
 
     fn own_cover_layer(&self, sheet: f32) -> Element<'_, Message> {
         let k = self.own_cover_fade.interpolate(0.0, 1.0, self.now) * sheet;
-        match self.own_cover().filter(|_| k > 0.001).and_then(|cover| crate::dossier::window_backdrop(cover, self.width)) {
+        match self.own_cover().filter(|_| k > 0.001).and_then(|cover| crate::dossier::window_backdrop(&self.backdrops, self.gallery, cover, self.width)) {
             Some(picture) => image(picture).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).opacity(k).into(),
             None => Space::new().width(Length::Fill).height(Length::Fill).into(),
         }
@@ -6048,6 +6187,7 @@ impl Main {
 
     fn chrome(&self) -> Element<'_, Message> {
         let w = &self.words;
+        let space = 22;
         let word = |key: &str, on: bool, msg: Message| {
             button(column![Space::new().height(2.0), text(w.t(key)).font(theme::SANS_SEMI).size(theme::BODY), Space::new().height(2.0)].spacing(4))
                 .padding(0)
@@ -6062,13 +6202,14 @@ impl Main {
             word("community", self.overlay == Overlay::Community, Message::Show(Overlay::Community)),
             word("settings", self.overlay == Overlay::Settings, Message::Show(Overlay::Settings)),
         ]
-        .spacing(22)
+        .spacing(space)
         .align_y(iced::Center);
         let nav = ui::sliding(nav, chosen, ui::Pill { fill: Color { a: 0.85, ..ACCENT }, edge: Color::TRANSPARENT, radius: 1.0, underline: Some(0.0) });
-        let words = row![nav, self.bell_button(), self.circle(CIRCLE_SIDE, true)].spacing(22).align_y(iced::Center);
+        let words = row![nav, self.bell_button()].spacing(space).align_y(iced::Center);
+        let words = words.push(self.circle(CIRCLE_SIDE, true));
         let top = row![Space::new().width(BRAND_WIDTH)].align_y(iced::Center).height(theme::CONTROL_HEIGHT + 4.0);
         container(top.push(ui::grow()).push(words))
-        .padding(Padding { top: 22.0, right: 40.0, bottom: 0.0, left: 40.0 })
+        .padding(Padding { top: 22., right: 40., bottom: 0.0, left: 40.0 })
         .width(Length::Fill)
         .into()
     }
@@ -6285,7 +6426,7 @@ impl Main {
             size: self.settings.render_size(),
             fps: self.settings.render_fps,
             crf: self.settings.render_crf,
-            skin: self.settings.skin.clone(),
+            skin: self.settings.skin.clone().filter(|_| self.settings.skin_export),
             music_level: self.settings.music_level,
             hitsound_level: self.settings.hitsound_level,
             play: render::Play::of(&self.settings),
@@ -6300,6 +6441,10 @@ impl Main {
         };
         if let Some(look) = self.sharing.looks.get(&entry.path) {
             look.dress(&mut ask);
+        }
+        if !self.settings.export_audio {
+            ask.music_level = 0.0;
+            ask.hitsound_level = 0.0;
         }
         Some(ask)
     }
@@ -6647,6 +6792,7 @@ impl Main {
             ("cpu".to_owned(), at(self.settings.cpu_share, &CPU_SHARES)),
             ("worker-cache".to_owned(), at(self.settings.worker_cache_mb, &WORKER_CACHE_LIMITS)),
             ("scale".to_owned(), crate::settings::scale_fraction(self.scale_draft.unwrap_or(if self.settings.ui_scale == 0 { ui::auto_scale() } else { self.settings.ui_scale }))),
+            ("overlay-scale".to_owned(), dossier_hud::nearest_scale(self.settings.overlay_scale) as f32 / (dossier_hud::SCALES.len() - 1) as f32),
             ("music".to_owned(), self.settings.music_level),
             ("hits".to_owned(), self.settings.hitsound_level),
             ("spectator-music".to_owned(), self.settings.spectator_music_level),
@@ -6989,17 +7135,26 @@ impl Main {
         let Some(catalog) = self.community.as_mut() else { return Task::none(); };
         let Some(at) = catalog.people.iter().position(|person| person.id == id) else { return Task::none(); };
         let name = catalog.people[at].name.to_lowercase();
+        // The catalogue is already registered. Only this profile and any
+        // maps appended by take_someone can introduce new picture URLs.
+        let first_map = catalog.maps.len();
         let mut dossier = catalog.take_someone(&entry.dossier);
         dossier.person.you = catalog.people[at].you;
+        for map in &catalog.maps[first_map..] {
+            if let Some(url) = map.card() { self.picture_sides.entry(url).or_insert(400); }
+        }
+        let mut wanted = vec![
+            (dossier.person.avatar.clone(), 256),
+            (dossier.person.cover.clone(), crate::community::COVER),
+        ];
+        wanted.retain(|(url, _)| !url.is_empty());
         self.people_dossiers.insert(id, dossier);
-        let mut tasks = vec![self.community_pictures_task()];
         if let Some(mut card) = entry.dossier.card.filter(|card| card.pp > 0.0 || !card.username.is_empty()) {
             card.remember_country_rank(self.people_cards.get(&name), unix_now());
-            let wanted = card.pictures();
+            wanted.extend(card.pictures());
             self.people_cards.entry(name).or_insert(card);
-            tasks.push(self.pictures_task(wanted));
         }
-        Task::batch(tasks)
+        self.pictures_task(wanted)
     }
 
     fn person_task(&mut self, at: usize) -> Task<Message> {
@@ -7038,17 +7193,18 @@ impl Main {
             return Task::none();
         };
         let name = person.name.to_lowercase();
-        let cached = if !self.people_cards.contains_key(&name) { crate::osu_profile::load_player(&name) } else { None };
-        let pictures = if let Some(card) = cached {
-            let wanted = card.pictures();
-            self.people_cards.insert(name.clone(), card);
-            self.pictures_task(wanted)
-        } else { Task::none() };
         if !self.people_asked.insert(format!("card:{name}")) {
-            return pictures;
+            return Task::none();
         }
-        let asked = person.name.clone();
-        Task::batch([pictures, ui::in_thread(move || Message::PersonCard(asked.to_lowercase(), crate::osu_profile::fetch(&asked)))])
+        let cold = !self.people_cards.contains_key(&name);
+        ui::streamed(move |push| {
+            if cold {
+                if let Some(card) = crate::osu_profile::load_player(&name) {
+                    if !push(Message::CachedPersonCard(name.clone(), card)) { return; }
+                }
+            }
+            let _ = push(Message::PersonCard(name, crate::osu_profile::fetch(&person.name)));
+        })
     }
 
 
@@ -7209,6 +7365,7 @@ impl Main {
             now_unix: self.now_unix,
             news: &self.news,
             pictures: self.shelf(),
+            backdrops: &self.backdrops,
             frosts: &self.news_frosts,
             loading: &self.news_loading,
             failed: &self.news_failed,
@@ -7281,6 +7438,11 @@ impl Main {
 
     fn community_view(&self, person_only: bool) -> Option<Element<'_, Message>> {
         let catalog = self.community.as_ref()?;
+        if person_only && self.community_reading.is_none()
+            && (self.community_person.is_none() || !(self.person_fade.value() || self.person_fade.is_animating(self.now)))
+        {
+            return None;
+        }
         let ground = self.community_ground(catalog, person_only);
         if person_only {
             let mut layers: Vec<Element<'_, Message>> = Vec::new();
@@ -7319,6 +7481,14 @@ impl Main {
 
     fn settings_view(&self) -> Element<'_, Message> {
         let ground = prefs::Ground {
+            page: self.prefs_page,
+            previous: self.prefs_previous,
+            menu: self.prefs_menu.as_ref(),
+            query: &self.prefs_query,
+            preview_frame: self.sample.frame.as_ref(),
+            preview_failed: self.sample.failed,
+            preview_title: self.sample.title.as_deref(),
+            width: self.width,
             analyzing_folder: self.analyzing_folder,
             words: &self.words,
             settings: &self.settings,
@@ -7369,34 +7539,128 @@ impl Main {
             share_replays: self.sharing.replays.as_ref(),
         };
         let body: Element<'_, Message> = Element::from(prefs::view(&ground)).map(Message::Prefs);
-        self.sided_unless(self.settings_entries(), body, 1.0, false)
+        self.sided_unless(self.settings_entries(), body, 1.0, self.prefs_page != prefs::Page::All)
     }
 
     fn prefs(&mut self, message: prefs::Message) -> Task<Message> {
         use prefs::Message as P;
+        self.prefs_menu = None;
         let keep = |settings: &Settings| {
             let _ = settings.save();
         };
         match message {
-            P::Side(side) => {
-                let order = |side: Side| match side {
-                    Side::App => 0,
-                    Side::Bot => 1,
-                };
-                if side != self.side {
-                    self.side_swap = if order(side) > order(self.side) { 1.0 } else { -1.0 };
-                    self.side_fade = Animation::new(false).duration(TAB_FADE).easing(crate::motion::CURVE).go(true, Instant::now());
+            P::Menu(menu) => {
+                self.prefs_menu = menu;
+                Task::none()
+            }
+            P::ResetPage => {
+                let d = Settings::default();
+                match self.prefs_page {
+                    prefs::Page::General => {
+                        self.remember_mark("close-to-tray", d.close_to_tray);
+                        self.remember_mark("pause", d.pause_unfocused);
+                        self.settings.start_page = d.start_page;
+                        self.settings.close_to_tray = d.close_to_tray;
+                        self.settings.pause_unfocused = d.pause_unfocused;
+                        self.settings.preview_updates = d.preview_updates;
+                        self.scale_draft = None;
+                        let scale = self.prefs(P::AutoScale(true));
+                        return Task::batch([scale, self.prefs(P::PickLang(d.lang))]);
+                    }
+                    prefs::Page::Skins => {
+                        for id in ["skin-replays", "skin-watch", "skin-export", "skin-cursor"] {
+                            self.remember_mark(id, true);
+                        }
+                        self.remember_mark("skin-sounds", d.skin_sounds);
+                        let trail = crate::settings::Effect::CursorTrail;
+                        self.remember_mark(trail.tag(), d.effect(trail));
+                        self.settings.skin_replays = true;
+                        self.settings.skin_watch = true;
+                        self.settings.skin_export = true;
+                        self.settings.skin_cursor = true;
+                        self.settings.skin_sounds = d.skin_sounds;
+                        self.settings.set_effect(crate::settings::Effect::CursorTrail, d.effect(crate::settings::Effect::CursorTrail));
+                        keep(&self.settings);
+                        return self.prefs(P::Skin(None));
+                    }
+                    prefs::Page::Render => {
+                        self.remember_mark("render-gpu", d.render_gpu);
+                        self.remember_mark("export-audio", true);
+                        self.settings.render_height = d.render_height;
+                        self.settings.render_fps = d.render_fps;
+                        self.settings.render_crf = d.render_crf;
+                        self.settings.render_gpu = d.render_gpu;
+                        self.settings.export_audio = true;
+                        self.settings.renders_dir = None;
+                    }
+                    _ => return Task::none(),
                 }
-                self.side = side;
-                let name = match side {
-                    Side::App => "app",
-                    Side::Bot => "bot",
-                };
-                if self.settings.settings_tab != name {
-                    self.settings.settings_tab = name.to_owned();
+                keep(&self.settings);
+                Task::none()
+            }
+            P::Startup(page) => {
+                self.settings.start_page = page;
+                keep(&self.settings);
+                Task::none()
+            }
+            P::PreviewUpdates(on) => {
+                self.settings.preview_updates = on;
+                keep(&self.settings);
+                self.check_update()
+            }
+            P::SkinReplays(on) => {
+                self.remember_mark("skin-replays", on);
+                self.settings.skin_replays = on;
+                keep(&self.settings);
+                self.skin_again()
+            }
+            P::SkinWatch(on) => {
+                self.remember_mark("skin-watch", on);
+                self.settings.skin_watch = on;
+                keep(&self.settings);
+                Task::none()
+            }
+            P::SkinExport(on) => {
+                self.remember_mark("skin-export", on);
+                self.settings.skin_export = on;
+                keep(&self.settings);
+                Task::none()
+            }
+            P::SkinCursor(on) => {
+                self.remember_mark("skin-cursor", on);
+                self.settings.skin_cursor = on;
+                keep(&self.settings);
+                Task::none()
+            }
+            P::ExportAudio(on) => {
+                self.remember_mark("export-audio", on);
+                self.settings.export_audio = on;
+                keep(&self.settings);
+                Task::none()
+            }
+            P::Search(query) => {
+                self.prefs_query = query;
+                Task::none()
+            }
+            P::SignIn => self.update(Message::SignIn),
+            P::Side(side) => self.prefs(P::Page(match side {
+                Side::App => prefs::Page::General,
+                Side::Bot => prefs::Page::Account,
+            })),
+            P::Page(page) => {
+                self.prefs_query.clear();
+                if self.prefs_page != page {
+                    self.prefs_previous = Some(self.prefs_page);
+                    self.side_fade = Animation::new(false).duration(OVERLAY_FADE)
+                        .easing(crate::motion::CURVE).go(true, Instant::now());
+                }
+                self.prefs_page = page;
+                self.side = page.side();
+                if self.settings.settings_tab != page.tag() {
+                    self.settings.settings_tab = page.tag().to_owned();
                     keep(&self.settings);
                 }
-                if side == Side::Bot {
+                if page == prefs::Page::Worker {
                     return self.farm_task();
                 }
                 Task::none()
@@ -8292,41 +8556,24 @@ pub fn backdrop_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
 
 const PICTURE_LANES: usize = 6;
 
-fn warm_pictures() -> Task<Message> {
-    ui::in_thread(|| {
-        std::thread::sleep(Duration::from_secs(2));
-        let mut wanted: Vec<(String, u32)> = Vec::new();
-        if let Some(kept) = crate::community::wire::load() {
-            wanted.extend(crate::community::Catalog::from_wire(kept).pictures_with(usize::MAX));
-        }
-        let news = crate::news::News::load();
-        wanted.extend(news.stories.iter().filter_map(|story| story.image.clone()).map(|url| (url, 0)));
-        wanted.extend(news.posts.iter().filter_map(|post| post.cover().map(str::to_owned)).map(|url| (url, 0)));
-        for card in [crate::community::wire::load_card(), crate::osu_profile::load()].into_iter().flatten() {
-            wanted.extend(card.pictures());
-        }
-        let mut urls: Vec<String> = Vec::new();
-        for (key, _) in wanted {
-            let url = crate::community::fetched(&key).to_owned();
-            if !url.is_empty() && !urls.contains(&url) {
-                urls.push(url);
-            }
-        }
-        let mut lanes: Vec<Vec<String>> = vec![Vec::new(); 4];
-        for (at, url) in urls.into_iter().enumerate() {
-            lanes[at % 4].push(url);
-        }
-        std::thread::scope(|scope| {
-            for lane in &lanes {
-                scope.spawn(move || {
-                    for url in lane {
-                        let _ = crate::news::picture(url);
-                    }
-                });
-            }
-        });
+#[derive(Debug, Clone)]
+pub struct CommunityCache {
+    catalog: Option<(Option<i64>, crate::community::Catalog)>,
+    news: crate::news::News,
+    card: Option<crate::community::wire::Card>,
+    osu: Option<crate::community::wire::Card>,
+}
+
+fn load_community_cache(epoch: u64, chat: Option<i64>) -> Task<Message> {
+    ui::in_thread(move || {
+        let catalog = crate::community::wire::load().map(|saved| (saved.at, crate::community::Catalog::from_wire(saved)));
+        Message::CommunityCache(epoch, chat, Box::new(CommunityCache {
+            catalog,
+            news: crate::news::News::load(),
+            card: crate::community::wire::load_card(),
+            osu: crate::osu_profile::load(),
+        }))
     })
-    .discard()
 }
 
 fn flag_bytes(code: &str, url: &str) -> Option<Vec<u8>> {

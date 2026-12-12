@@ -362,6 +362,7 @@ pub struct Ground<'a> {
     pub compare_query: &'a str,
     pub news: &'a News,
     pub pictures: Shelf<'a>,
+    pub(crate) backdrops: &'a crate::dossier::Backdrops,
     pub frosts: &'a HashMap<String, Frost>,
     pub loading: &'a std::collections::HashSet<String>,
     pub failed: &'a std::collections::HashSet<String>,
@@ -1284,20 +1285,11 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     .padding([10, 14])
     .style(ui::button_faded(ui::calm(theme::row(ground.people_orders_open))))
     .on_press(Message::PeopleOrders(!ground.people_orders_open));
-    let orders = ground.people_orders_open.then(|| -> Element<'a, Message> {
-        let list = column(PeopleOrder::ALL.iter().map(|order| {
-            let on = ground.people_order == *order;
-            button(text(w.t(order.key())).font(theme::SANS_SEMI).size(14.0).color(ui::faded(if on { INK } else { MUTED })))
-                .padding([9, 14])
-                .width(Length::Fill)
-                .style(ui::button_faded(theme::row(on)))
-                .on_press(Message::PeopleOrder(*order))
-                .into()
-        }))
-        .spacing(2);
-        container(list).padding(6).width(240).style(ui::box_faded(theme::slab)).into()
-    });
-    let order_button = ui::under_leaning(order_button, orders, Message::PeopleOrders(false), ui::Lean::Right, 6.0);
+    let order_button = crate::dropdown::choices(
+        order_button.into(),
+        PeopleOrder::ALL.iter().map(|&order| (w.t(order.key()), ground.people_order == order, Message::PeopleOrder(order))),
+        240., None, Message::PeopleOrders(false), ground.people_orders_open,
+    );
     let search_wide = (ground.width - 780.0).clamp(160.0, 300.0);
     let head = row![tabs, ui::grow(), container(search).width(search_wide), order_button].spacing(16).align_y(iced::Center);
 
@@ -2258,20 +2250,11 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     .padding([10, 14])
     .style(ui::button_faded(ui::calm(theme::row(ground.title_orders_open))))
     .on_press(Message::TitleOrders(!ground.title_orders_open));
-    let orders = ground.title_orders_open.then(|| -> Element<'a, Message> {
-        let list = column(TitleSort::ALL.iter().map(|order| {
-            let on = ground.title_sort == *order;
-            button(text(w.t(order.key())).font(theme::SANS_SEMI).size(14.0).color(ui::faded(if on { INK } else { MUTED })))
-                .padding([9, 14])
-                .width(Length::Fill)
-                .style(ui::button_faded(theme::row(on)))
-                .on_press(Message::TitleSort(*order))
-                .into()
-        }))
-        .spacing(2);
-        container(list).padding(6).width(240).style(ui::box_faded(theme::slab)).into()
-    });
-    let order_button = ui::under_leaning(order_button, orders, Message::TitleOrders(false), ui::Lean::Right, 6.0);
+    let order_button = crate::dropdown::choices(
+        order_button.into(),
+        TitleSort::ALL.iter().map(|&order| (w.t(order.key()), ground.title_sort == order, Message::TitleSort(order))),
+        240., None, Message::TitleOrders(false), ground.title_orders_open,
+    );
 
     let bar = row![filters, ui::grow(), order_button].spacing(12).align_y(iced::Center);
     let mut list = column![bar].spacing(22).width(Length::Fill);
@@ -2378,7 +2361,7 @@ pub(crate) fn profile_panel<'a>(ground: &Ground<'a>, at: usize) -> Element<'a, M
         let head = row![status, ui::grow(), close].spacing(10).align_y(iced::Center);
         let cover = crate::dossier::cover_of(ground, whose.person, &whose.card);
         let page = container(column![head, crate::dossier::columns(ground, &whose, wide - 44.0, ground.person_t)].spacing(10)).padding(Padding { top: 12.0, right: 22.0, bottom: 16.0, left: 22.0 }).width(Length::Fill).height(Length::Fill).into();
-        crate::dossier::backdropped(cover, wide, 20.0, page)
+        crate::dossier::backdropped(ground.backdrops, ground.pictures.watch.is_none(), cover, wide, 20.0, page)
     });
     let mut look = stage_look();
     look.veil = Color::TRANSPARENT;

@@ -560,54 +560,101 @@ fn years(words: &crate::lang::Words, joined: i64, now: i64) -> Option<String> {
     })
 }
 
-fn backdrop_picture(handle: &iced::widget::image::Handle, wide: f32, round: f32) -> Option<iced::widget::image::Handle> {
-    use iced::widget::image::Handle;
-    type Key = (iced::advanced::image::Id, u32, u32);
-    thread_local! { static BACKDROPS: std::cell::RefCell<Vec<(Key, Handle)>> = const { std::cell::RefCell::new(Vec::new()) }; }
-    let width = (wide.max(1.0) / 2.0).round().max(1.0) as u32;
-    let height = (width as f32 * BACKDROP_SHAPE).round().max(1.0) as u32;
-    let key = (handle.id(), width, round as u32);
-    BACKDROPS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((_, picture)) = cache.iter().find(|(old, _)| *old == key) { return Some(picture.clone()); }
-        let source = match handle {
-            Handle::Rgba { width, height, pixels, .. } => image::RgbaImage::from_raw(*width, *height, pixels.to_vec()),
-            Handle::Bytes(_, bytes) => image::load_from_memory(bytes).ok().map(|image| image.to_rgba8()),
-            Handle::Path(_, path) => image::open(path).ok().map(|image| image.to_rgba8()),
-        }.filter(|image| image.width() > 0 && image.height() > 0)?;
-        let filled = image::DynamicImage::ImageRgba8(source).resize_to_fill(width, height, image::imageops::FilterType::Triangle).to_rgba8();
-        let soft = image::imageops::blur(&filled, BACKDROP_SOFT);
-        let base = theme::SLAB_SOLID;
-        let count = (soft.width() * soft.height()).max(1) as f32;
-        let bright = soft.pixels().map(|p| 0.2126 * f32::from(p.0[0]) + 0.7152 * f32::from(p.0[1]) + 0.0722 * f32::from(p.0[2])).sum::<f32>() / count;
-        let middle = (1.0 - BACKDROP_BRIGHT / bright.max(1.0)).clamp(BACKDROP_SHADE_LEAST, BACKDROP_SHADE_MOST);
-        let mut pixels = image::RgbaImage::new(width, height);
-        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-            let t = (y as f32 + 0.5) / height as f32;
-            let fade = 1.0 - (1.0 - BACKDROP_FOOT) * { let u = t.clamp(0.0, 1.0); u * u * (3.0 - 2.0 * u) };
-            let fade = if round > 0.0 {
-                fade
-            } else {
-                let across = (x as f32 + 0.5) / width as f32;
-                let sides = (across.min(1.0 - across) / BACKDROP_SIDES).clamp(0.0, 1.0);
-                fade * sides * sides * (3.0 - 2.0 * sides) * (t / BACKDROP_TOP).clamp(0.0, 1.0)
-            };
-            let art = soft.get_pixel(x, y).0;
-            let (cx, cy) = ((x as f32 + 0.5) / width as f32 * 2.0 - 1.0, t * 2.0 - 1.0);
-            let far = (((cx * cx + cy * cy).sqrt() / std::f32::consts::SQRT_2 - 0.4) / 0.6).clamp(0.0, 1.0);
-            let shade = middle + (1.0 - middle) * BACKDROP_EDGE * far * far * (3.0 - 2.0 * far);
-            *pixel = image::Rgba([
-                (art[0] as f32 * (1.0 - shade) + base.r * 255.0 * shade) as u8,
-                (art[1] as f32 * (1.0 - shade) + base.g * 255.0 * shade) as u8,
-                (art[2] as f32 * (1.0 - shade) + base.b * 255.0 * shade) as u8,
-                (255.0 * fade).round() as u8,
-            ]);
+type CoverImage = iced::widget::image::Handle;
+pub type CoverKey = (iced::advanced::image::Id, u32, bool);
+
+#[derive(Default, Clone)]
+pub(crate) struct Backdrops {
+    ready: std::cell::RefCell<Vec<(CoverKey, Option<CoverImage>)>>,
+    pending: std::cell::RefCell<Vec<(CoverKey, CoverImage)>>,
+    active: Option<CoverKey>,
+}
+
+impl Backdrops {
+    fn picture(&self, handle: &CoverImage, wide: f32, round: f32, gallery: bool) -> Option<CoverImage> {
+        let key = (handle.id(), (wide / 2.).round().max(1.) as u32, round > 0.);
+        if let Some((_, picture)) = self.ready.borrow().iter().find(|(k, _)| *k == key) {
+            return picture.clone();
         }
-        let picture = Handle::from_rgba(width, height, pixels.into_raw());
-        if cache.len() >= 8 { cache.remove(0); }
-        cache.push((key, picture.clone()));
-        Some(picture)
-    })
+        // Static snapshots have no event loop to deliver the finished image.
+        if gallery {
+            let picture = backdrop_picture(handle, wide, round);
+            self.remember(key, picture.clone());
+            return picture;
+        }
+        if self.active != Some(key) {
+            let mut queue = self.pending.borrow_mut();
+            if !queue.iter().any(|(k, _)| *k == key) {
+                if queue.len() == 2 { queue.remove(0); }
+                queue.push((key, handle.clone()));
+            }
+        }
+        None
+    }
+
+    fn remember(&self, key: CoverKey, picture: Option<CoverImage>) {
+        let mut ready = self.ready.borrow_mut();
+        if ready.len() >= 8 { ready.remove(0); }
+        ready.push((key, picture));
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.active.is_none() && !self.pending.borrow().is_empty()
+    }
+
+    pub(crate) fn next(&mut self) -> Option<impl FnOnce() -> (CoverKey, Option<CoverImage>) + Send + 'static> {
+        if self.active.is_some() { return None; }
+        let (key, handle) = self.pending.get_mut().pop()?;
+        self.active = Some(key);
+        Some(move || (key, backdrop_picture(&handle, key.1 as f32 * 2., if key.2 { 1. } else { 0. })))
+    }
+
+    pub(crate) fn finish(&mut self, key: CoverKey, picture: Option<CoverImage>) {
+        if self.active == Some(key) {
+            self.active = None;
+            self.remember(key, picture);
+        }
+    }
+}
+
+fn backdrop_picture(handle: &CoverImage, wide: f32, round: f32) -> Option<CoverImage> {
+    use iced::widget::image::Handle;
+    let width = (wide / 2.).round().max(1.) as u32;
+    let height = (width as f32 * BACKDROP_SHAPE).round().max(1.0) as u32;
+    let source = match handle {
+        Handle::Rgba { width, height, pixels, .. } => image::RgbaImage::from_raw(*width, *height, pixels.to_vec()),
+        Handle::Bytes(_, bytes) => image::load_from_memory(bytes).ok().map(|image| image.to_rgba8()),
+        Handle::Path(_, path) => image::open(path).ok().map(|image| image.to_rgba8()),
+    }.filter(|image| image.width() > 0 && image.height() > 0)?;
+    let filled = image::DynamicImage::ImageRgba8(source).resize_to_fill(width, height, image::imageops::FilterType::Triangle).to_rgba8();
+    let soft = image::imageops::blur(&filled, BACKDROP_SOFT);
+    let base = theme::SLAB_SOLID;
+    let count = (soft.width() * soft.height()).max(1) as f32;
+    let bright = soft.pixels().map(|p| 0.2126 * f32::from(p.0[0]) + 0.7152 * f32::from(p.0[1]) + 0.0722 * f32::from(p.0[2])).sum::<f32>() / count;
+    let middle = (1.0 - BACKDROP_BRIGHT / bright.max(1.0)).clamp(BACKDROP_SHADE_LEAST, BACKDROP_SHADE_MOST);
+    let mut pixels = image::RgbaImage::new(width, height);
+    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+        let t = (y as f32 + 0.5) / height as f32;
+        let fade = 1.0 - (1.0 - BACKDROP_FOOT) * { let u = t.clamp(0.0, 1.0); u * u * (3.0 - 2.0 * u) };
+        let fade = if round > 0.0 {
+            fade
+        } else {
+            let across = (x as f32 + 0.5) / width as f32;
+            let sides = (across.min(1.0 - across) / BACKDROP_SIDES).clamp(0.0, 1.0);
+            fade * sides * sides * (3.0 - 2.0 * sides) * (t / BACKDROP_TOP).clamp(0.0, 1.0)
+        };
+        let art = soft.get_pixel(x, y).0;
+        let (cx, cy) = ((x as f32 + 0.5) / width as f32 * 2.0 - 1.0, t * 2.0 - 1.0);
+        let far = (((cx * cx + cy * cy).sqrt() / std::f32::consts::SQRT_2 - 0.4) / 0.6).clamp(0.0, 1.0);
+        let shade = middle + (1.0 - middle) * BACKDROP_EDGE * far * far * (3.0 - 2.0 * far);
+        *pixel = image::Rgba([
+            (art[0] as f32 * (1.0 - shade) + base.r * 255.0 * shade) as u8,
+            (art[1] as f32 * (1.0 - shade) + base.g * 255.0 * shade) as u8,
+            (art[2] as f32 * (1.0 - shade) + base.b * 255.0 * shade) as u8,
+            (255.0 * fade).round() as u8,
+        ]);
+    }
+    Some(Handle::from_rgba(width, height, pixels.into_raw()))
 }
 
 const WINDOW_STEP: f32 = 320.0;
@@ -631,12 +678,12 @@ pub fn cover_of<'a>(ground: &Ground<'a>, person: &crate::community::Person, card
         .or_else(|| ground.catalog.me.as_ref().filter(|_| person.you).and_then(|me| ground.pictures.get(&me.person.cover)))
 }
 
-pub fn window_backdrop(handle: &iced::widget::image::Handle, wide: f32) -> Option<iced::widget::image::Handle> {
-    backdrop_picture(handle, (wide / WINDOW_STEP).ceil().max(1.0) * WINDOW_STEP, 1.0)
+pub(crate) fn window_backdrop(cache: &Backdrops, gallery: bool, handle: &iced::widget::image::Handle, wide: f32) -> Option<iced::widget::image::Handle> {
+    cache.picture(handle, (wide / WINDOW_STEP).ceil().max(1.0) * WINDOW_STEP, 1.0, gallery)
 }
 
-pub fn backdropped<'a>(cover: Option<&iced::widget::image::Handle>, wide: f32, round: f32, page: Element<'a, Message>) -> Element<'a, Message> {
-    let Some(picture) = cover.and_then(|cover| backdrop_picture(cover, wide, round)) else {
+pub(crate) fn backdropped<'a>(cache: &Backdrops, gallery: bool, cover: Option<&iced::widget::image::Handle>, wide: f32, round: f32, page: Element<'a, Message>) -> Element<'a, Message> {
+    let Some(picture) = cover.and_then(|cover| cache.picture(cover, wide, round, gallery)) else {
         return page;
     };
     let back = iced::widget::image(picture)
@@ -1518,6 +1565,27 @@ mod chart_tests {
             assert!(light(x, 21) < 100, "the top corner at {x} is rounded");
             assert!(light(x, 138) > 600, "the bottom corner at {x} stays square");
         }
+    }
+
+    #[test]
+    fn profile_covers_are_prepared_once_and_never_appear_on_another_player() {
+        let mut cache = Backdrops::default();
+        let cover = |c| CoverImage::from_rgba(16, 16, vec![c; 16 * 16 * 4]);
+        let (one, two) = (cover(100), cover(200));
+        assert!(cache.picture(&one, 120., 20., false).is_none());
+        assert!(cache.waiting());
+        let work = cache.next().unwrap();
+        assert!(cache.picture(&one, 120., 20., false).is_none());
+        assert!(cache.picture(&two, 120., 20., false).is_none());
+        assert!(cache.next().is_none());
+        let (key, picture) = work();
+        cache.finish(key, picture);
+        assert!(cache.picture(&one, 120., 20., false).is_some());
+        assert!(cache.picture(&two, 120., 20., false).is_none());
+        let (key, picture) = cache.next().unwrap()();
+        cache.finish(key, picture);
+        assert!(!cache.waiting());
+        assert!(cache.picture(&two, 120., 20., false).is_some());
     }
 
     #[test]

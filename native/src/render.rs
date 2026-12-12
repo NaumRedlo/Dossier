@@ -61,7 +61,7 @@ const PACE_FRAMES: f64 = 30.0;
 const STRAIN_SECTIONS: usize = 110;
 const STRAIN_REACH: usize = 3;
 
-fn pace_of(text: &str, state: &dossier_sim::GameState, mods: u32) -> Vec<(f64, f32)> {
+pub(crate) fn pace_of(text: &str, state: &dossier_sim::GameState, mods: u32) -> Vec<(f64, f32)> {
     let Some(judge) = state.judge() else {
         return Vec::new();
     };
@@ -131,7 +131,7 @@ fn classic_of(standardised: u64, objects: usize) -> u64 {
     ((objects * objects * 32.57 + 100_000.0) * standardised as f64 / 1_000_000.0).round() as u64
 }
 
-fn strains_of(state: &dossier_sim::GameState) -> (Vec<f32>, (f64, f64)) {
+pub(crate) fn strains_of(state: &dossier_sim::GameState) -> (Vec<f32>, (f64, f64)) {
     let objects = &state.timeline().objects;
     let (Some(first), Some(last)) = (objects.first(), objects.last()) else {
         return (Vec::new(), (0.0, 0.0));
@@ -194,6 +194,7 @@ pub fn encoder_for(ffmpeg: &str, gpu: bool) -> video::Encoder {
 pub struct Play {
     pub hud: bool,
     pub cursor_grows: bool,
+    pub hide_cursor: bool,
     pub dim: u32,
     pub blur: u32,
     pub map_sounds: bool,
@@ -219,6 +220,7 @@ impl Default for Play {
         Play {
             hud: true,
             cursor_grows: false,
+            hide_cursor: false,
             dim: 82,
             blur: 100,
             map_sounds: true,
@@ -246,6 +248,7 @@ impl Play {
         Play {
             hud: settings.hud,
             cursor_grows: settings.cursor_grows,
+            hide_cursor: !settings.skin_cursor,
             dim: (settings.background_dim * 100.0).round() as u32,
             blur: (settings.background_blur * 100.0).round() as u32,
             map_sounds: settings.map_sounds,
@@ -277,7 +280,7 @@ impl Play {
         skin.error_bar = self.error_meter;
         skin.unstable_rate = self.unstable_rate;
         skin.show_300 = self.show_300;
-        skin.cursor_scale = self.cursor_size.clamp(40, 200) as f32 / 100.0;
+        skin.cursor_scale = if self.hide_cursor { 0.0 } else { self.cursor_size.clamp(40, 200) as f32 / 100.0 };
         skin.meter_scale = self.meter_size.clamp(50, 300) as f32 / 100.0;
     }
 }

@@ -37,13 +37,21 @@ fn main() {
     let backdrop = dossier_native::ui::backdrop_handle();
 
     let mut rows = Vec::new();
+    let community = std::env::args().nth(3).as_deref() == Some("community");
     for (name, mut main) in gallery::main_states(Lang::Ru) {
+        if community && !matches!(name.as_str(), "main-community-feed" | "main-community-person" | "main-community-profile-cover") {
+            continue;
+        }
         let (mut tick, mut view, mut layout, mut draw, mut open, mut present) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let start = main.now;
         let mut cache = Cache::default();
         for round in 0..=rounds + 2 {
             let took = Instant::now();
             let _ = main.update(Message::Tick(start + Duration::from_millis(16 * (round as u64 + 1))));
+            if community && name == "main-community-feed" {
+                let offset = 120.0 + (round % 25) as f32 * 4.0;
+                let _ = main.update(Message::Community(dossier_native::community_screen::Message::FeedScrolled(offset)));
+            }
             let ticked = took.elapsed();
             let took = Instant::now();
             let element = gallery::main_frame(&main, &backdrop);

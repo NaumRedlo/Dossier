@@ -120,11 +120,15 @@ pub fn platform() -> Option<&'static str> {
 }
 
 pub fn newest(json: &str, current: &str, platform: &str) -> Result<Option<Release>, String> {
+    newest_in(json, current, platform, true)
+}
+
+fn newest_in(json: &str, current: &str, platform: &str, preview: bool) -> Result<Option<Release>, String> {
     let list: Vec<Wire> = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let now = version(current).unwrap_or((0, 0, 0));
     let best = list
         .into_iter()
-        .filter(|release| !release.draft)
+        .filter(|release| !release.draft && (preview || !release.prerelease))
         .filter_map(|release| {
             let at = version(&release.tag_name)?;
             let shown = format!("{}.{}.{}", at.0, at.1, at.2);
@@ -159,6 +163,10 @@ fn client(patience: Duration) -> Result<reqwest::blocking::Client, String> {
 }
 
 pub fn check() -> Result<Option<Release>, String> {
+    check_channel(true)
+}
+
+pub fn check_channel(preview: bool) -> Result<Option<Release>, String> {
     let platform = platform().ok_or("no build for this system")?;
     let text = client(Duration::from_secs(30))?
         .get(LIST)
@@ -169,7 +177,7 @@ pub fn check() -> Result<Option<Release>, String> {
         .map_err(|e| e.to_string())?
         .text()
         .map_err(|e| e.to_string())?;
-    newest(&text, crate::bot::BUILD, platform)
+    newest_in(&text, crate::bot::BUILD, platform, preview)
 }
 
 pub fn place() -> Place {
@@ -510,6 +518,14 @@ mod tests {
         {"tag_name": "v0.89.4", "prerelease": true, "html_url": "o", "assets": [
             {"name": "dossier-0.89.4-windows-x64.zip", "browser_download_url": "https://x/o.zip", "size": 5}]}
     ]"#;
+
+    #[test]
+    fn stable_channel_skips_preview_builds() {
+        let stable = newest_in(LISTED, "0.89.5", "windows-x64", false).unwrap().unwrap();
+        assert_eq!(stable.version, "0.90.0");
+        assert!(!stable.pre);
+        assert!(newest_in(LISTED, "0.90.0", "windows-x64", false).unwrap().is_none());
+    }
 
     #[test]
     fn the_newest_release_with_this_system_and_its_checksums_is_offered_pre_releases_included() {

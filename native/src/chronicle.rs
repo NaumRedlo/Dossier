@@ -798,7 +798,10 @@ fn can_draw(ground: &Ground<'_>, event: &Event<'_>) -> bool {
 
 fn at_the_top<'a>(ground: &Ground<'a>, (at, full): (f32, f32), build: &dyn Fn() -> Element<'a, Message>) -> Element<'a, Message> {
     let reach = (ground.feed_offset / ui::TOP_FADE_ONSET).clamp(0.0, 1.0);
-    ui::top_faded(at, full, reach, |alpha| if alpha < 1.0 { ui::fading(alpha, build) } else { build() })
+    // A feed row can contain a whole score table. Fade it as one widget
+    // instead of laying out a separate copy for each pixel at the edge.
+    let visible = ((at + full) / ui::TOP_FADE).clamp(0.0, 1.0);
+    ui::appearing(1.0 - reach * (1.0 - visible).powi(2), build)
 }
 
 const DAY_DIVIDER_EST: f32 = 36.0;

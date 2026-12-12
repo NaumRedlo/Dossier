@@ -744,6 +744,7 @@ fn round_status<'a>(w: &Words, state: &State, duel: &Duel, _now: i64) -> Element
     match duel.state.as_str() {
         "ROUND_SETUP" | "WAITING_READY" | "STARTING" => {
             let heading = match duel.state.as_str() {
+                "STARTING" | "WAITING_READY" if duel.client == crate::duels::Client::Lazer => "duels-lazer-start",
                 "STARTING" => "duels-starting",
                 _ if ready => "duels-ready-asked",
                 _ => "duels-preparing",
@@ -1537,6 +1538,7 @@ pub fn turn_label(w: &Words, state: &State, duel: &Duel) -> (String, Color, bool
                 None => (w.t("duels-pool-ready"), GOOD, false),
             }
         }
+        Phase::Ready if duel.client == crate::duels::Client::Lazer => (w.t("duels-lazer-start"), INK, true),
         Phase::Ready if duel.actions.iter().any(|action| action == "ready") => (w.t("duels-ready-asked"), side_colour(mine.as_deref().unwrap_or("A")), true),
         Phase::Ready => (w.t("duels-preparing"), MUTED, false),
         Phase::Recovery => (w.t("duels-recovering"), MUTED, false),

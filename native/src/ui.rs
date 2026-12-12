@@ -158,7 +158,8 @@ pub fn fade() -> f32 {
 }
 
 pub fn elapsed(last: &mut Option<std::time::Instant>, now: std::time::Instant) -> f32 {
-    let dt = last.map_or(1.0 / 60.0, |was| now.saturating_duration_since(was).as_secs_f32()).min(1.0 / 30.0);
+    // Keep easing on wall time through a missed frame, but bound long pauses.
+    let dt = last.map_or(1.0 / 60.0, |was| now.saturating_duration_since(was).as_secs_f32()).min(0.1);
     *last = Some(now);
     dt
 }
@@ -170,6 +171,15 @@ pub fn toward(value: f32, target: f32, per_sixtieth: f32, dt: f32) -> f32 {
 #[cfg(test)]
 mod easing {
     use super::toward;
+
+    #[test]
+    fn a_missed_frame_does_not_stretch_the_animation() {
+        let start = std::time::Instant::now();
+        let mut last = Some(start);
+        let dt = super::elapsed(&mut last, start + std::time::Duration::from_millis(75));
+        let steady = (0..9).fold(0., |v, _| toward(v, 1., 0.28, 1. / 120.));
+        assert!((toward(0., 1., 0.28, dt) - steady).abs() < 1e-4);
+    }
 
     #[test]
     fn easing_is_the_same_at_sixty_and_a_hundred_and_twenty_frames() {
@@ -691,24 +701,23 @@ pub fn scene_top(handle: &image::Handle) -> Option<Color> {
     })
 }
 
-pub const BACKDROP_TOP: Color = Color::from_rgb(0.149, 0.035, 0.059);
+pub const BACKDROP_TOP: Color = Color::from_rgb8(14, 11, 18);
 
 pub fn backdrop_pixels() -> Vec<u8> {
     let (w, h) = BACKDROP;
-    let stops: [(f32, [f32; 3]); 5] = [
-        (0.0, [0x3a as f32, 0x10 as f32, 0x15 as f32]),
-        (0.30, [0x26 as f32, 0x09 as f32, 0x0f as f32]),
-        (0.55, [0x17 as f32, 0x07 as f32, 0x0b as f32]),
-        (0.78, [0x0d as f32, 0x05 as f32, 0x08 as f32]),
-        (1.0, [0x07 as f32, 0x03 as f32, 0x04 as f32]),
+    let stops: [(f32, [f32; 3]); 4] = [
+        (0.0, [17., 10., 18.]),
+        (0.35, [12., 11., 18.]),
+        (0.68, [23., 21., 34.]),
+        (1.0, [34., 17., 28.]),
     ];
+    let (dx, dy) = (1.95_f32.sin(), -1.95_f32.cos());
+    let span = dx * (w - 1) as f32 + dy * (h - 1) as f32;
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
-            let dx = (x as f32 / w as f32 - 0.5) / 1.15;
-            let dy = (y as f32 / h as f32 + 0.18) / 0.95;
-            let t = (dx * dx + dy * dy).sqrt().min(1.0);
-            let mut colour = stops[4].1;
+            let t = (x as f32 * dx + y as f32 * dy) / span;
+            let mut colour = stops[3].1;
             for pair in stops.windows(2) {
                 let (a, ca) = pair[0];
                 let (b, cb) = pair[1];
@@ -2549,7 +2558,7 @@ impl<Message> canvas::Program<Message> for Disc {
         let mut frame = Frame::new(renderer, bounds.size());
         let side = bounds.width.min(bounds.height);
         let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let radius = (side / 2.0 - 0.5).max(1.0);
+        let radius = (side / 2.0 - 1.25).max(1.0);
         let disc = Path::circle(centre, radius);
         if self.hatched {
             frame.fill(&disc, self.dimmed(Color::from_rgba(0.08, 0.035, 0.047, 0.9)));
@@ -2617,7 +2626,7 @@ impl<Message> canvas::Program<Message> for Ring {
         if self.alpha > 0.01 {
             let side = bounds.width.min(bounds.height);
             let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-            let ring = Path::circle(centre, (side / 2.0 - 1.5).max(1.0));
+            let ring = Path::circle(centre, (side / 2.0 - 2.0).max(1.0));
             frame.stroke(&ring, Stroke::default().with_width(2.0).with_color(faded(Color { a: 0.55 * self.alpha, ..ACCENT })));
         }
         vec![frame.into_geometry()]
@@ -2896,8 +2905,8 @@ impl<Message> canvas::Program<Message> for Mark {
             b: ground.b + (ACCENT.b - ground.b) * k,
             a: ground.a + (ACCENT.a - ground.a) * k,
         };
-        frame.fill(&Path::circle(centre, side / 2.0), dim(colour, self.alpha));
-        frame.stroke(&Path::circle(centre, side / 2.0 - 0.5), Stroke::default().with_width(1.0).with_color(dim(Color::from_rgba(1.0, 1.0, 1.0, 0.08 * (1.0 - k)), self.alpha)));
+        frame.fill(&Path::circle(centre, (side / 2.0 - 0.75).max(0.)), dim(colour, self.alpha));
+        frame.stroke(&Path::circle(centre, (side / 2.0 - 1.25).max(0.)), Stroke::default().with_width(1.0).with_color(dim(Color::from_rgba(1.0, 1.0, 1.0, 0.08 * (1.0 - k)), self.alpha)));
         if self.glyph.is_empty() {
             let r = side * 0.3;
             let stroke = |width: f32, colour: Color| {
@@ -2963,21 +2972,16 @@ impl<Message> canvas::Program<Message> for Track {
         let mut frame = Frame::new(renderer, bounds.size());
         let k = self.k.clamp(0.0, 1.0);
         let high = bounds.height;
-        let off = Color::from_rgba(0.0, 0.0, 0.0, 0.45);
-        let lane = Color {
-            r: off.r + (ACCENT.r - off.r) * k,
-            g: off.g + (ACCENT.g - off.g) * k,
-            b: off.b + (ACCENT.b - off.b) * k,
-            a: off.a + (0.92 - off.a) * k,
-        };
-        let inset = 1.0;
-        let body = Path::rounded_rectangle(Point::new(inset, inset), Size::new(bounds.width - 2.0 * inset, high - 2.0 * inset), (high / 2.0 - inset).into());
+        let lane = mix(Color::from_rgb8(80, 68, 75), ACCENT, k);
+        let body = Path::rounded_rectangle(Point::ORIGIN, bounds.size(), 6.0.into());
         frame.fill(&body, dim(lane, self.alpha));
-        let gap = 4.0;
-        let r = high / 2.0 - gap;
-        let x = gap + r + (bounds.width - 2.0 * (gap + r)) * (1.0 - (1.0 - k).powi(3));
-        let knob = Color { a: 0.55 + 0.45 * k, ..Color::WHITE };
-        frame.fill(&Path::circle(Point::new(x, high / 2.0), r), dim(knob, self.alpha));
+        let gap = 3.0;
+        let side = high - 2.0 * gap;
+        // The animation clock already eases k. Stretch just during travel.
+        let width = side + 3.0 * (4.0 * k * (1.0 - k));
+        let x = gap + (bounds.width - width - 2.0 * gap) * k;
+        let thumb = Path::rounded_rectangle(Point::new(x, gap), Size::new(width, side), 4.0.into());
+        frame.fill(&thumb, dim(Color::WHITE, self.alpha));
         vec![frame.into_geometry()]
     }
 }
@@ -3840,7 +3844,9 @@ pub struct Band<'a, Message> {
 
 pub const TOP_FADE: f32 = 64.0;
 pub const TOP_FADE_ONSET: f32 = 12.0;
-const TOP_SLICES: usize = 64;
+// Keep finer steps where the fade is steep, without rebuilding the
+// carousel card once per logical pixel.
+const TOP_SLICES: usize = 16;
 
 fn eased_out(k: f32) -> f32 {
     1.0 - (1.0 - k.clamp(0.0, 1.0)).powi(4)
@@ -3849,7 +3855,7 @@ fn eased_out(k: f32) -> f32 {
 pub fn top_faded<'a, Message: 'a>(at: f32, full: f32, reach: f32, place: impl Fn(f32) -> Element<'a, Message>) -> Element<'a, Message> {
     let mut cuts = vec![0.0, full];
     for slice in 0..=TOP_SLICES {
-        let local = (slice as f32 * TOP_FADE / TOP_SLICES as f32).round() - at;
+        let local = ((slice as f32 / TOP_SLICES as f32).powf(1.6) * TOP_FADE).round() - at;
         if local > 0.0 && local < full {
             cuts.push(local);
         }
@@ -4951,97 +4957,30 @@ pub fn under_veil<'a, M: 'a>(handle: iced::widget::image::Handle, radius: impl I
     iced::widget::stack![inset_picture_seen(handle, radius, seen), container(shade).padding(PICTURE_SAFE / 2.0).width(Length::Fill).height(Length::Fill)].width(Length::Fill).height(Length::Fill).into()
 }
 
-fn veiled_picture(handle: &iced::widget::image::Handle, tone: Color, stops: (f32, f32, f32), mid_at: f32, across: bool) -> Option<iced::widget::image::Handle> {
-    use iced::widget::image::Handle;
-    type Key = (iced::advanced::image::Id, [u8; 3], [u16; 4], bool);
-    thread_local! { static VEILED: std::cell::RefCell<Vec<(Key, Handle)>> = const { std::cell::RefCell::new(Vec::new()) }; }
-    let (top, middle, foot) = stops;
-    let key: Key = (
-        handle.id(),
-        [(tone.r * 255.0).round() as u8, (tone.g * 255.0).round() as u8, (tone.b * 255.0).round() as u8],
-        [(top * 1000.0).round() as u16, (middle * 1000.0).round() as u16, (foot * 1000.0).round() as u16, (mid_at * 1000.0).round() as u16],
-        across,
-    );
-    VEILED.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((_, picture)) = cache.iter().find(|(old, _)| *old == key) {
-            return Some(picture.clone());
-        }
-        let source = match handle {
-            Handle::Rgba { width, height, pixels, .. } => ::image::RgbaImage::from_raw(*width, *height, pixels.to_vec()),
-            Handle::Bytes(_, bytes) => ::image::load_from_memory(bytes).ok().map(|image| image.to_rgba8()),
-            Handle::Path(_, path) => ::image::open(path).ok().map(|image| image.to_rgba8()),
-        }
-        .filter(|image| image.width() > 0 && image.height() > 0)?;
-        let (width, height) = source.dimensions();
-        let mut pixels = ::image::RgbaImage::new(width, height);
-        let tail = (1.0 - mid_at).max(0.001);
-        let lut: [f32; 256] = std::array::from_fn(|v| to_light(v as f32 / 255.0));
-        let tone_lin = [to_light(tone.r), to_light(tone.g), to_light(tone.b)];
-        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-            let t = if across { (x as f32 + 0.5) / width as f32 } else { (y as f32 + 0.5) / height as f32 };
-            let shade = if t <= mid_at {
-                top + (middle - top) * (t / mid_at.max(0.001))
-            } else {
-                middle + (foot - middle) * ((t - mid_at) / tail)
-            }
-            .clamp(0.0, 1.0);
-            let art = source.get_pixel(x, y).0;
-            let mix_ch = |ch: usize| -> u8 {
-                let lin = lut[usize::from(art[ch])] * (1.0 - shade) + tone_lin[ch] * shade;
-                (from_light(lin).clamp(0.0, 1.0) * 255.0).round() as u8
-            };
-            *pixel = ::image::Rgba([mix_ch(0), mix_ch(1), mix_ch(2), art[3]]);
-        }
-        let picture = Handle::from_rgba(width, height, pixels.into_raw());
-        if cache.len() >= 64 {
-            cache.remove(0);
-        }
-        cache.push((key, picture.clone()));
-        Some(picture)
-    })
-}
-
 pub fn veiled<'a, M: 'a>(handle: iced::widget::image::Handle, radius: f32, tone: Color, top: f32, middle: f32, foot: f32) -> Element<'a, M> {
-    if let Some(picture) = veiled_picture(&handle, tone, (top, middle, foot), 0.45, false) {
-        return iced::widget::image(picture)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .content_fit(iced::ContentFit::Cover)
-            .border_radius(radius)
-            .opacity(fade())
-            .into();
-    }
-    let k = fade();
-    let veil = iced::Background::Gradient(iced::Gradient::Linear(
-        iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-            .add_stop(0.0, Color { a: top * k, ..tone })
-            .add_stop(0.45, Color { a: middle * k, ..tone })
-            .add_stop(1.0, Color { a: foot * k, ..tone }),
-    ));
-    under_veil(handle, radius, 1.0, veil)
+    tinted_cover(handle, radius, tone, (top, middle, foot), 0.45, false)
 }
 
 pub fn veiled_across<'a, M: 'a>(handle: iced::widget::image::Handle, radius: f32, tone: Color, stops: (f32, f32, f32), across: bool) -> Element<'a, M> {
-    if let Some(picture) = veiled_picture(&handle, tone, stops, 0.5, across) {
-        return iced::widget::image(picture)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .content_fit(iced::ContentFit::Cover)
-            .border_radius(radius)
-            .opacity(fade())
-            .into();
-    }
+    tinted_cover(handle, radius, tone, stops, 0.5, across)
+}
+
+// Composite the tint on the GPU instead of allocating and recolouring a
+// second bitmap on the UI thread whenever a player cover arrives.
+fn tinted_cover<'a, M: 'a>(handle: image::Handle, radius: f32, tone: Color, stops: (f32, f32, f32), mid_at: f32, across: bool) -> Element<'a, M> {
     let k = fade();
     let angle = if across { std::f32::consts::FRAC_PI_2 } else { std::f32::consts::PI };
     let (first, middle, last) = stops;
     let veil = iced::Background::Gradient(iced::Gradient::Linear(
         iced::gradient::Linear::new(iced::Radians(angle))
             .add_stop(0.0, Color { a: first * k, ..tone })
-            .add_stop(0.5, Color { a: middle * k, ..tone })
+            .add_stop(mid_at, Color { a: middle * k, ..tone })
             .add_stop(1.0, Color { a: last * k, ..tone }),
     ));
-    under_veil(handle, radius, 1.0, veil)
+    // Compensate for the translucent veil while the whole card fades in.
+    // Otherwise an almost black cover flashes brightly halfway through.
+    let seen = (1.0 - middle) / (1.0 - middle * k).max(0.001);
+    under_veil(handle, radius, seen, veil)
 }
 
 pub fn behind<'a, M: 'a>(front: impl Into<Element<'a, M>>, back: impl Into<Element<'a, M>>) -> Element<'a, M> {

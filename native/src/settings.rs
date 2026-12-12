@@ -64,6 +64,19 @@ pub struct Settings {
     pub renders_dir: Option<PathBuf>,
     #[serde(default)]
     pub settings_tab: String,
+    pub start_page: u8,
+    pub preview_updates: bool,
+    #[serde(default = "yes")]
+    pub skin_replays: bool,
+    #[serde(default = "yes")]
+    pub skin_watch: bool,
+    #[serde(default = "yes")]
+    pub skin_export: bool,
+    #[serde(default = "yes")]
+    pub skin_cursor: bool,
+    #[serde(default = "yes")]
+    pub export_audio: bool,
+
     #[serde(default)]
     pub tiles_app: Vec<String>,
     #[serde(default)]
@@ -1068,6 +1081,14 @@ impl Default for Settings {
             render_crf: 20,
             renders_dir: None,
             settings_tab: String::new(),
+            start_page: 0,
+            preview_updates: false,
+            skin_replays: true,
+            skin_watch: true,
+            skin_export: true,
+            skin_cursor: true,
+            export_audio: true,
+
             tiles_app: Vec::new(),
             tiles_bot: Vec::new(),
             map_backdrop: true,

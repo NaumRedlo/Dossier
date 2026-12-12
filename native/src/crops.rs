@@ -33,10 +33,18 @@ pub fn coverage(x: f32, y: f32, wide: f32, high: f32, round: f32) -> f32 {
 }
 
 fn rounded(pixels: &mut [u8], width: u32, height: u32, wide: f32, high: f32, round: f32) {
+    // Coverage is one everywhere except the corners and the half-pixel
+    // antialiasing band. Skip the opaque centre of large feed images.
+    let edge_x = ((round + 0.5) * width as f32 / wide).ceil() as u32;
+    let edge_y = ((round + 0.5) * height as f32 / high).ceil() as u32;
+    let rim_x = (0.5 * width as f32 / wide).ceil() as u32;
     for row in 0..height {
-        for column in 0..width {
+        let y = (row as f32 + 0.5) / height as f32 * high;
+        let edge = if y.min(high - y) < 0.5 { width }
+            else if row.min(height - 1 - row) < edge_y { edge_x }
+            else { rim_x };
+        for column in (0..edge.min(width)).chain(width.saturating_sub(edge).max(edge)..width) {
             let x = (column as f32 + 0.5) / width as f32 * wide;
-            let y = (row as f32 + 0.5) / height as f32 * high;
             let seen = coverage(x, y, wide, high, round);
             if seen < 1.0 {
                 let at = ((row * width + column) * 4 + 3) as usize;
@@ -67,10 +75,11 @@ pub fn calm(luminance: f32) -> f32 {
 fn dim(pixels: &mut [u8]) {
     let k = calm(luminance(pixels));
     if k < 1.0 {
+        let lut: [u8; 256] = std::array::from_fn(|c| (c as f32 * k).round() as u8);
         for pixel in pixels.chunks_exact_mut(4) {
-            for channel in &mut pixel[..3] {
-                *channel = (f32::from(*channel) * k).round() as u8;
-            }
+            pixel[0] = lut[pixel[0] as usize];
+            pixel[1] = lut[pixel[1] as usize];
+            pixel[2] = lut[pixel[2] as usize];
         }
     }
 }
@@ -151,8 +160,9 @@ pub fn sunk(handle: &Handle, wide: f32, high: f32, dim: u8, ground: [u8; 3]) -> 
 fn mask_circle(pixels: &mut [u8], side: u32) {
     let size = side as f32;
     let centre = size / 2.0;
-    let feather = (size / 128.0).clamp(1.0, 2.0);
-    let radius = (centre - 0.5 - feather * 0.5).max(0.5);
+    let feather = (size / 64.0).clamp(1.0, 6.0);
+    // Leave transparent texels at the four poles even after minification.
+    let radius = (centre - (size / 40.).max(0.5) - feather * 0.5).max(0.5);
     let edge = radius + feather * 0.5;
     for row in 0..side {
         let dy = row as f32 + 0.5 - centre;
@@ -264,6 +274,22 @@ fn cut(handle: &Handle, wide: f32, high: f32, round: f32, calmed: bool) -> Handl
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skipping_the_interior_keeps_identical_rounded_edges() {
+        for (width, height, wide, high, radius) in [(400, 200, 80., 40., 7.), (19, 17, 26., 20., 14.), (61, 43, 61., 43., 6.)] {
+            let mut pixels = vec![255; (width * height * 4) as usize];
+            rounded(&mut pixels, width, height, wide, high, radius);
+            for row in 0..height {
+                for column in 0..width {
+                    let x = (column as f32 + 0.5) / width as f32 * wide;
+                    let y = (row as f32 + 0.5) / height as f32 * high;
+                    let expected = (255. * coverage(x, y, wide, high, radius)).round() as u8;
+                    assert_eq!(pixels[((row * width + column) * 4 + 3) as usize], expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_tone_of_a_picture_is_its_average_colour() {
         let mut pixels = Vec::new();

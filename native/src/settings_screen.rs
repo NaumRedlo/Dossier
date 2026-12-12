@@ -166,6 +166,7 @@ pub struct Ground<'a> {
     pub worker_back: u32,
     pub donated: usize,
     pub tray: bool,
+    pub autostart: Option<bool>,
     pub build: &'static str,
     pub pin: Option<&'a crate::community::wire::Pin>,
     pub now_unix: i64,
@@ -220,6 +221,7 @@ pub enum Message {
     ExportedOnly(bool),
     AutoScale(bool),
     CloseToTray(bool),
+    Autostart(bool),
     PoolHints(bool),
     AutoFetchMaps(bool),
     ShowBadge(bool),
@@ -636,6 +638,9 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             .spacing(2);
             if ground.tray {
                 panel = panel.push(container(pill(ground, "close-to-tray", w.t("close-to-tray"), s.close_to_tray, Message::CloseToTray(!s.close_to_tray))).padding(Padding::ZERO.top(10.0)));
+            }
+            if let Some(on) = ground.autostart {
+                panel = panel.push(container(pill(ground, "autostart", w.t("autostart"), on, Message::Autostart(!on))).padding(Padding::ZERO.top(10.0)));
             }
             panel = panel.push(container(pill(ground, "pool-hints", w.t("pool-hints"), s.pool_guide.on, Message::PoolHints(!s.pool_guide.on))).padding(Padding::ZERO.top(10.0)));
             panel = panel.push(container(pill(ground, "auto-fetch-maps", w.t("auto-fetch-maps"), s.auto_fetch_maps, Message::AutoFetchMaps(!s.auto_fetch_maps))).padding(Padding::ZERO.top(10.0)));

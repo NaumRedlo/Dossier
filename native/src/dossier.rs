@@ -164,9 +164,12 @@ fn date(words: &crate::lang::Words, at: i64, now: i64) -> String {
     words.day(at, now)
 }
 
-struct Chart {
+struct Chart<'a> {
     points: Vec<(f32, f32)>,
-    tips: Vec<(String, String)>,
+    tips: Vec<(i64, f64)>,
+    words: &'a crate::lang::Words,
+    metric: Metric,
+    now: i64,
     marks: [String; 4],
     empty: String,
     alpha: f32,
@@ -250,7 +253,7 @@ fn smooth(points: &[Point], ground: Option<f32>, through: f32) -> Path {
     })
 }
 
-impl Chart {
+impl Chart<'_> {
     fn plot(bounds: Rectangle) -> Rectangle {
         Rectangle { x: EDGE, y: 10.0, width: (bounds.width - EDGE * 2.0).max(1.0), height: (bounds.height - FOOT - 10.0).max(1.0) }
     }
@@ -265,7 +268,7 @@ impl Chart {
     }
 }
 
-impl canvas::Program<Message> for Chart {
+impl canvas::Program<Message> for Chart<'_> {
     type State = Hover;
 
     fn update(&self, state: &mut Hover, event: &canvas::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<canvas::Action<Message>> {
@@ -334,15 +337,17 @@ impl canvas::Program<Message> for Chart {
                 frame.stroke(&Path::line(Point::new(point.x, plot.y), Point::new(point.x, ground)), Stroke::default().with_color(fade(Color::from_rgba(1.0, 1.0, 1.0, 0.06))).with_width(1.0));
                 frame.fill(&Path::circle(point, 6.0), fade(Color::from_rgb(0.08, 0.03, 0.035)));
                 frame.fill(&Path::circle(point, 4.0), fade(CORAL));
-                let (value, when) = &self.tips[index];
+                let (at, raw) = self.tips[index];
+                let value = full(self.words, self.metric, raw);
+                let when = date(self.words, at, self.now);
                 let wide = 12.0 + (value.chars().count().max(when.chars().count()) as f32) * 7.4;
-                let left = (point.x - wide / 2.0).clamp(plot.x, bounds.width - wide - 2.0);
+                let left = (point.x - wide / 2.0).clamp(plot.x, (bounds.width - wide - 2.0).max(plot.x));
                 let top = if point.y - 52.0 > 0.0 { point.y - 52.0 } else { point.y + 12.0 };
                 let tip = Rectangle { x: left, y: top, width: wide, height: 40.0 };
                 frame.fill(&Path::rounded_rectangle(tip.position(), tip.size(), 8.0.into()), fade(Color::from_rgb(0.118, 0.078, 0.094)));
                 frame.stroke(&Path::rounded_rectangle(tip.position(), tip.size(), 8.0.into()), Stroke::default().with_color(fade(Color::from_rgba(1.0, 1.0, 1.0, 0.05))).with_width(1.0));
                 frame.fill_text(canvas::Text {
-                    content: value.clone(),
+                    content: value,
                     position: Point::new(left + 8.0, top + 13.0),
                     color: fade(INK),
                     size: 13.0.into(),
@@ -350,7 +355,7 @@ impl canvas::Program<Message> for Chart {
                     align_y: iced::alignment::Vertical::Center,
                     ..canvas::Text::default()
                 });
-                frame.fill_text(words(when.clone(), Point::new(left + 8.0, top + 29.0), iced::widget::text::Alignment::Left, MUTED, 10.0));
+                frame.fill_text(words(when, Point::new(left + 8.0, top + 29.0), iced::widget::text::Alignment::Left, MUTED, 10.0));
             }
             None => {
                 if self.reveal >= 1.0 {
@@ -370,10 +375,11 @@ impl canvas::Program<Message> for Chart {
     }
 }
 
-struct Heat {
-    days: Vec<(String, u32)>,
-    none: String,
-    plays: Vec<String>,
+struct Heat<'a> {
+    days: [u32; 91],
+    first: i64,
+    now: i64,
+    words: &'a crate::lang::Words,
     less: String,
     more: String,
     alpha: f32,
@@ -387,7 +393,18 @@ fn heat_cell(wide: f32) -> f32 { ((wide - 2.0 * HEAT_PAD - 12.0 * CELL_GAP) / 13
 fn heat_left(wide: f32) -> f32 { ((wide - 13.0 * heat_cell(wide) - 12.0 * CELL_GAP) / 2.0).max(HEAT_PAD) }
 fn heat_height(wide: f32) -> f32 { 2.0 * HEAT_PAD + 7.0 * heat_cell(wide) + 6.0 * CELL_GAP + 40.0 }
 
-impl Heat {
+impl Heat<'_> {
+    fn tooltip(&self, index: usize) -> String {
+        let at = self.first + index as i64 * DAY;
+        let weekday = ((at / DAY) + 3).rem_euclid(7) as usize;
+        let day = self.words.t(["weekday-mon", "weekday-tue", "weekday-wed", "weekday-thu", "weekday-fri", "weekday-sat", "weekday-sun"][weekday]);
+        let plays = match self.days[index] {
+            0 => self.words.t("no-plays"),
+            n => self.words.n("plays-n", u64::from(n)),
+        };
+        format!("{day}, {}  {plays}", self.words.day(at, self.now))
+    }
+
     fn cell_at(&self, bounds: Rectangle, at: Point) -> Option<usize> {
         let cell = heat_cell(bounds.width);
         let x = at.x - heat_left(bounds.width);
@@ -410,7 +427,7 @@ fn heat_share(n: u32) -> f32 {
     }
 }
 
-impl canvas::Program<Message> for Heat {
+impl canvas::Program<Message> for Heat<'_> {
     type State = Hover;
 
     fn update(&self, state: &mut Hover, event: &canvas::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<canvas::Action<Message>> {
@@ -430,7 +447,7 @@ impl canvas::Program<Message> for Heat {
         let k = self.alpha;
         let cell = heat_cell(bounds.width);
         let left = heat_left(bounds.width);
-        for (index, (_, n)) in self.days.iter().enumerate() {
+        for (index, n) in self.days.iter().enumerate() {
             let column = (index / 7) as f32;
             let line = (index % 7) as f32;
             let lit = state.at == Some(index);
@@ -443,11 +460,7 @@ impl canvas::Program<Message> for Heat {
             }
         }
         let foot = HEAT_PAD + 7.0 * cell + 6.0 * CELL_GAP + 10.0;
-        let said = match state.at.and_then(|index| self.days.get(index)) {
-            Some((day, 0)) => format!("{day}  {}", self.none),
-            Some((day, n)) => format!("{day}  {}", self.plays.get(*n as usize).cloned().unwrap_or_default()),
-            None => String::new(),
-        };
+        let said = state.at.filter(|&i| i < self.days.len()).map(|i| self.tooltip(i)).unwrap_or_default();
         frame.fill_text(canvas::Text {
             content: said,
             position: Point::new(left, foot + 6.0),
@@ -956,7 +969,6 @@ fn chart<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mess
             (x, if data.lower_better { ratio } else { 1.0 - ratio })
         })
         .collect();
-    let tips = data.points.iter().map(|(at, value)| (full(w, metric, *value), date(w, *at, ground.now_unix))).collect();
     let marks: [String; 4] = std::array::from_fn(|step| {
         if step == 3 {
             w.t("day-today").to_lowercase()
@@ -966,7 +978,6 @@ fn chart<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mess
         }
     });
     let empty = if metric == Metric::CountryRank && data.points.len() == 1 { w.t("country-history-start") } else { w.t("card-no-data") };
-    let canvas = Canvas::new(Chart { points, tips, marks, empty, alpha: ui::fade(), reveal: ui::tally(t, 0.10) as f32 }).width(Length::Fill).height(200.0);
     let mut ranges = row![].spacing(2);
     for span in [30u32, 90] {
         ranges = ranges.push(button(text(w.n("days-short", u64::from(span))).font(theme::MONO_BOLD).size(11.0)).padding([4, 10]).style(ui::button_faded(segment(ground.span == span))).on_press(Message::Span(span)));
@@ -978,6 +989,7 @@ fn chart<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mess
     if let Some((said, better)) = delta(w, metric, &data) {
         head = head.push(change(metric, said, better));
     }
+    let canvas = Canvas::new(Chart { points, tips: data.points, words: w, metric, now: ground.now_unix, marks, empty, alpha: ui::fade(), reveal: ui::tally(t, 0.10) as f32 }).width(Length::Fill).height(200.0);
     slab(column![head.push(ui::grow()).push(control), canvas].spacing(12), [16, 18]).into()
 }
 
@@ -1248,7 +1260,14 @@ fn best_plays<'a>(ground: &Ground<'a>, whose: &Whose<'a>, wide: f32, t: f32) -> 
     }
     let mut list = column![head].spacing(6);
     for (at, poster) in posters.iter().enumerate() {
-        list = list.push(play_row(ground, at, poster, wide, ui::tally(t, 0.2 + 0.05 * at as f32)));
+        let start = 0.048 + at as f32 * 0.016;
+        if t < start {
+            list = list.push(iced::widget::Space::new().height(ROW_HIGH));
+        } else {
+            list = list.push(ui::appearing(ui::appear(t - start, 0), || {
+                play_row(ground, at, poster, wide, ui::tally(t, 0.2 + 0.05 * at as f32))
+            }));
+        }
     }
     slab(list, [14, 16]).into()
 }
@@ -1390,25 +1409,28 @@ pub fn wear_button_anywhere<'a>(ground: &Ground<'a>, you: &crate::community::Per
 
 const HEAT_PAD: f32 = 2.0;
 
+fn activity_days(first: i64, played: &[(i64, u32)]) -> [u32; 91] {
+    let mut days = [0u32; 91];
+    for &(at, count) in played {
+        let offset = at.saturating_sub(first);
+        if !(-DAY / 2..91 * DAY).contains(&offset) { continue; }
+        // Match the nearest UTC day, excluding exact half-day ties.
+        if offset.rem_euclid(DAY) == DAY / 2 { continue; }
+        let index = (offset + DAY / 2).div_euclid(DAY);
+        if let Some(total) = days.get_mut(index as usize) {
+            *total = total.saturating_add(count);
+        }
+    }
+    days
+}
+
 fn activity<'a>(ground: &Ground<'a>, whose: &Whose<'a>, wide: f32) -> Element<'a, Message> {
     let w = ground.words;
     let today = ground.now_unix - ground.now_unix.rem_euclid(DAY);
     let first = today - 90 * DAY;
     let played = whose.me.map(|me| me.activity.as_slice()).unwrap_or_default();
-    let weekday = |at: i64| -> String {
-        let index = ((at / DAY) + 3).rem_euclid(7) as usize;
-        w.t(["weekday-mon", "weekday-tue", "weekday-wed", "weekday-thu", "weekday-fri", "weekday-sat", "weekday-sun"][index])
-    };
-    let days: Vec<(String, u32)> = (0..91)
-        .map(|index| {
-            let at = first + index * DAY;
-            let n = played.iter().filter(|(day, _)| (*day - at).abs() < DAY / 2).map(|(_, n)| *n).sum();
-            (format!("{}, {}", weekday(at), w.day(at, ground.now_unix)), n)
-        })
-        .collect();
-    let most = days.iter().map(|d| d.1).max().unwrap_or(0) as usize;
-    let plays = (0..=most).map(|n| w.n("plays-n", n as u64)).collect();
-    let heat = Canvas::new(Heat { days, none: w.t("no-plays"), plays, less: w.t("less"), more: w.t("more"), alpha: ui::fade() }).width(Length::Fill).height(heat_height(wide - 32.0));
+    let days = activity_days(first, played);
+    let heat = Canvas::new(Heat { days, first, now: ground.now_unix, words: w, less: w.t("less"), more: w.t("more"), alpha: ui::fade() }).width(Length::Fill).height(heat_height(wide - 32.0));
     let head = caption(w.t("activity-head"));
     slab(column![head, heat].spacing(10), [14, 16]).into()
 }
@@ -1485,7 +1507,14 @@ pub fn columns<'a>(ground: &Ground<'a>, whose: &Whose<'a>, room: f32, t: f32) ->
     for (index, lane) in planned.iter().enumerate() {
         let wide = lane.width;
         for (at, block) in lane.keys.iter().enumerate() {
-            let k = ui::appear(t, at + usize::from(index >= 2));
+            // Populate lower cards over the first few frames. Keep the lane keys
+            // stable so existing cards never change columns during the reveal.
+            let delay = at as f32 * 0.024;
+            if t < delay {
+                pieces.push((*block, iced::widget::Space::new().into()));
+                continue;
+            }
+            let k = ui::appear(t - delay, at + usize::from(index >= 2));
             let piece = match block {
                 Block::Identity => ui::appearing(k, || identity(ground, whose)),
                 Block::Places => ui::appearing(k, || places(ground, whose, t)),
@@ -1604,8 +1633,19 @@ mod chart_tests {
     }
 
     #[test]
+    fn activity_bins_keep_nearest_days_and_exclude_ties() {
+        let days = activity_days(0, &[
+            (i64::MIN, 1), (-DAY / 2, 1), (-1, 2), (1, 3), (DAY / 2, 1),
+            (DAY / 2 + 1, 4), (90 * DAY, 6), (91 * DAY, 1), (i64::MAX, 1),
+        ]);
+        assert_eq!((days[0], days[1], days[90]), (5, 4, 6));
+        assert_eq!(days.iter().sum::<u32>(), 15);
+    }
+
+    #[test]
     fn activity_cells_stay_small_and_hover_only_real_squares() {
-        let heat = Heat { days: vec![(String::new(), 0); 91], none: String::new(), plays: vec![], less: String::new(), more: String::new(), alpha: 1.0 };
+        let words = crate::lang::Words::new(crate::lang::Lang::En);
+        let heat = Heat { days: [0; 91], first: 0, now: 0, words: &words, less: String::new(), more: String::new(), alpha: 1.0 };
         for width in [232.0, 296.0, 500.0, 900.0] {
             let cell = heat_cell(width);
             let left = heat_left(width);
@@ -1620,10 +1660,10 @@ mod chart_tests {
         }
     }
 
-    fn sample(reveal: f32) -> Chart {
+    fn sample(words: &crate::lang::Words, reveal: f32) -> Chart<'_> {
         Chart {
             points: vec![(0.0, 0.8), (0.5, 0.2), (1.0, 0.6)],
-            tips: vec![("10".into(), "Monday".into()); 3],
+            tips: vec![(0, 10.0); 3], words, metric: Metric::Pp, now: 0,
             marks: ["1".into(), "2".into(), "3".into(), "4".into()],
             empty: String::new(), alpha: 1.0, reveal,
         }
@@ -1631,7 +1671,8 @@ mod chart_tests {
 
     #[test]
     fn chart_hover_cannot_use_hidden_or_stale_points() {
-        let mut chart = sample(0.5);
+        let words = crate::lang::Words::new(crate::lang::Lang::En);
+        let mut chart = sample(&words, 0.5);
         assert_eq!(chart.visible_hover(Some(1)), Some(1));
         assert_eq!(chart.visible_hover(Some(2)), None);
         chart.reveal = 1.0;
@@ -1648,7 +1689,8 @@ mod chart_tests {
         use iced_test::Simulator;
         let mut images = Vec::new();
         for (index, reveal) in [0.0, 0.5, 1.0].into_iter().enumerate() {
-            let canvas = Canvas::new(sample(reveal)).width(360).height(200);
+            let words = crate::lang::Words::new(crate::lang::Lang::En);
+            let canvas = Canvas::new(sample(&words, reveal)).width(360).height(200);
             let mut ui = Simulator::with_size(crate::settings(), iced::Size::new(360.0, 200.0), canvas);
             let stem = std::env::temp_dir().join(format!("dossier-chart-reveal-{}-{index}", std::process::id()));
             ui.snapshot(&theme::theme()).unwrap().matches_image(&stem).unwrap();

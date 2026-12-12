@@ -266,9 +266,6 @@ pub(crate) fn score<'a>(ground: &Ground<'a>, scored: &'a Scored) -> Element<'a, 
         };
         facts = facts.push(row![face, text(creator).font(theme::SANS_SEMI).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(7).align_y(iced::Center));
     }
-    if scored.play.witnessed && picked.is_none() {
-        facts = facts.push(mono(w.t("score-witnessed"), 11.0, FAINT, false));
-    }
     let titles = titles.push(container(facts).padding(Padding::ZERO.top(4.0)));
     let letter = container(ui::grade_tile(&shown.grade, 96.0)).padding(Padding::ZERO.right(4.0));
     let top = stack![

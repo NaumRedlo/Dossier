@@ -151,7 +151,9 @@ pub enum Effect {
     Queue(bool, crate::duels::Client),
     Answer(String, u32, bool),
     Read(String),
-    ArchivePage(Option<String>),
+    ArchivePage(crate::duels::ArchiveQuery),
+    ArchiveSearch(String),
+    ArchiveCover(i64),
     ArchiveResult(String),
     Act(String, &'static str, serde_json::Value, Option<u32>),
     Feedback(String, serde_json::Value),
@@ -301,7 +303,11 @@ impl State {
 
     fn step(&mut self, message: Message, now: i64) -> Vec<Effect> {
         match message {
-            Message::Archive(message) => self.archive.update(message).into_iter().collect(),
+            Message::Archive(message) => {
+                let mut effects: Vec<_> = self.archive.update(message).into_iter().collect();
+                self.archive.fetch_covers(&self.covers, &mut effects);
+                effects
+            }
             Message::Clock => Vec::new(),
             Message::Roles(Ok(roles)) => {
                 self.roles = roles;
@@ -1406,10 +1412,10 @@ fn ways<'a>(w: &Words) -> Element<'a, Message> {
 pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Message> {
     let now = state.server_now(now);
     let grown = home_scale(wide);
-    if let Some(history) = state.archive.view(w) {
-        let page = container(scrollable(history).direction(ui::hidden_bar()))
-            .padding(32).width(Length::Fill).max_width(PAGE_WIDTH).style(slab_faded());
-        return ui::scaled(container(page).padding(40).center_x(Length::Fill).height(Length::Fill), grown).into();
+    if let Some(history) = state.archive.view(state, w, now, (wide / grown - 80.).max(1.)) {
+        let frame = container(history).padding(Padding { top: 18., right: 40., bottom: 22., left: 40. })
+            .center_x(Length::Fill).height(Length::Fill);
+        return ui::scaled(frame, grown).into();
     }
     if let Some(duel) = state.shown() {
         return crate::duel_view::view(state, duel, w, now, wide);

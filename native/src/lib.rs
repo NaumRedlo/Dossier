@@ -307,7 +307,7 @@ impl App {
                     .chain(Task::perform(async { tokio_sleep(std::time::Duration::from_millis(1500)).await }, |_| Message::Main(main_screen::Message::ReadFirst)))
             } else if rehearsal.community {
                 let section = rehearsal.section.as_deref().and_then(|named| match named {
-                    "people" => Some(community_screen::Section::People),
+                    "people" | "profile-cycle" => Some(community_screen::Section::People),
                     "profile" => Some(community_screen::Section::Profile),
                     "boards" => Some(community_screen::Section::Boards),
                     "titles" => Some(community_screen::Section::Titles),
@@ -316,10 +316,22 @@ impl App {
                     _ => None,
                 });
                 let shown = Task::perform(async { tokio_sleep(std::time::Duration::from_millis(1500)).await }, |_| Message::Main(main_screen::Message::Show(main_screen::Overlay::Community)));
-                match section {
+                let shown = match section {
                     Some(section) => shown.chain(Task::perform(async { tokio_sleep(std::time::Duration::from_millis(600)).await }, move |_| Message::Main(main_screen::Message::Community(community_screen::Message::Go(section, None))))),
                     None => shown,
-                }
+                };
+                if rehearsal.section.as_deref() == Some("profile-cycle") {
+                    let mut sequence = shown;
+                    for _ in 0..3 {
+                        for person in [Some(1), None] {
+                            sequence = sequence.chain(Task::perform(
+                                async { tokio_sleep(std::time::Duration::from_millis(850)).await },
+                                move |_| Message::Main(main_screen::Message::Community(community_screen::Message::Person(person))),
+                            ));
+                        }
+                    }
+                    sequence
+                } else { shown }
             } else if rehearsal.prefs {
                 Task::perform(async { tokio_sleep(std::time::Duration::from_millis(1500)).await }, |_| Message::Main(main_screen::Message::Show(main_screen::Overlay::Settings)))
             } else if rehearsal.videos {

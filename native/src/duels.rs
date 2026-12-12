@@ -126,6 +126,10 @@ pub struct Played {
     pub accuracy: Option<f32>,
     #[serde(default)]
     pub combo: Option<i64>,
+    #[serde(default)]
+    pub misses: Option<u32>,
+    #[serde(default)]
+    pub mods: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -441,7 +445,15 @@ pub struct Me {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Change {
+    pub before: i64,
+    pub after: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Seat {
+    #[serde(default)]
+    pub change: Option<Change>,
     #[serde(default)]
     pub player: i64,
     #[serde(default)]
@@ -456,6 +468,10 @@ pub struct Seat {
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Running {
+    #[serde(default)]
+    pub client: Option<Client>,
+    #[serde(default)]
+    pub cover_set: Option<i64>,
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -495,7 +511,25 @@ pub struct Live {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct WinsBySlot {
+    pub won: u32,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Overview {
+    pub player: i64,
+    pub rating: Option<i64>,
+    pub points: Vec<i64>,
+    pub won: u32,
+    pub total: u32,
+    pub slots: std::collections::BTreeMap<String, WinsBySlot>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct ArchivePage {
+    #[serde(default)]
+    pub overview: Option<Overview>,
     pub duels: Vec<Running>,
     pub next: Option<String>,
     #[serde(default)]
@@ -509,26 +543,49 @@ pub struct RecordedRound {
     pub title: Option<String>,
 }
 
-pub fn archive(account: &Account, before: Option<&str>) -> Result<ArchivePage, Failure> {
-    let path = match before {
-        Some(id) => format!("/render/duels/archive?before={id}"),
-        None => "/render/duels/archive".into(),
-    };
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ResultSheet {
+    pub duel: Option<Running>,
+    pub rounds: Vec<RecordedRound>,
+    #[serde(default)]
+    pub pool: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ArchiveQuery {
+    pub before: Option<String>,
+    pub mode: Option<&'static str>,
+    pub name: String,
+}
+
+pub fn archive(account: &Account, query: &ArchiveQuery) -> Result<ArchivePage, Failure> {
+    let mut url = reqwest::Url::parse(&account.server).map_err(|why| Failure::Network(why.to_string()))?;
+    url.set_path("/render/duels/archive");
+    url.set_query(None);
+    if let Some(id) = &query.before {
+        url.query_pairs_mut().append_pair("before", id);
+    }
+    if let Some(mode) = query.mode {
+        url.query_pairs_mut().append_pair("mode", mode);
+    }
+    if !query.name.is_empty() {
+        url.query_pairs_mut().append_pair("q", &query.name);
+    }
+    let path = url.query().map_or_else(|| url.path().to_owned(), |pairs| format!("{}?{pairs}", url.path()));
     match call(account, reqwest::Method::GET, &path, None, None) {
-        Err(Failure::Status(404)) if before.is_none() => live(account).map(|live| ArchivePage { duels: live.finished, next: None, limited: true }),
+        Err(Failure::Status(404)) if query.before.is_none() => live(account).map(|live| ArchivePage { duels: live.finished, limited: true, ..Default::default() }),
         result => result,
     }
 }
 
-pub fn recorded_rounds(account: &Account, id: &str) -> Result<Vec<RecordedRound>, Failure> {
-    #[derive(Deserialize)]
-    struct ResultSheet {
-        rounds: Vec<RecordedRound>,
-    }
-    match call::<ResultSheet>(account, reqwest::Method::GET, &format!("/render/duels/archive/{id}"), None, None) {
-        Ok(result) => Ok(result.rounds),
-        Err(Failure::Status(404)) => read(account, id).map(|duel| duel.rounds.into_iter().map(|round| RecordedRound { round, title: None }).collect()),
-        Err(why) => Err(why),
+pub fn recorded_rounds(account: &Account, id: &str) -> Result<ResultSheet, Failure> {
+    match call(account, reqwest::Method::GET, &format!("/render/duels/archive/{id}"), None, None) {
+        Err(Failure::Status(404)) => read(account, id).map(|duel| ResultSheet {
+            duel: None,
+            rounds: duel.rounds.into_iter().map(|round| RecordedRound { round, title: None }).collect(),
+            pool: duel.pool.unwrap_or_default().entries,
+        }),
+        result => result,
     }
 }
 

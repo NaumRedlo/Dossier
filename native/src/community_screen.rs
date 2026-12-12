@@ -1173,14 +1173,19 @@ const SUPPORTER: Color = Color::from_rgb(1.0, 0.4, 0.671);
 const CREATOR_TIER: usize = 2;
 const CREATOR_STAGE: u8 = 4;
 
+pub(crate) fn prepare_creator_badge() {
+    crate::badge::prepare(CREATOR_TIER, CREATOR_STAGE);
+}
+
 pub(crate) fn people_window(total_rows: usize, offset: f32, view_high: f32) -> (usize, usize) {
     if total_rows == 0 {
         return (0, 0);
     }
     let stride = PERSON_HIGH + PEOPLE_GAP;
     let view = view_high.max(400.0);
-    let top = (offset - PEOPLE_HEAD_SPACE - view).max(0.0);
-    let bottom = (offset - PEOPLE_HEAD_SPACE + view * 2.0).max(0.0);
+    let overscan = 3.0 * stride;
+    let top = (offset - PEOPLE_HEAD_SPACE - overscan).max(0.0);
+    let bottom = (offset - PEOPLE_HEAD_SPACE + view + overscan).max(0.0);
     let first = ((top / stride).floor() as usize).min(total_rows);
     let last = ((bottom / stride).ceil() as usize).clamp(first, total_rows);
     (first, last)
@@ -2366,7 +2371,7 @@ pub(crate) fn profile_panel<'a>(ground: &Ground<'a>, at: usize) -> Element<'a, M
     let mut look = stage_look();
     look.veil = Color::TRANSPARENT;
     look.radius = 20.0;
-    crate::unfold::unfold(after, None, panel_from(ground), k, Message::Person(None)).wide(wide).room(STAGE_ROOM).look(look).into()
+    crate::unfold::unfold(after, None, panel_from(ground), k, Message::Person(None)).slide().wide(wide).room(STAGE_ROOM).look(look).into()
 }
 
 #[cfg(test)]

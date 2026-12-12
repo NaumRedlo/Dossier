@@ -21,6 +21,7 @@ pub struct Unfold<'a, Message> {
     look: Look,
     on_close: Message,
     fit: bool,
+    slide: bool,
 }
 
 pub fn unfold<'a, Message: Clone + 'a>(after: Element<'a, Message>, before: Option<Element<'a, Message>>, from: Option<Rectangle>, k: f32, on_close: Message) -> Unfold<'a, Message> {
@@ -35,6 +36,7 @@ pub fn unfold<'a, Message: Clone + 'a>(after: Element<'a, Message>, before: Opti
         look: Look { fill: Color::BLACK, line: Color::TRANSPARENT, veil: Color::TRANSPARENT, radius: 16.0 },
         on_close,
         fit: false,
+        slide: false,
     }
 }
 
@@ -51,6 +53,12 @@ impl<'a, Message: Clone + 'a> Unfold<'a, Message> {
 
     pub fn look(mut self, look: Look) -> Self {
         self.look = look;
+        self
+    }
+
+    /// Keep glyphs at a fixed size on dense panels so each frame can reuse the font atlas.
+    pub fn slide(mut self) -> Self {
+        self.slide = true;
         self
     }
 
@@ -235,6 +243,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
         };
         if self.settled() {
             draw_card(renderer);
+        } else if self.slide {
+            renderer.with_translation(Vector::new(0., 18. * (1. - k)), draw_card);
         } else {
             let scale = mix(RESTING_SCALE, 1.0, k);
             let cx = card.x + card.width * 0.5;

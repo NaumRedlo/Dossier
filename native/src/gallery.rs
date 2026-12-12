@@ -1691,7 +1691,7 @@ fn staged_desk() -> crate::desk_screen::State {
             "years": { "2021": { "macro_f1": f1 - 0.04 }, "2022": { "macro_f1": f1 + 0.03 }, "2023": { "macro_f1": f1 - 0.07 }, "2024": { "macro_f1": f1 + 0.05 }, "2025": { "macro_f1": f1 + 0.01 }, "queue": { "macro_f1": f1 + 0.12 } } }),
         created_at: stamp(ago), published_at: None,
     };
-    let seat = |player: i64, side: &str, name: &str| Seat { player, side: Some(side.into()), name: Some(name.into()), present: None, osu_id: None };
+    let seat = |player: i64, side: &str, name: &str| Seat { player, side: Some(side.into()), name: Some(name.into()), ..Default::default() };
     let stuck = |id: &str, reason: &str, a: Seat, b: Seat, wins: (u32, u32), ago: i64| Stuck { id: id.into(), state: "VERIFYING".into(), reason: reason.into(), since: stamp(ago), stuck: true, wins: Wins { a: wins.0, b: wins.1 }, mode: "rated".into(), players: vec![a, b], ..Stuck::default() };
     let going = |id: &str, state: &str, a: Seat, b: Seat, wins: (u32, u32), ago: i64| Stuck { id: id.into(), state: state.into(), reason: state.to_lowercase(), since: stamp(ago), stuck: false, wins: Wins { a: wins.0, b: wins.1 }, mode: "rated".into(), players: vec![a, b], ..Stuck::default() };
     let entry = |id: i64, name: &str, role: &str, action: &str, target: &str, reason: &str, ago: i64, after: serde_json::Value| Entry { id, actor: id, name: Some(name.into()), osu_id: None, role: role.into(), action: action.into(), target: target.into(), reason: reason.into(), at: stamp(ago), before: serde_json::Value::Null, after };
@@ -1786,10 +1786,13 @@ fn duel_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
         ("main-community-duels-history".to_owned(), {
             let mut main = community(crate::community_screen::Section::Duels, None);
             main.duels = Box::new(staged_duels(false));
-            let rows = main.duels.live.finished.clone();
-            use crate::duels_screen::{archive, Message};
-            main.duels.update(Message::Archive(archive::Message::Open), 0);
-            main.duels.update(Message::Archive(archive::Message::Loaded(None, Ok(crate::duels::ArchivePage { duels: rows, next: None, limited: false }))), 0);
+            stage_archive(&mut main.duels, false);
+            main
+        }),
+        ("main-community-duels-result".to_owned(), {
+            let mut main = community(crate::community_screen::Section::Duels, None);
+            main.duels = Box::new(staged_duels(false));
+            stage_archive(&mut main.duels, true);
             main
         }),
         ("main-community-duels-calibrating".to_owned(), {
@@ -2666,9 +2669,52 @@ mod tests {
     }
 }
 
+fn stage_archive(state: &mut crate::duels_screen::State, detail: bool) {
+    use crate::duels::{ArchivePage, Change, Overview, RecordedRound, ResultSheet, Running, Seat, Wins, WinsBySlot};
+    use crate::duels_screen::{archive::Message as A, Message::Archive};
+    let mut rating = 1647;
+    let rows: Vec<_> = [("hmosha",3,1,24), ("kazak1865",2,3,-17), ("Lopuhh",3,0,0), ("aeseunx",3,2,18), ("hmosha",3,1,20), ("Lopuhh",1,3,-15)]
+        .into_iter().enumerate().map(|(i,(name,a,b,diff))| {
+            rating -= diff;
+            let seat = |id, name: &str, side: &str, before, delta| Seat {
+                player: id, name: Some(name.into()), side: Some(side.into()),
+                change: (delta != 0).then_some(Change { before, after: before+delta }), ..Default::default()
+            };
+            Running { id: format!("history-{i}"), mode: if diff==0 {"direct"} else {"rated"}.into(), state:"COMPLETED".into(),
+                wins: Wins { a,b }, winner: Some(if a>b {1} else {3}), client: Some(crate::duels::Client::Stable),
+                cover_set: Some(2000 + [0,4,5,1,6,2][i]), players: vec![seat(1,"NaumRedlo","A",rating,diff),seat(3,name,"B",1582,-diff)],
+                seconds_ago: Some([600,3600,7200,86500,91000,95000][i]), ..Default::default() }
+        }).collect();
+    let overview = Overview { player:1, rating:Some(1647), won:18, total:27,
+        points:vec![1500,1524,1511,1522,1549,1537,1555,1571,1562,1551,1574,1565,1590,1583,1601,1617,1602,1622,1640,1623,1647],
+        slots: [("NM1",14,17),("HR2",9,12),("DT2",13,19),("NM3",11,20),("HD2",6,14)].into_iter().map(|(s,won,total)|(s.to_owned(),WinsBySlot{won,total})).collect()
+    };
+    let first=rows[0].clone();
+    state.update(Archive(A::Open),0);
+    state.update(Archive(A::Loaded(Default::default(), Ok(ArchivePage { duels:rows,overview:Some(overview),..Default::default() }))),0);
+    if detail {
+        let game=staged_duel("COMPLETED");
+        let mut pool=game.pool.unwrap().entries;
+        let rounds = game.rounds.into_iter().map(|mut round| {
+            let map=pool.iter_mut().find(|e|e.slot==round.slot).unwrap();
+            map.used=true;
+            for (i,p) in round.scores.values_mut().enumerate(){
+                p.accuracy=Some(0.9842-i as f32*0.021-round.ordinal as f32*0.002);
+                p.combo=Some(1024-i as i64*152);
+                p.misses=Some(1+i as u32*2);
+                p.mods=vec![map.slot[..2].to_string()];
+            }
+            RecordedRound { round, title: map.title.clone() }
+        }).collect();
+        state.update(Archive(A::Select(first.clone())),0);
+        state.update(Archive(A::Result(first.id,Ok(ResultSheet{duel:None,rounds,pool}))),0);
+        state.update(Archive(A::Expand(1)),0);
+    }
+}
+
 fn staged_duels(offer: bool) -> crate::duels_screen::State {
     use crate::duels::{Deadline, Duel, Live, Me, Participant, Running, Seat, Standing, Wins};
-    let seat = |player: i64, side: &str, name: &str| Seat { player, side: Some(side.into()), name: Some(name.into()), present: None, osu_id: None };
+    let seat = |player: i64, side: &str, name: &str| Seat { player, side: Some(side.into()), name: Some(name.into()), ..Default::default() };
     let running = |id: &str, a: Seat, b: Seat, wins: (u32, u32), title: Option<&str>, watching: u32| Running {
         id: id.into(), mode: "rated".into(), state: "PLAYING".into(), wins: Wins { a: wins.0, b: wins.1 }, players: vec![a, b], watching, title: title.map(Into::into), slot: title.map(|_| "DT1".into()), stars: title.map(|_| 5.95), song_seconds: title.map(|_| 216.0), ..Running::default()
     };

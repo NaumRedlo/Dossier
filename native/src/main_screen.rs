@@ -2487,8 +2487,18 @@ impl Main {
                     };
                     D::Answered(said)
                 }).map(wrap),
+                Effect::ArchiveSearch(name) => Task::perform(async move {
+                    crate::tokio_sleep(std::time::Duration::from_millis(250)).await;
+                    name
+                }, |name| D::Archive(crate::duels_screen::archive::Message::Search(name))).map(wrap),
+                Effect::ArchiveCover(_) if offline => Task::none(),
+                Effect::ArchiveCover(set) => ui::in_thread(move || {
+                    let url = format!("https://assets.ppy.sh/beatmaps/{set}/covers/cover.jpg");
+                    let handle = crate::news::picture(&url).and_then(|bytes| decoded_from(&bytes, 600, None));
+                    D::Archive(crate::duels_screen::archive::Message::Cover(set, handle))
+                }).map(wrap),
                 Effect::ArchivePage(before) => ui::in_thread(move || {
-                    let result = if offline { Err("offline".into()) } else { crate::duels::archive(&account, before.as_deref()).map_err(|why| why.to_string()) };
+                    let result = if offline { Err("offline".into()) } else { crate::duels::archive(&account, &before).map_err(|why| why.to_string()) };
                     D::Archive(crate::duels_screen::archive::Message::Loaded(before, result))
                 }).map(wrap),
                 Effect::ArchiveResult(id) => ui::in_thread(move || {
@@ -4487,6 +4497,7 @@ impl Main {
                         self.enter_section(crate::community_screen::Section::Boards, now);
                     }
                     C::Person(Some(at)) => {
+                        crate::frames::mark("profile", now, "open");
                         if self.community_reading.is_some() && self.read_fade.value() {
                             self.read_fade.go_mut(false, now);
                         }
@@ -4498,6 +4509,7 @@ impl Main {
                         return self.person_task(at);
                     }
                     C::Person(None) => {
+                        crate::frames::mark("profile", now, "close");
                         self.panel_from = self.person_from;
                         self.person_fade.go_mut(false, now);
                     }
@@ -8470,6 +8482,11 @@ impl Main {
                     worn.extend(found);
                 }
             }
+            for badge in worn.values() {
+                if let Some(rank) = badge.rank {
+                    crate::badge::prepare(rank, badge.stage);
+                }
+            }
             Message::WornArrived(epoch, checked, worn)
         })
     }
@@ -8567,6 +8584,9 @@ pub struct CommunityCache {
 fn load_community_cache(epoch: u64, chat: Option<i64>) -> Task<Message> {
     ui::in_thread(move || {
         let catalog = crate::community::wire::load().map(|saved| (saved.at, crate::community::Catalog::from_wire(saved)));
+        if catalog.as_ref().is_some_and(|(_, c)| c.people.iter().any(|p| crate::community::creator(p.osu_id))) {
+            crate::community_screen::prepare_creator_badge();
+        }
         Message::CommunityCache(epoch, chat, Box::new(CommunityCache {
             catalog,
             news: crate::news::News::load(),

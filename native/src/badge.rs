@@ -152,11 +152,19 @@ pub fn pixels(rank: Option<usize>, stage: u8) -> Vec<u8> {
 fn picture(rank: Option<usize>, stage: u8) -> crate::film::Frame {
     static KEPT: OnceLock<Mutex<HashMap<(usize, u8), crate::film::Frame>>> = OnceLock::new();
     let key = (rank.unwrap_or(0).min(TINTS.len() - 1), stage.clamp(1, 4));
-    let mut kept = KEPT.get_or_init(|| Mutex::new(HashMap::new())).lock().expect("the badge pictures are not poisoned");
-    kept.entry(key).or_insert_with(|| {
-        let handle = image::Handle::from_rgba(SIDE, SIDE, pixels(Some(key.0), key.1));
-        crate::film::Frame::of_handle(crate::film::reel(), &handle).expect("the badge picture is RGBA")
-    }).clone()
+    let kept = KEPT.get_or_init(|| Mutex::new(HashMap::new()));
+    let locked = || kept.lock().expect("the badge pictures are not poisoned");
+    if let Some(frame) = locked().get(&key).cloned() {
+        return frame;
+    }
+    // Rasterisation and glow blur can run on a worker while the UI reads cached badges.
+    let handle = image::Handle::from_rgba(SIDE, SIDE, pixels(Some(key.0), key.1));
+    let frame = crate::film::Frame::of_handle(crate::film::reel(), &handle).expect("the badge picture is RGBA");
+    locked().entry(key).or_insert(frame).clone()
+}
+
+pub(crate) fn prepare(rank: usize, stage: u8) {
+    picture(Some(rank), stage);
 }
 
 pub fn mark<'a, Message: 'a>(rank: Option<usize>, stage: u8, size: f32) -> Element<'a, Message> {

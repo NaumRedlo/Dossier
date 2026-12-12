@@ -730,9 +730,11 @@ fn opening<'a>(made: Element<'a, Message>, open: f32) -> Element<'a, Message> {
     if open >= 0.999 { made } else { ui::collapsing(made, open) }
 }
 
-fn day_counts(list: &[Event<'_>], day: i64, day_of: &dyn Fn(i64) -> i64) -> [usize; 3] {
-    let mut counts = [0usize; 3];
-    for event in list.iter().filter(|event| !event.ghost && day_of(event.at) == day) {
+fn day_counts(list: &[Event<'_>], days: &[i64]) -> std::collections::HashMap<i64, [usize; 3]> {
+    let mut totals = std::collections::HashMap::new();
+    for (event, &day) in list.iter().zip(days) {
+        if event.ghost { continue; }
+        let counts = totals.entry(day).or_insert([0usize; 3]);
         match event.item {
             Item::Play(_) => counts[0] += 1,
             Item::Happened(happened) => match happened.kind {
@@ -744,7 +746,7 @@ fn day_counts(list: &[Event<'_>], day: i64, day_of: &dyn Fn(i64) -> i64) -> [usi
             _ => {}
         }
     }
-    counts
+    totals
 }
 
 const FEED_ORIGIN: u64 = u64::MAX;
@@ -809,7 +811,10 @@ const DAY_DIVIDER_EST: f32 = 36.0;
 fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from: usize, row_est: f32, draw: impl Fn(&Event<'a>) -> Option<Element<'a, Message>>) -> Vec<Element<'a, Message>> {
     let day_of = |at: i64| ground.words.days_back(at, ground.now_unix);
     let shown = &list[..list.len().min(rows)];
-    let settled_days: std::collections::HashSet<i64> = shown.iter().filter(|event| !event.ghost && fresh_age(ground, event).is_none()).map(|event| day_of(event.at)).collect();
+    let days: Vec<_> = list.iter().map(|event| day_of(event.at)).collect();
+    let totals = day_counts(list, &days);
+    let settled_days: std::collections::HashSet<i64> = shown.iter().zip(&days)
+        .filter_map(|(event, &day)| (!event.ghost && fresh_age(ground, event).is_none()).then_some(day)).collect();
     let mut last: Option<i64> = None;
     let mut out = Vec::new();
     let mut pending_space = 0.0f32;
@@ -821,11 +826,10 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
             *pending = 0.0;
         }
     };
-    for event in shown {
+    for (event, &day) in shown.iter().zip(&days) {
         if !can_draw(ground, event) {
             continue;
         }
-        let day = day_of(event.at);
         let open = opened(ground, event);
         let spaced = |made: Element<'a, Message>| -> Element<'a, Message> { container(made).padding(Padding::ZERO.bottom(ROW_GAP)).into() };
         if last != Some(day) {
@@ -836,7 +840,7 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
             let measured = ui::noted_place(key).map(|r| r.height);
             let est_high = measured.unwrap_or(DAY_DIVIDER_EST);
             last = Some(day);
-            if settled && ui::appear(t, index) >= 0.999 {
+            if settled {
                 if let Some(high) = far_row(ground, key) {
                     pending_space += high;
                     estimated_y += high;
@@ -845,7 +849,7 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
                     estimated_y += est_high;
                 } else {
                     flush(&mut out, &mut pending_space);
-                    let counts = day_counts(list, day, &day_of);
+                    let counts = totals.get(&day).copied().unwrap_or_default();
                     let divider = || spaced(ui::appearing(ui::appear(t, index), || day_divider(ground, event.at, counts)));
                     out.push(ui::noted(key, match in_the_fade(ground, key) {
                         Some(place) => at_the_top(ground, place, &divider),
@@ -855,14 +859,10 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
                 }
             } else {
                 flush(&mut out, &mut pending_space);
-                let counts = day_counts(list, day, &day_of);
+                let counts = totals.get(&day).copied().unwrap_or_default();
                 let divider = || spaced(ui::appearing(ui::appear(t, index), || day_divider(ground, event.at, counts)));
-                let node = match in_the_fade(ground, key).filter(|_| settled) {
-                    Some(place) => at_the_top(ground, place, &divider),
-                    None if settled => divider(),
-                    None => opening(divider(), open),
-                };
-                out.push(if settled || open >= 0.999 { ui::noted(key, node) } else { node });
+                let node = opening(divider(), open);
+                out.push(if open >= 0.999 { ui::noted(key, node) } else { node });
                 estimated_y += est_high;
             }
         }
@@ -873,7 +873,9 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
         let rested = k >= 0.999 && open >= 0.999;
         let measured = ui::noted_place(key).map(|r| r.height);
         let est_high = measured.unwrap_or(row_est);
-        if rested && !event.ghost {
+        // The section fade changes opacity only. Cull distant rows even on
+        // the first frame, while preserving rows that actually change height.
+        if open >= 0.999 && !event.ghost {
             if let Some(high) = far_row(ground, key) {
                 pending_space += high;
                 estimated_y += high;
@@ -1530,6 +1532,17 @@ mod tests {
         assert_eq!(tops, 2);
         assert!(plays > tops, "plays take in the top plays too");
         assert_eq!(all.iter().filter(|event| event.admitted(Filter::All)).count(), all.len());
+    }
+
+    #[test]
+    fn day_totals_exclude_departing_events() {
+        let catalog = Catalog::staged(Vec::new(), "", 1_790_000_000);
+        let news = News::default();
+        let mut all = events(&catalog, &news, &[], catalog.live.len());
+        let days = vec![1; all.len()];
+        assert_eq!(day_counts(&all, &days)[&1][2], 3);
+        all.iter_mut().find(|event| event.admitted(Filter::Titles)).unwrap().ghost = true;
+        assert_eq!(day_counts(&all, &days)[&1][2], 2);
     }
 
     #[test]

@@ -9,3 +9,4 @@
 | Investigate a replay mismatch | [Reproduce the corpus check](corpus-status.md) · [Known stable differences](stable-fidelity.md) · [Mania reference checks](mania-reference-checks.md) |
 | Work on highlights or the live overlay | [Highlight selection](exhibit.md) · [Witness](witness.md) · [Overlay](witness-overlay.md) |
 | Change the desktop interface | [Design guidelines](../DESIGN.md) |
+| Investigate desktop frame times | [iced and wgpu performance plan (Русский)](iced-wgpu-plan.md) |

@@ -421,14 +421,17 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
                 setting(
                     w.t("pref-autorun"),
                     None,
-                    iced::widget::tooltip(
-                        switch(g, "autorun", false, None),
-                        note(w.t("pref-autorun-info")),
-                        iced::widget::tooltip::Position::Left
-                    )
-                    .style(theme::slab)
-                    .padding(10)
-                    .into()
+                    match g.autostart {
+                        Some(on) => switch(g, "autostart", on, Some(Message::Autostart(!on))),
+                        None => iced::widget::tooltip(
+                            switch(g, "autostart", false, None),
+                            note(w.t("pref-autorun-info")),
+                            iced::widget::tooltip::Position::Left,
+                        )
+                        .style(theme::slab)
+                        .padding(10)
+                        .into(),
+                    },
                 ),
                 setting(
                     w.t("pref-tray"),

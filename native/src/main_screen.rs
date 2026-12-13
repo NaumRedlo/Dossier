@@ -7578,6 +7578,9 @@ impl Main {
                     prefs::Page::General => {
                         self.remember_mark("close-to-tray", d.close_to_tray);
                         self.remember_mark("pause", d.pause_unfocused);
+                        if self.autostart == Some(true) && !self.gallery {
+                            let _ = self.prefs(P::Autostart(false));
+                        }
                         self.settings.start_page = d.start_page;
                         self.settings.close_to_tray = d.close_to_tray;
                         self.settings.pause_unfocused = d.pause_unfocused;

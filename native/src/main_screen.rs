@@ -511,6 +511,7 @@ pub struct Main {
     pub settings: Settings,
     analyzing_folder: bool,
     gallery: bool,
+    autostart: Option<bool>,
     pub library: Option<Library>,
     pub chosen: Option<usize>,
     pub before: Option<Shown>,
@@ -856,6 +857,7 @@ impl Main {
             words,
             settings,
             gallery: false,
+            autostart: crate::desktop::autostart(),
             library: None,
             chosen: None,
             before: None,
@@ -7541,6 +7543,7 @@ impl Main {
             worker_done: self.worker_done,
             donated: self.donated,
             tray: self.gallery || crate::tray::available(),
+            autostart: self.autostart.filter(|_| !self.gallery),
             build: self.shown_build(),
             pin: self.pin.as_ref(),
             now_unix: self.now_unix,
@@ -7838,6 +7841,18 @@ impl Main {
                 self.remember_mark("close-to-tray", on);
                 self.settings.close_to_tray = on;
                 keep(&self.settings);
+                Task::none()
+            }
+            P::Autostart(on) => {
+                if !self.gallery {
+                    match crate::desktop::set_autostart(on) {
+                        Ok(()) => {
+                            self.autostart = Some(on);
+                            self.remember_mark("autostart", on);
+                        }
+                        Err(error) => self.say(self.words.with("autostart-failed", &[("reason", error)])),
+                    }
+                }
                 Task::none()
             }
             P::WitnessHistory(on) => {

@@ -1191,6 +1191,7 @@ dependencies = [
  "tray-icon",
  "tungstenite",
  "unic-langid",
+ "windows-registry",
  "winresource",
  "zbus",
  "zip",

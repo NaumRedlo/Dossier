@@ -511,9 +511,18 @@ impl Scene<'_> {
         let (Some(font), Some(signature)) = (&self.skin.font, &self.signature) else {
             return 0.0;
         };
-        let badges: Vec<String> = signature.badges.iter().filter(|one| crate::mods::known(one)).cloned().collect();
         let high = (height * MODS_SHARE).round().max(8.0) as u32;
-        if let Some(strip) = crate::mods::row_with(&badges, high, &self.skin.mod_icons) {
+        // All workers drawing this replay share the same scaled badges.
+        let make_strip = || crate::mods::row_with(&signature.badges, high, &self.skin.mod_icons);
+        let (cached_height, cached) = self.mod_strip.get_or_init(|| (high, make_strip()));
+        let resized;
+        let strip = if *cached_height == high {
+            cached.as_ref()
+        } else {
+            resized = make_strip();
+            resized.as_ref()
+        };
+        if let Some(strip) = strip {
             pixmap.draw_pixmap(
                 0,
                 0,

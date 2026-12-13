@@ -128,6 +128,7 @@ pub fn film(
         return None;
     };
     Some(video::Backdrop {
+        background: skin.background,
         path,
         start_ms: named.start_ms,
         dim: behind

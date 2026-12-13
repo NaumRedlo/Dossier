@@ -7619,6 +7619,90 @@ impl Main {
                         self.settings.export_audio = true;
                         self.settings.renders_dir = None;
                     }
+                    prefs::Page::Replays => {
+                        self.remember_mark("hud", d.hud);
+                        self.remember_mark("cursor-grows", d.cursor_grows);
+                        self.remember_mark("map-sounds", d.map_sounds);
+                        self.remember_mark("skin-sounds", d.skin_sounds);
+                        for effect in crate::settings::Effect::ALL {
+                            let on = d.effect(effect);
+                            self.remember_mark(effect.tag(), on);
+                            self.settings.set_effect(effect, on);
+                        }
+                        self.settings.background_dim = d.background_dim;
+                        self.settings.background_blur = d.background_blur;
+                        self.settings.cursor_size = d.cursor_size;
+                        self.settings.meter_size = d.meter_size;
+                        self.settings.hud = d.hud;
+                        self.settings.cursor_grows = d.cursor_grows;
+                        self.settings.map_sounds = d.map_sounds;
+                        self.settings.skin_sounds = d.skin_sounds;
+                        self.settings.video_board_chat = d.video_board_chat;
+                    }
+                    prefs::Page::Sound => {
+                        self.settings.music_level = d.music_level;
+                        self.settings.hitsound_level = d.hitsound_level;
+                        self.settings.player_level = d.player_level;
+                        self.settings.preview_level = d.preview_level;
+                        self.settings.spectator_music_level = d.spectator_music_level;
+                        self.settings.spectator_hitsound_level = d.spectator_hitsound_level;
+                        if let Some(player) = &self.player {
+                            player.borrow_mut().set_level(self.settings.player_level);
+                        }
+                        crate::preview::set_level(self.settings.preview_level);
+                        if let Some((_, _, _, _, song)) = &self.duel_song {
+                            song.set_level(self.settings.spectator_music_level);
+                        }
+                    }
+                    prefs::Page::Witness => {
+                        self.remember_mark("witness", d.witness_keep);
+                        self.remember_mark("witness-failed", d.witness_keep_failed);
+                        self.remember_mark("witness-history", d.history_share);
+                        self.remember_mark("witness-overlay", d.witness_overlay);
+                        for (key, mark) in [
+                            ("notices", "overlay-show-notices"),
+                            ("card", "overlay-show-card"),
+                            ("card-accuracy", "overlay-show-card-accuracy"),
+                            ("card-pp", "overlay-show-card-pp"),
+                            ("card-date", "overlay-show-card-date"),
+                            ("hits", "overlay-show-hits"),
+                            ("pp", "overlay-show-pp"),
+                            ("maxpp", "overlay-show-maxpp"),
+                            ("maxcombo", "overlay-show-maxcombo"),
+                            ("profile", "overlay-show-profile"),
+                            ("duel", "overlay-show-duel"),
+                            ("rate", "overlay-show-rate"),
+                        ] {
+                            let _ = key;
+                            self.remember_mark(mark, true);
+                        }
+                        self.settings.witness_keep = d.witness_keep;
+                        self.settings.witness_keep_failed = d.witness_keep_failed;
+                        self.settings.history_share = d.history_share;
+                        self.settings.witness_overlay = d.witness_overlay;
+                        self.settings.overlay_scale = d.overlay_scale;
+                        self.settings.overlay_notices = d.overlay_notices;
+                        self.settings.overlay_card = d.overlay_card;
+                        self.settings.overlay_card_accuracy = d.overlay_card_accuracy;
+                        self.settings.overlay_card_pp = d.overlay_card_pp;
+                        self.settings.overlay_card_date = d.overlay_card_date;
+                        self.settings.overlay_pp = d.overlay_pp;
+                        self.settings.overlay_rate = d.overlay_rate;
+                        self.settings.overlay_hits = d.overlay_hits;
+                        self.settings.overlay_maxpp = d.overlay_maxpp;
+                        self.settings.overlay_maxcombo = d.overlay_maxcombo;
+                        self.settings.overlay_profile = d.overlay_profile;
+                        self.settings.overlay_duel = d.overlay_duel;
+                        keep(&self.settings);
+                        let stop = if !d.witness_on && self.settings.witness_on {
+                            self.prefs(P::WitnessRun(false))
+                        } else {
+                            Task::none()
+                        };
+                        self.witness_shown();
+                        self.overlay_dressed();
+                        return stop;
+                    }
                     _ => return Task::none(),
                 }
                 keep(&self.settings);

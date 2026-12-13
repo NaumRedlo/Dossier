@@ -57,6 +57,7 @@ impl Page {
         }
     }
 
+    #[cfg(test)]
     fn columns(self) -> (&'static [Tile], &'static [Tile]) {
         use Tile::*;
         match self {
@@ -287,31 +288,60 @@ fn block_header<'a>(title: String, trailing: Option<El<'a>>, rows: Vec<El<'a>>) 
         .into()
 }
 
-pub(super) fn setting<'a>(name: String, detail: Option<String>, control: El<'a>) -> El<'a> {
-    let mut copy = column![text(name)
+fn query_hits(g: &Ground<'_>, name: &str, detail: Option<&str>) -> bool {
+    let q = g.query.trim().to_lowercase();
+    if q.is_empty() {
+        return false;
+    }
+    name.to_lowercase().contains(&q) || detail.is_some_and(|d| d.to_lowercase().contains(&q))
+}
+
+fn highlight_title(name: String, matched: bool) -> iced::widget::Text<'static> {
+    let color = if matched { HOT } else { INK };
+    text(name)
         .size(15)
         .font(theme::SANS_SEMI)
-        .color(ui::faded(INK))]
-    .spacing(3)
-    .width(Length::Fill);
+        .color(ui::faded(color))
+}
+
+fn setting_inner<'a>(matched: bool, name: String, detail: Option<String>, control: El<'a>) -> El<'a> {
+    let mut copy = column![highlight_title(name, matched)]
+        .spacing(3)
+        .width(Length::Fill);
     if let Some(detail) = detail {
         if !detail.is_empty() {
             copy = copy.push(note(detail));
         }
     }
-    row![
-        Space::new().height(52),
-        container(copy).padding(Padding {
-            top: 8.,
-            right: 12.,
-            bottom: 8.,
-            left: 0.,
-        }),
-        control
-    ]
-    .width(Length::Fill)
-    .align_y(iced::Center)
-    .into()
+    let body = container(copy).padding(Padding {
+        top: 8.,
+        right: 12.,
+        bottom: 8.,
+        left: 0.,
+    });
+    let mut line = row![Space::new().height(52)];
+    if matched {
+        line = line.push(
+            container(Space::new())
+                .width(3)
+                .height(26)
+                .style(ui::box_faded(|_| surface(RED, 2.))),
+        ).push(Space::new().width(10));
+    }
+    line.push(body)
+        .push(control)
+        .width(Length::Fill)
+        .align_y(iced::Center)
+        .into()
+}
+
+pub(super) fn setting<'a>(name: String, detail: Option<String>, control: El<'a>) -> El<'a> {
+    setting_inner(false, name, detail, control)
+}
+
+fn q_setting<'a>(g: &Ground<'a>, name: String, detail: Option<String>, control: El<'a>) -> El<'a> {
+    let matched = query_hits(g, &name, detail.as_deref());
+    setting_inner(matched, name, detail, control)
 }
 
 pub(super) fn switch<'a>(g: &Ground<'a>, id: &str, on: bool, msg: Option<Message>) -> El<'a> {
@@ -339,7 +369,8 @@ fn switch_setting<'a>(
     on: bool,
     msg: Option<Message>,
 ) -> El<'a> {
-    let row = setting(name, detail, switch(g, id, on, None));
+    let matched = query_hits(g, &name, detail.as_deref());
+    let row = setting_inner(matched, name, detail, switch(g, id, on, None));
     match msg {
         Some(press) => button(row)
             .width(Length::Fill)
@@ -360,12 +391,10 @@ fn tagged_switch_setting<'a>(
     on: bool,
     msg: Option<Message>,
 ) -> El<'a> {
-    let mut head = row![text(name)
-        .size(15)
-        .font(theme::SANS_SEMI)
-        .color(ui::faded(INK))]
-    .spacing(8)
-    .align_y(iced::Center);
+    let matched = query_hits(g, &name, detail.as_deref());
+    let mut head = row![highlight_title(name, matched)]
+        .spacing(8)
+        .align_y(iced::Center);
     if let Some(tag) = badge {
         head = head.push(ui::tag(tag));
     }
@@ -373,19 +402,27 @@ fn tagged_switch_setting<'a>(
     if let Some(detail) = detail.filter(|d| !d.is_empty()) {
         copy = copy.push(note(detail));
     }
-    let row = row![
-        Space::new().height(52),
-        container(copy).padding(Padding {
-            top: 8.,
-            right: 12.,
-            bottom: 8.,
-            left: 0.,
-        }),
-        switch(g, id, on, None),
-    ]
-    .width(Length::Fill)
-    .align_y(iced::Center)
-    .into();
+    let body = container(copy).padding(Padding {
+        top: 8.,
+        right: 12.,
+        bottom: 8.,
+        left: 0.,
+    });
+    let mut line = row![Space::new().height(52)];
+    if matched {
+        line = line.push(
+            container(Space::new())
+                .width(3)
+                .height(26)
+                .style(ui::box_faded(|_| surface(RED, 2.))),
+        ).push(Space::new().width(10));
+    }
+    let row = line
+        .push(body)
+        .push(switch(g, id, on, None))
+        .width(Length::Fill)
+        .align_y(iced::Center)
+        .into();
     match msg {
         Some(press) => button(row)
             .width(Length::Fill)
@@ -418,12 +455,13 @@ fn grid_switches<'a>(items: Vec<El<'a>>) -> Vec<El<'a>> {
 }
 
 fn compact_switch<'a>(g: &Ground<'a>, id: &str, name: String, on: bool, msg: Message) -> El<'a> {
+    let matched = query_hits(g, &name, None);
     let inner = row![
         Space::new().height(46),
         text(name)
             .size(14.5)
             .font(theme::SANS_SEMI)
-            .color(ui::faded(INK))
+            .color(ui::faded(if matched { HOT } else { INK }))
             .width(Length::Fill),
         switch(g, id, on, None),
     ]
@@ -480,7 +518,8 @@ fn fixed<'a>(s: &'static str) -> El<'a> {
         .into()
 }
 
-fn slider_row<'a>(
+fn slider_row_inner<'a>(
+    matched: bool,
     name: String,
     detail: Option<String>,
     value: String,
@@ -494,11 +533,36 @@ fn slider_row<'a>(
         .height(20)
         .style(ui::slider_style());
     let readout = container(label(value, 14.5, INK)).align_right(58);
-    setting(
+    setting_inner(
+        matched,
         name,
         detail,
         row![bar, readout].spacing(8).align_y(iced::Center).into(),
     )
+}
+
+fn slider_row<'a>(
+    name: String,
+    detail: Option<String>,
+    value: String,
+    shown: f32,
+    steps: usize,
+    on: impl Fn(f32) -> Message + 'a,
+) -> El<'a> {
+    slider_row_inner(false, name, detail, value, shown, steps, on)
+}
+
+fn q_slider<'a>(
+    g: &Ground<'a>,
+    name: String,
+    detail: Option<String>,
+    value: String,
+    shown: f32,
+    steps: usize,
+    on: impl Fn(f32) -> Message + 'a,
+) -> El<'a> {
+    let matched = query_hits(g, &name, detail.as_deref());
+    slider_row_inner(matched, name, detail, value, shown, steps, on)
 }
 
 pub(super) fn level<'a>(
@@ -514,27 +578,46 @@ pub(super) fn level<'a>(
 pub(super) fn scale_row<'a>(g: &Ground<'a>) -> El<'a> {
     let w = g.words;
     let s = g.settings;
+    let auto = s.ui_scale == 0;
     let scale = g.scale_draft.unwrap_or_else(|| {
-        if s.ui_scale == 0 {
+        if auto {
             ui::auto_scale()
         } else {
             s.ui_scale
         }
     });
     let shown = crate::settings::scale_fraction(scale);
-    let bar = slider(0.0..=1.0, shown, Message::Scale)
+    let bar: El<'a> = slider(0.0..=1.0, shown, Message::Scale)
         .step(1.0 / (crate::settings::SCALE_MOST - crate::settings::SCALE_LEAST) as f32)
         .width(156)
         .height(20)
         .on_release(Message::ScaleDone)
-        .style(ui::slider_style());
-    setting(
-        w.t("scale"),
-        Some(w.t("pref-size-note")),
-        row![bar, container(label(format!("{scale}%"), 14.5, INK)).align_right(58)]
-            .spacing(8)
-            .align_y(iced::Center)
-            .into(),
+        .style(ui::slider_style())
+        .into();
+    let bar = if auto {
+        ui::fading(0.45, || bar)
+    } else {
+        bar
+    };
+    let readout_text = if auto {
+        format!("{} · {scale}%", w.t("pref-auto"))
+    } else {
+        format!("{scale}%")
+    };
+    let title = w.t("scale");
+    let detail = Some(w.t("pref-size-note"));
+    let matched = query_hits(g, &title, detail.as_deref());
+    setting_inner(
+        matched,
+        title,
+        detail,
+        row![
+            bar,
+            container(label(readout_text, 14.5, if auto { SOFT } else { INK })).align_right(92)
+        ]
+        .spacing(8)
+        .align_y(iced::Center)
+        .into(),
     )
 }
 
@@ -576,7 +659,7 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
         block(
             w.t("look-tile"),
             vec![
-                setting(w.t("pref-lang"), None, lang),
+                q_setting(g, w.t("pref-lang"), None, lang),
                 switch_setting(
                     g,
                     "auto-scale",
@@ -586,13 +669,13 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
                     Some(Message::AutoScale(s.ui_scale != 0)),
                 ),
                 scale_row(g),
-                setting(w.t("pref-start"), None, start),
+                q_setting(g, w.t("pref-start"), None, start),
             ],
         ),
         block(
             w.t("pref-behavior"),
             vec![
-                setting(w.t("pref-autorun"), None, autostart_control),
+                q_setting(g, w.t("pref-autorun"), None, autostart_control),
                 switch_setting(
                     g,
                     "close-to-tray",
@@ -614,7 +697,7 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
         block(
             w.t("builds"),
             vec![
-                setting(w.t("pref-channel"), None, channel),
+                q_setting(g, w.t("pref-channel"), None, channel),
                 switch_setting(
                     g,
                     "quiet-updates",
@@ -773,9 +856,10 @@ fn account_page<'a>(g: &Ground<'a>) -> El<'a> {
     if s.token.is_empty() {
         return block(
             w.t("prefs-account"),
-            vec![setting(
+            vec![q_setting(
+                g,
                 w.t("account"),
-                None,
+                Some(w.t("pref-account-empty")),
                 accent_action(w.t("prefs-login"), Message::SignIn),
             )],
         );
@@ -1013,7 +1097,8 @@ fn replays_page<'a>(g: &Ground<'a>) -> El<'a> {
         block(
             w.t("play-tile"),
             vec![
-                slider_row(
+                q_slider(
+                    g,
                     w.t("background-dim"),
                     None,
                     percent(s.background_dim),
@@ -1021,7 +1106,8 @@ fn replays_page<'a>(g: &Ground<'a>) -> El<'a> {
                     100,
                     Message::Dim,
                 ),
-                slider_row(
+                q_slider(
+                    g,
                     w.t("background-blur"),
                     None,
                     percent(s.background_blur),
@@ -1029,7 +1115,8 @@ fn replays_page<'a>(g: &Ground<'a>) -> El<'a> {
                     100,
                     Message::Blur,
                 ),
-                slider_row(
+                q_slider(
+                    g,
                     w.t("cursor-size"),
                     None,
                     format!("{} %", s.cursor_size),
@@ -1037,7 +1124,8 @@ fn replays_page<'a>(g: &Ground<'a>) -> El<'a> {
                     CURSOR_SIZES.len().saturating_sub(1),
                     Message::CursorSize,
                 ),
-                slider_row(
+                q_slider(
+                    g,
                     w.t("meter-size"),
                     None,
                     format!("{} %", s.meter_size),
@@ -1082,7 +1170,7 @@ fn replays_page<'a>(g: &Ground<'a>) -> El<'a> {
                     s.skin_sounds,
                     Some(Message::SkinSounds(!s.skin_sounds)),
                 ),
-                setting(w.t("video-board"), Some(w.t("video-board-note")), board),
+                q_setting(g, w.t("video-board"), Some(w.t("video-board-note")), board),
             ],
         ),
         block(w.t("elements-tile"), grid_switches(effect_items)),
@@ -1098,7 +1186,8 @@ fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
         block(
             w.t("replays"),
             vec![
-                slider_row(
+                q_slider(
+                    g,
                     w.t("music"),
                     None,
                     percent(s.music_level),
@@ -1106,7 +1195,8 @@ fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
                     100,
                     Message::Music,
                 ),
-                slider_row(
+                q_slider(
+                    g,
                     w.t("hitsounds"),
                     None,
                     percent(s.hitsound_level),
@@ -1114,7 +1204,8 @@ fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
                     100,
                     Message::Hitsounds,
                 ),
-                slider_row(
+                q_slider(
+                    g,
                     w.t("player-sound"),
                     None,
                     percent(s.player_level),
@@ -1122,7 +1213,8 @@ fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
                     100,
                     Message::PlayerLevel,
                 ),
-                slider_row(
+                q_slider(
+                    g,
                     w.t("preview-sound"),
                     None,
                     percent(s.preview_level),
@@ -1135,7 +1227,8 @@ fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
         block(
             w.t("pref-in-watch"),
             vec![
-                slider_row(
+                q_slider(
+                    g,
                     w.t("spectator-music"),
                     None,
                     percent(s.spectator_music_level),
@@ -1143,7 +1236,8 @@ fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
                     100,
                     Message::SpectatorMusic,
                 ),
-                slider_row(
+                q_slider(
+                    g,
                     w.t("spectator-hitsounds"),
                     None,
                     percent(s.spectator_hitsound_level),
@@ -1230,7 +1324,13 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
         block(w.t("community-tile"), privacy_rows),
     ];
 
-    if !s.token.is_empty() {
+    if s.token.is_empty() {
+        blocks.push(
+            container(note(w.t("pref-community-empty")))
+                .padding([4, 6])
+                .into(),
+        );
+    } else {
         let here = s.chat_id.or(g.account.map(|me| me.telegram_id));
         let mut send_rows = Vec::new();
         if g.account.is_some_and(|me| !me.telegram) {
@@ -1513,7 +1613,8 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
                     s.witness_overlay,
                     running.then_some(Message::WitnessOverlay(!s.witness_overlay)),
                 ),
-                slider_row(
+                q_slider(
+                    g,
                     w.t("overlay-scale"),
                     None,
                     format!("{scale} %"),
@@ -1673,7 +1774,8 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
                 Some(Message::Worker(!on)),
             ),
             container(status_block).padding([10, 0]).into(),
-            slider_row(
+            q_slider(
+                g,
                 w.t("worker-cache"),
                 None,
                 format!("{} {}", s.worker_cache_mb, w.t("mb")),
@@ -2197,10 +2299,10 @@ fn render_page<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
     let params = block(
         w.t("prefs-render-tile"),
         vec![
-            setting(w.t("pref-resolution"), None, res),
-            setting(w.t("render-frames"), None, fps),
-            setting(w.t("pref-codec"), None, fixed("H.264")),
-            setting(w.t("pref-quality"), None, quality),
+            q_setting(g, w.t("pref-resolution"), None, res),
+            q_setting(g, w.t("render-frames"), None, fps),
+            q_setting(g, w.t("pref-codec"), None, fixed("H.264")),
+            q_setting(g, w.t("pref-quality"), None, quality),
         ],
     );
     let processing = block(
@@ -2222,7 +2324,8 @@ fn render_page<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
                 s.export_audio,
                 Some(Message::ExportAudio(!s.export_audio)),
             ),
-            slider_row(
+            q_slider(
+                g,
                 w.t("render-cpu"),
                 None,
                 format!("{} %", s.cpu_share),
@@ -2446,8 +2549,20 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
             }
             matches += 1;
         }
-        if query.is_empty() && matches!(page, Page::Game | Page::Community | Page::About) {
-            nav = nav.push(Space::new().height(20));
+        if query.is_empty() {
+            let group = match page {
+                Page::General => Some("pref-nav-app"),
+                Page::Game => Some("pref-nav-play"),
+                Page::Community => Some("pref-nav-network"),
+                _ => None,
+            };
+            if let Some(key) = group {
+                let top = if page == Page::General { 2. } else { 14. };
+                nav = nav.push(
+                    container(label(w.t(key), 11.5, Color { a: 0.65, ..SOFT }))
+                        .padding(Padding { top, right: 12., bottom: 4., left: 12. }),
+                );
+            }
         }
         let active = if page == g.page {
             g.swap
@@ -2563,7 +2678,10 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
     ]
     .height(44)
     .align_y(iced::Center);
-    if matches!(g.page, Page::General | Page::Skins | Page::Render) {
+    if matches!(
+        g.page,
+        Page::General | Page::Replays | Page::Skins | Page::Sound | Page::Render | Page::Witness
+    ) {
         title = title.push(action(
             row![
                 glyph(Icon::Undo, 18., SOFT),

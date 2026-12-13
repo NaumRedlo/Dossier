@@ -756,53 +756,93 @@ impl Context<'_> {
             } else {
                 map = map.push(badge);
             }
-            let tint = [a, b]
+            let mut song = column![clipped(title, 15., INK)].spacing(4);
+            let sub = [entry.and_then(|e| e.artist.clone()), entry.and_then(|e| e.version.clone())]
                 .into_iter()
-                .find(|p| Some(p.player) == round.picked_by)
-                .map(player_colour)
-                .unwrap_or(INK);
-            let mut song = column![clipped(title, 15., tint)].spacing(4);
-            if let Some(artist) = entry.and_then(|e| e.artist.clone()) {
-                song = song.push(clipped(artist, 13., MUTED));
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" — ");
+            if !sub.is_empty() {
+                song = song.push(clipped(sub, 13., MUTED));
+            }
+            let mut info_line = row![].spacing(8).align_y(Alignment::Center);
+            if let Some(picker) = [a, b].into_iter().find(|p| Some(p.player) == round.picked_by) {
+                let pt = player_colour(picker);
+                info_line = info_line.push(
+                    row![
+                        container(Space::new()).width(6).height(6).style(plate(pt, 3.)),
+                        strong(w.with("archive-pick-by", &[("player", label(picker))]), 12., pt),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                );
+            }
+            if let Some(sr) = entry.and_then(|m| m.stars).filter(|v| *v > 0.) {
+                info_line = info_line.push(crate::dossier::star_pill(w.decimal(sr.into(), 2), sr, 11.));
+            }
+            if entry.and_then(|m| m.stars).is_some_and(|v| v > 0.) || round.picked_by.is_some() {
+                song = song.push(info_line);
             }
             map = map.push(song.width(Length::Fill));
             let played = |p: &Seat| round.scores.get(&p.player.to_string());
-            let value = |p: &Seat| -> View<'a> {
+            let score_a = played(a).map(|s| s.score.max(0));
+            let score_b = played(b).map(|s| s.score.max(0));
+            let value = |p: &Seat, other_score: Option<i64>| -> View<'a> {
                 let Some(v) = played(p) else {
                     return words("—".into(), 15., FAINT);
                 };
-                let mut parts = Vec::new();
-                if let Some(acc) = accuracy(v) {
-                    parts.push(w.percent(acc));
-                }
-                if let Some(combo) = v.combo {
-                    parts.push(format!("{}×", w.lang().group(combo.max(0) as u64)));
-                }
-                if let Some(misses) = v.misses {
-                    parts.push(format!("×{misses}"));
-                }
                 let won = round.winner == Some(p.player);
                 let tint = player_colour(p);
                 let mut head = row![strong(w.lang().group(v.score.max(0) as u64), 17., if won { tint } else { INK })]
                     .spacing(6).align_y(Alignment::Center);
-                if won { head = head.push(glyph(Icon::Trophy, 14., tint)); }
-                let mut block = column![head, clipped(parts.join("   "), 13., MUTED)].spacing(4);
+                if won {
+                    head = head.push(glyph(Icon::Trophy, 14., tint));
+                    if let Some(other) = other_score.filter(|&o| v.score.max(0) > o) {
+                        head = head.push(words(format!("+{}", compact_score(v.score.max(0) - other)), 12., MUTED));
+                    }
+                }
+                let mut stats_row = row![].spacing(8).align_y(Alignment::Center);
+                if let Some(acc) = accuracy(v) {
+                    stats_row = stats_row.push(words(w.percent(acc), 13., MUTED));
+                }
+                if let Some(combo) = v.combo {
+                    stats_row = stats_row.push(words(format!("{}x", w.lang().group(combo.max(0) as u64)), 13., MUTED));
+                }
+                if let Some(misses) = v.misses {
+                    let miss_colour = if misses > 0 { LOST } else { Color { a: 0.8, ..WON } };
+                    stats_row = stats_row.push(strong(format!("✕ {misses}"), 12.5, miss_colour));
+                }
+                let mut block = column![head, stats_row].spacing(4);
                 if let Some(map) = entry {
                     let mods = if v.mods.is_empty() { &map.mods } else { &v.mods };
-                    let mut extra = row![].spacing(5).align_y(Alignment::Center);
-                    let codes = mods.iter().filter(|m| !matches!(m.as_str(), "NM" | "CL")).cloned().collect::<Vec<_>>().join("");
-                    if !codes.is_empty() { extra = extra.push(strong(codes, 12., tint)); }
+                    let mut extra = row![].spacing(6).align_y(Alignment::Center);
+                    let visible: Vec<&str> = mods.iter().map(String::as_str).filter(|m| !matches!(*m, "NM" | "CL")).collect();
+                    let main_mods: Vec<&str> = visible.iter().copied().filter(|m| *m != "NF").collect();
+                    let has_nf = visible.contains(&"NF");
+                    if !main_mods.is_empty() || has_nf {
+                        let mut mod_line = row![].spacing(4).align_y(Alignment::Center);
+                        if !main_mods.is_empty() {
+                            mod_line = mod_line.push(strong(main_mods.join(" "), 12., tint));
+                        }
+                        if has_nf {
+                            mod_line = mod_line.push(words("NF".into(), 11.5, FAINT));
+                        }
+                        extra = extra.push(mod_line);
+                    }
                     // The archive stores the difficulty of the pool combination.
                     // A player's different free-mod choice needs a fresh calculation.
-                    let stars = if mods == &map.mods && map.stars.is_some() {
-                        map.stars
+                    let differ = mods != &map.mods;
+                    let stars = if !differ {
+                        None
                     } else {
                         self.state.score_stars.get(map.beatmap_id, mods, None)
                     };
                     if let Some(sr) = stars.filter(|v| *v > 0.) {
                         extra = extra.push(crate::dossier::star_pill(w.decimal(sr.into(), 2), sr, 11.));
                     }
-                    block = block.push(extra);
+                    if !visible.is_empty() || differ {
+                        block = block.push(extra);
+                    }
                 }
                 block.into()
             };
@@ -811,8 +851,8 @@ impl Context<'_> {
             let line = layout(
                 words(round.ordinal.to_string(), 14., MUTED),
                 map.into(),
-                value(a),
-                value(b),
+                value(a, score_b),
+                value(b, score_a),
                 bold(format!("{x} : {y}"), 19., INK),
             );
             let mut card = column![line].spacing(2);
@@ -839,12 +879,13 @@ impl Context<'_> {
             let mut line = row![].spacing(12);
             for e in chunk {
                 let round = sheet.rounds.iter().map(|r| &r.round).find(|r| r.slot == e.slot);
+                let banned = e.banned_by.is_some();
                 let actor = e
                     .banned_by
                     .or_else(|| round?.picked_by)
                     .and_then(|id| d.players.iter().find(|p| p.player == id));
                 let tint = actor.map(player_colour).unwrap_or(MUTED);
-                let (icon, action) = if e.banned_by.is_some() {
+                let (icon, action) = if banned {
                     (Icon::Ban, self.w.t("duels-ban"))
                 } else if actor.is_some() {
                     (Icon::Check, self.w.t("duels-pick"))
@@ -856,25 +897,56 @@ impl Context<'_> {
                 } else {
                     (Icon::Clock, self.w.t("archive-unused"))
                 };
-                let mut status = row![glyph(icon, 15., tint), strong(action, 13., tint)]
+                let mut left_status = row![glyph(icon, 15., tint), strong(action, 13., tint)]
                     .spacing(6)
                     .align_y(Alignment::Center);
                 if let Some(player) = actor {
-                    status = status.push(clipped(label(player), 13., tint));
+                    left_status = left_status.push(
+                        text(label(player))
+                            .size(13.)
+                            .font(theme::SANS_SEMI)
+                            .color(ui::faded(tint))
+                            .wrapping(text::Wrapping::None),
+                    );
+                }
+                let winner = if !banned {
+                    round.and_then(|r| {
+                        let win_id = r.winner?;
+                        let player = d.players.iter().find(|p| p.player == win_id)?;
+                        Some((r.ordinal, player))
+                    })
+                } else {
+                    None
+                };
+                let mut status_bar = row![container(left_status).clip(true).width(Length::Fill)]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                if let Some((ordinal, win_player)) = winner {
+                    let wt = player_colour(win_player);
+                    let win_badge = row![
+                        glyph(Icon::Trophy, 12., wt),
+                        strong(
+                            self.w.with(
+                                "archive-round-win",
+                                &[("round", ordinal.to_string()), ("player", label(win_player))],
+                            ),
+                            12.,
+                            wt,
+                        ),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+                    status_bar = status_bar.push(win_badge);
                 }
                 let stars: View = e
                     .stars
                     .filter(|v| *v > 0.)
                     .map(|v| crate::dossier::star_pill(self.w.decimal(v.into(), 2), v, 13.))
                     .unwrap_or_else(|| Space::new().into());
-                let content = column![
+                let body = column![
                     row![slot_tag(&e.slot), ui::grow(), stars],
                     ui::grow_tall(),
-                    clipped(
-                        e.title.clone().unwrap_or_else(|| e.slot.clone()),
-                        17.,
-                        if e.banned_by.is_none() && actor.is_some() { tint } else { INK }
-                    ),
+                    clipped(e.title.clone().unwrap_or_else(|| e.slot.clone()), 17., INK),
                     clipped(
                         [e.artist.clone(), e.version.clone()]
                             .into_iter()
@@ -884,12 +956,22 @@ impl Context<'_> {
                         13.,
                         MUTED
                     ),
-                    container(status).padding([4, 8]).style(plate(iced::color!(0x110e15), 7.))
+                    container(status_bar).padding([4, 8]).style(plate(iced::color!(0x110e15), 7.))
                 ]
                 .spacing(4);
+                let content: View = if banned {
+                    ui::fading(0.74, || body.into())
+                } else {
+                    body.into()
+                };
                 let tile = container(content).padding(15).height(158).width(Length::Fill);
                 line = line.push(if let Some(h) = self.art(e.beatmapset_id) {
-                    ui::behind(tile, ui::veiled(h, 13., theme::GROUND, 0.56, 0.87, 0.99))
+                    let veil = if banned {
+                        ui::veiled(h, 13., theme::GROUND, 0.78, 0.93, 0.998)
+                    } else {
+                        ui::veiled(h, 13., theme::GROUND, 0.64, 0.90, 0.995)
+                    };
+                    ui::behind(tile, veil)
                 } else {
                     tile.style(super::slab_faded()).into()
                 });
@@ -906,14 +988,15 @@ impl Context<'_> {
         if sheet.rounds.is_empty() {
             return panel(words(self.w.t("duels-history-no-rounds"), 15., MUTED));
         }
-        let values = |seat: &Seat, wins: u32| {
+        let mc = series_match_cost(sheet, a.player, b.player);
+        let values = |seat: &Seat, wins: u32, cost: Option<f64>| {
             let scores: Vec<_> = sheet
                 .rounds
                 .iter()
                 .filter_map(|r| r.round.scores.get(&seat.player.to_string()))
                 .collect();
             let acc: Option<Vec<_>> = scores.iter().map(|s| accuracy(s)).collect();
-            let missed: Option<u64> = scores.iter().map(|s| s.misses.map(u64::from)).sum();
+            let missed = series_misses(&scores);
             let complete = !scores.is_empty() && scores.len() == sheet.rounds.len();
             let fmt = |s: Option<String>| s.filter(|_| complete).unwrap_or_else(|| "—".into());
             let picked = |own: bool| {
@@ -952,18 +1035,19 @@ impl Context<'_> {
             let metrics = [
                 (fmt(average.map(|v| self.w.percent(v))), average),
                 (fmt(peak.map(|v| self.w.percent(v))), peak),
-                (fmt(combo.map(|n| format!("{n}×"))), combo.map(|v| v as f64)),
-                (fmt(missed.map(|n| n.to_string())), missed.map(|v| v as f64)),
+                (fmt(combo.map(|n| format!("{}x", self.w.lang().group(n.max(0) as u64)))), combo.map(|v| v as f64)),
+                (fmt(missed.map(|n| self.w.lang().group(n))), missed.map(|v| v as f64)),
                 (fmt(mean.map(|v| self.w.lang().group(v))), mean.map(|v| v as f64)),
                 (fmt(best.map(|v| self.w.lang().group(v))), best.map(|v| v as f64)),
                 (wins.to_string(), Some(wins as f64)),
+                (fmt(cost.map(|v| self.w.decimal(v, 2))), cost),
                 (picked(true), None),
                 (picked(false), None),
             ];
             (total, metrics)
         };
-        let (left_total, left) = values(a, x);
-        let (right_total, right) = values(b, y);
+        let (left_total, left) = values(a, x, mc.map(|v| v.0));
+        let (right_total, right) = values(b, y, mc.map(|v| v.1));
         let colours = [player_colour(a), player_colour(b)];
         let heading = |icon, key| row![glyph(icon, 19., MUTED), strong(self.w.t(key), 18., INK)]
             .spacing(10).align_y(Alignment::Center);
@@ -992,18 +1076,28 @@ impl Context<'_> {
         let chart = panel(chart);
         let mut table = column![heading(Icon::Compare, "archive-compare")].spacing(12);
         for (i, key) in ["archive-accuracy", "archive-peak", "archive-combo", "archive-misses",
-            "archive-average", "archive-best", "duels-won", "archive-own", "archive-away"].iter().enumerate() {
+            "archive-average", "archive-best", "duels-won", "duels-match-cost", "archive-own", "archive-away"].iter().enumerate() {
             let (l, r) = (&left[i], &right[i]);
             let lead = l.1.zip(r.1).filter(|_| l.0 != r.0 && l.0 != "—" && r.0 != "—")
                 .and_then(|(l, r)| if l == r { None } else { Some(usize::from((l < r) != (*key == "archive-misses"))) });
             let tint = |n| if lead == Some(n) { colours[n] } else { INK };
-            if i == 4 || i == 6 {
+            if i == 4 || i == 6 || i == 8 {
                 table = table.push(container(Space::new()).height(1).width(Length::Fill)
                     .style(plate(Color { a: 0.08, ..INK }, 0.)));
             }
+            let metric_title: View = if *key == "duels-match-cost" {
+                ui::tip(
+                    row![words(self.w.t(key), 14., MUTED), glyph(Icon::Help, 12., FAINT)]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    self.w.t("duels-match-cost-tip"),
+                )
+            } else {
+                words(self.w.t(key), 14., MUTED)
+            };
             table = table.push(row![
                 container(strong(l.0.clone(), 16., tint(0))).width(Length::Fill),
-                container(words(self.w.t(key), 14., MUTED)).center_x(Length::FillPortion(2)),
+                container(metric_title).center_x(Length::FillPortion(2)),
                 container(strong(r.0.clone(), 16., tint(1))).width(Length::Fill).align_x(Alignment::End)
             ].align_y(Alignment::Center));
         }
@@ -1014,6 +1108,45 @@ impl Context<'_> {
         } else {
             column![chart, table].spacing(16).into()
         }
+    }
+}
+
+fn series_misses(scores: &[&Played]) -> Option<u64> {
+    scores.iter().any(|s| s.misses.is_some()).then(|| scores.iter().map(|s| u64::from(s.misses.unwrap_or(0))).sum())
+}
+
+fn series_match_cost(sheet: &ResultSheet, a: i64, b: i64) -> Option<(f64, f64)> {
+    let (a_id, b_id) = (a.to_string(), b.to_string());
+    let mut sum_a = 0.0;
+    let mut sum_b = 0.0;
+    let mut n = 0usize;
+    for r in &sheet.rounds {
+        let (Some(pa), Some(pb)) = (r.round.scores.get(&a_id), r.round.scores.get(&b_id)) else { continue };
+        let (sa, sb) = (pa.score.max(0) as f64, pb.score.max(0) as f64);
+        let avg = (sa + sb) / 2.0;
+        if avg <= 0.0 {
+            continue;
+        }
+        sum_a += sa / avg;
+        sum_b += sb / avg;
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    let factor = (2.0 / (n as f64 + 2.0)) * 1.2;
+    Some((sum_a * factor, sum_b * factor))
+}
+
+fn compact_score(v: i64) -> String {
+    if v >= 1_000_000 {
+        format!("{:.2}M", v as f64 / 1_000_000.)
+    } else if v >= 100_000 {
+        format!("{}k", (v + 500) / 1_000)
+    } else if v >= 10_000 {
+        format!("{:.1}k", v as f64 / 1_000.)
+    } else {
+        v.to_string()
     }
 }
 
@@ -1046,13 +1179,48 @@ impl canvas::Program<Parent> for ScoreChart {
             let h = 8. + (bounds.height - 16.) * i as f32 / 4.;
             frame.stroke(&canvas::Path::line(Point::new(0., h), Point::new(bounds.width, h)),
                 canvas::Stroke::default().with_color(Color { a: 0.07 * self.alpha, ..INK }));
+            if i == 0 || i == 2 {
+                let tick_val = if i == 0 { max } else { min + (max - min) / 2 };
+                frame.fill_text(canvas::Text {
+                    content: compact_score(tick_val),
+                    position: Point::new(4., h + 8.),
+                    color: Color { a: 0.35 * self.alpha, ..MUTED },
+                    size: 10.5.into(),
+                    font: theme::SANS,
+                    ..Default::default()
+                });
+            }
+        }
+        let mut pts = Vec::with_capacity(self.points.len());
+        let mut ys = Vec::with_capacity(self.points.len());
+        for scores in &self.points {
+            let y0 = scores[0].map(y);
+            let y1 = scores[1].map(y);
+            let mut l0 = y0.map(|p| {
+                let above = scores[1].map_or(true, |other| scores[0].unwrap() >= other);
+                p + if above { -14. } else { 14. }
+            });
+            let mut l1 = y1.map(|p| {
+                let above = scores[0].map_or(false, |other| scores[1].unwrap() > other);
+                p + if above { -14. } else { 14. }
+            });
+            if let (Some(a), Some(b)) = (l0.as_mut(), l1.as_mut()) {
+                let diff = (*a - *b).abs();
+                if diff < 20. {
+                    let push = (20. - diff) * 0.5;
+                    if *a <= *b { *a -= push; *b += push; } else { *a += push; *b -= push; }
+                }
+            }
+            let clamp_y = |v: f32| v.clamp(11., bounds.height - 11.);
+            pts.push([y0, y1]);
+            ys.push([l0.map(clamp_y), l1.map(clamp_y)]);
         }
         for side in 0..2 {
             let colour = Color { a: self.alpha, ..self.colours[side] };
             let mut prev = None;
             for (at, scores) in self.points.iter().enumerate() {
                 let Some(v) = scores[side] else { prev = None; continue };
-                let point = Point::new((at as f32 + 0.5) * step, y(v));
+                let point = Point::new((at as f32 + 0.5) * step, pts[at][side].unwrap());
                 if let Some(start) = prev {
                     frame.stroke(&canvas::Path::line(start, point),
                         canvas::Stroke::default().with_color(colour).with_width(2.5));
@@ -1060,11 +1228,10 @@ impl canvas::Program<Parent> for ScoreChart {
                 prev = Some(point);
                 frame.fill(&canvas::Path::circle(point, 5.), Color { a: self.alpha, ..theme::GROUND });
                 frame.fill(&canvas::Path::circle(point, 3.5), colour);
-                let above = scores[1-side].map_or(side == 0, |other| v > other || (v == other && side == 0));
                 frame.fill_text(canvas::Text {
-                    content: if step < 78. && v >= 1000 { format!("{:.1}k", v as f64 / 1000.) } else { v.to_string() },
-                    position: Point::new(point.x, point.y + if above { -16. } else { 16. }),
-                    color: colour, size: 13.into(), font: theme::SANS_SEMI,
+                    content: compact_score(v),
+                    position: Point::new(point.x, ys[at][side].unwrap()),
+                    color: colour, size: 12.5.into(), font: theme::SANS_SEMI,
                     align_x: iced::alignment::Horizontal::Center.into(),
                     align_y: iced::alignment::Vertical::Center,
                     ..Default::default()
@@ -1334,5 +1501,27 @@ mod tests {
         state.update(Message::Tab(Tab::Stats));
         state.update(Message::Select(Default::default()));
         assert_eq!(state.tab, Tab::Rounds);
+    }
+
+    #[test]
+    fn misses_and_match_cost_handle_partial_zero_miss_and_round_weights() {
+        let zero_omitted = Played { score: 982_490, misses: None, ..Default::default() };
+        let with_misses = Played { score: 43_991, misses: Some(170), ..Default::default() };
+        assert_eq!(series_misses(&[&zero_omitted, &with_misses]), Some(170));
+        assert_eq!(series_misses(&[&zero_omitted]), None);
+
+        assert_eq!(compact_score(1_033_205), "1.03M");
+        assert_eq!(compact_score(982_490), "982k");
+        assert_eq!(compact_score(78_473), "78.5k");
+        assert_eq!(compact_score(62), "62");
+
+        use crate::duels::RecordedRound;
+        let mut r = RecordedRound { round: Default::default(), title: None };
+        r.round.scores.insert("1".into(), Played { score: 600_000, ..Default::default() });
+        r.round.scores.insert("2".into(), Played { score: 200_000, ..Default::default() });
+        let sheet = ResultSheet { rounds: vec![r], ..Default::default() };
+        let (mc_a, mc_b) = series_match_cost(&sheet, 1, 2).unwrap();
+        assert!((mc_a - 1.2).abs() < 1e-6);
+        assert!((mc_b - 0.4).abs() < 1e-6);
     }
 }

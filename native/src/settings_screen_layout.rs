@@ -1,21 +1,22 @@
 use super::*;
-use iced::widget::column;
+use iced::widget::{column, slider};
+use iced::{Border, Color};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,
+    Appearance,
     Account,
     Game,
-    Witness,
-    Appearance,
     Replays,
-    About,
     Skins,
     Sound,
     Render,
     Community,
+    Witness,
     Worker,
     Storage,
+    About,
     // Legacy board retained for the existing drag-and-drop gallery fixtures.
     All,
 }
@@ -61,17 +62,17 @@ impl Page {
         match self {
             Self::General => (&[Language], &[]),
             Self::Appearance => (&[Look], &[Scene]),
-            Self::Replays => (&[Play, Elements], &[Skins]),
-            Self::About => (&[Builds], &[Videos]),
+            Self::Replays => (&[Play, Elements], &[]),
+            Self::About => (&[Builds], &[]),
             Self::Account => (&[Account, Device], &[ThisDevice]),
             Self::Game => (&[Sources], &[]),
             Self::Witness => (&[Witness], &[Overlay]),
-            Self::Skins => (&[Skins, Play, Elements], &[]),
-            Self::Render => (&[Render, Videos, Elements], &[]),
+            Self::Skins => (&[Skins], &[]),
+            Self::Render => (&[Render], &[]),
             Self::Sound => (&[Sound], &[]),
             Self::Community => (&[Community], &[Receive, Chats]),
             Self::Worker => (&[Worker], &[]),
-            Self::Storage => (&[Storage], &[Maps]),
+            Self::Storage => (&[Storage], &[Maps, Videos]),
             Self::All => (&[], &[]),
         }
     }
@@ -112,23 +113,16 @@ impl Page {
     }
 }
 
-fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(content)
-        .width(Length::Fill)
-        .padding([20, 24])
-        .style(ui::box_faded(|_| surface(PAPER, 14.)))
-        .into()
-}
-
-use iced::widget::slider;
-use iced::{Border, Color};
 const INK: Color = Color::from_rgb8(245, 238, 235);
 const RED: Color = Color::from_rgb8(237, 51, 68);
 const HOT: Color = Color::from_rgb8(255, 112, 122);
 const ITEM: Color = Color::from_rgb8(33, 30, 34);
 const SOFT: Color = Color::from_rgb8(188, 168, 169);
 const PAPER: Color = Color::from_rgb8(13, 9, 14);
+const LINE: Color = Color::from_rgb8(28, 22, 28);
+const CARD_EDGE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.055);
 type El<'a> = Element<'a, Message>;
+
 fn surface(c: Color, r: f32) -> iced::widget::container::Style {
     iced::widget::container::Style {
         background: Some(c.into()),
@@ -136,6 +130,19 @@ fn surface(c: Color, r: f32) -> iced::widget::container::Style {
         ..Default::default()
     }
 }
+
+fn card_surface(r: f32) -> iced::widget::container::Style {
+    iced::widget::container::Style {
+        background: Some(PAPER.into()),
+        border: Border {
+            color: CARD_EDGE,
+            width: 1.0,
+            radius: r.into(),
+        },
+        ..Default::default()
+    }
+}
+
 pub(super) fn label<'a>(s: impl Into<String>, size: f32, ink: Color) -> El<'a> {
     text(s.into())
         .size(size)
@@ -144,16 +151,26 @@ pub(super) fn label<'a>(s: impl Into<String>, size: f32, ink: Color) -> El<'a> {
         .wrapping(text::Wrapping::None)
         .into()
 }
+
 fn note<'a>(s: String) -> El<'a> {
     text(s)
-        .size(14)
+        .size(13.5)
         .color(ui::faded(SOFT))
         .font(theme::SANS)
         .into()
 }
+
+fn small_note<'a>(s: String, colour: Color) -> El<'a> {
+    text(s)
+        .size(13.5)
+        .color(ui::faded(colour))
+        .font(theme::SANS)
+        .into()
+}
+
 pub(super) fn action<'a>(content: impl Into<El<'a>>, msg: Message) -> El<'a> {
     button(content)
-        .padding([9, 14])
+        .padding([8, 14])
         .style(ui::button_faded(|_, status| button::Style {
             background: Some(
                 if status == button::Status::Hovered {
@@ -170,6 +187,31 @@ pub(super) fn action<'a>(content: impl Into<El<'a>>, msg: Message) -> El<'a> {
         .on_press(msg)
         .into()
 }
+
+fn accent_action<'a>(text_label: String, msg: Message) -> El<'a> {
+    button(label(text_label, 14.5, Color::WHITE))
+        .padding([9, 16])
+        .style(ui::button_faded(|_, status| button::Style {
+            background: Some(
+                if status == button::Status::Hovered {
+                    Color::from_rgb8(248, 72, 86)
+                } else {
+                    RED
+                }
+                .into(),
+            ),
+            border: Border::default().rounded(8),
+            text_color: Color::WHITE,
+            ..Default::default()
+        }))
+        .on_press(msg)
+        .into()
+}
+
+fn chip_button<'a>(words: String, press: Message, danger: bool) -> El<'a> {
+    action(label(words, 14.0, if danger { HOT } else { INK }), press)
+}
+
 fn option_row<'a>(inside: impl Into<El<'a>>, active: f32, h: f32, msg: Message) -> El<'a> {
     let line = container(Space::new())
         .width(3)
@@ -201,16 +243,35 @@ fn option_row<'a>(inside: impl Into<El<'a>>, active: f32, h: f32, msg: Message) 
         .on_press(msg)
         .into()
 }
+
+fn divider<'a>() -> El<'a> {
+    container(Space::new())
+        .height(1)
+        .width(Length::Fill)
+        .style(ui::box_faded(|_| surface(LINE, 0.)))
+        .into()
+}
+
+pub(super) fn divided<'a>(content: El<'a>) -> El<'a> {
+    column![divider(), content].into()
+}
+
 fn block<'a>(title: String, rows: Vec<El<'a>>) -> El<'a> {
-    let mut list = column![label(title, 18., INK), Space::new().height(10)];
+    block_header(title, None, rows)
+}
+
+fn block_header<'a>(title: String, trailing: Option<El<'a>>, rows: Vec<El<'a>>) -> El<'a> {
+    let header: El<'a> = match trailing {
+        Some(right) => row![label(title, 17.5, INK), ui::grow(), right]
+            .align_y(iced::Center)
+            .spacing(12)
+            .into(),
+        None => label(title, 17.5, INK),
+    };
+    let mut list = column![header, Space::new().height(10)];
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
-            list = list.push(
-                container(Space::new())
-                    .height(1)
-                    .width(Length::Fill)
-                    .style(ui::box_faded(|_| surface(Color::from_rgb8(25, 20, 25), 0.))),
-            );
+            list = list.push(divider());
         }
         list = list.push(r);
     }
@@ -219,31 +280,40 @@ fn block<'a>(title: String, rows: Vec<El<'a>>) -> El<'a> {
             left: 24.,
             right: 24.,
             top: 20.,
-            bottom: 12.,
+            bottom: 14.,
         })
         .width(Length::Fill)
-        .style(ui::box_faded(|_| surface(PAPER, 14.)))
+        .style(ui::box_faded(|_| card_surface(14.)))
         .into()
 }
+
 pub(super) fn setting<'a>(name: String, detail: Option<String>, control: El<'a>) -> El<'a> {
     let mut copy = column![text(name)
         .size(15)
         .font(theme::SANS_SEMI)
         .color(ui::faded(INK))]
-    .spacing(4)
+    .spacing(3)
     .width(Length::Fill);
     if let Some(detail) = detail {
-        copy = copy.push(note(detail));
+        if !detail.is_empty() {
+            copy = copy.push(note(detail));
+        }
     }
     row![
-        Space::new().height(58),
-        container(copy).padding(Padding::ZERO.right(10)),
+        Space::new().height(52),
+        container(copy).padding(Padding {
+            top: 8.,
+            right: 12.,
+            bottom: 8.,
+            left: 0.,
+        }),
         control
     ]
     .width(Length::Fill)
     .align_y(iced::Center)
     .into()
 }
+
 pub(super) fn switch<'a>(g: &Ground<'a>, id: &str, on: bool, msg: Option<Message>) -> El<'a> {
     let track = iced::widget::canvas(ui::Track {
         k: mark_at(g, id, on),
@@ -260,6 +330,114 @@ pub(super) fn switch<'a>(g: &Ground<'a>, id: &str, on: bool, msg: Option<Message
         None => track.into(),
     }
 }
+
+fn switch_setting<'a>(
+    g: &Ground<'a>,
+    id: &str,
+    name: String,
+    detail: Option<String>,
+    on: bool,
+    msg: Option<Message>,
+) -> El<'a> {
+    let row = setting(name, detail, switch(g, id, on, None));
+    match msg {
+        Some(press) => button(row)
+            .width(Length::Fill)
+            .padding(0)
+            .style(theme::bare)
+            .on_press(press)
+            .into(),
+        None => ui::fading(0.55, || row),
+    }
+}
+
+fn tagged_switch_setting<'a>(
+    g: &Ground<'a>,
+    id: &str,
+    name: String,
+    badge: Option<String>,
+    detail: Option<String>,
+    on: bool,
+    msg: Option<Message>,
+) -> El<'a> {
+    let mut head = row![text(name)
+        .size(15)
+        .font(theme::SANS_SEMI)
+        .color(ui::faded(INK))]
+    .spacing(8)
+    .align_y(iced::Center);
+    if let Some(tag) = badge {
+        head = head.push(ui::tag(tag));
+    }
+    let mut copy = column![head].spacing(3).width(Length::Fill);
+    if let Some(detail) = detail.filter(|d| !d.is_empty()) {
+        copy = copy.push(note(detail));
+    }
+    let row = row![
+        Space::new().height(52),
+        container(copy).padding(Padding {
+            top: 8.,
+            right: 12.,
+            bottom: 8.,
+            left: 0.,
+        }),
+        switch(g, id, on, None),
+    ]
+    .width(Length::Fill)
+    .align_y(iced::Center)
+    .into();
+    match msg {
+        Some(press) => button(row)
+            .width(Length::Fill)
+            .padding(0)
+            .style(theme::bare)
+            .on_press(press)
+            .into(),
+        None => ui::fading(0.55, || row),
+    }
+}
+
+fn grid_switches<'a>(items: Vec<El<'a>>) -> Vec<El<'a>> {
+    let mut rows = Vec::new();
+    let mut iter = items.into_iter();
+    while let Some(left) = iter.next() {
+        let right = iter
+            .next()
+            .unwrap_or_else(|| Space::new().width(Length::Fill).into());
+        rows.push(
+            row![
+                container(left).width(Length::FillPortion(1)),
+                container(right).width(Length::FillPortion(1)),
+            ]
+            .spacing(24)
+            .align_y(iced::Center)
+            .into(),
+        );
+    }
+    rows
+}
+
+fn compact_switch<'a>(g: &Ground<'a>, id: &str, name: String, on: bool, msg: Message) -> El<'a> {
+    let inner = row![
+        Space::new().height(46),
+        text(name)
+            .size(14.5)
+            .font(theme::SANS_SEMI)
+            .color(ui::faded(INK))
+            .width(Length::Fill),
+        switch(g, id, on, None),
+    ]
+    .spacing(10)
+    .align_y(iced::Center)
+    .width(Length::Fill);
+    button(inner)
+        .width(Length::Fill)
+        .padding(0)
+        .style(theme::bare)
+        .on_press(msg)
+        .into()
+}
+
 pub(super) fn dropdown<'a>(
     g: &Ground<'a>,
     id: &'static str,
@@ -294,42 +472,33 @@ pub(super) fn dropdown<'a>(
         active.is_some(),
     )
 }
+
 fn fixed<'a>(s: &'static str) -> El<'a> {
-    container(label(s, 15., SOFT))
-        .padding([9, 12])
+    container(label(s, 14.5, SOFT))
+        .padding([8, 12])
         .style(ui::box_faded(|_| surface(ITEM, 8.)))
         .into()
 }
-fn rail() -> impl Fn(&iced::Theme, slider::Status) -> slider::Style {
-    let alpha = ui::fade();
-    move |theme, status| {
-        let mut style = slider::default(theme, status);
-        let active = status != slider::Status::Active;
-        style.handle.shape = slider::HandleShape::Rectangle {
-            width: 12,
-            border_radius: 5.into(),
-        };
-        style.rail.backgrounds = (
-            ui::dim(if active { HOT } else { RED }, alpha).into(),
-            ui::dim(Color::from_rgb8(61, 55, 62), alpha).into(),
-        );
-        style.rail.width = if active { 6. } else { 5. };
-        style.rail.border = Border::default().rounded(4);
-        style.handle.background = ui::dim(if active { Color::WHITE } else { INK }, alpha).into();
-        style.handle.border_width = 0.;
-        style
-    }
-}
 
-pub(super) fn divided<'a>(content: El<'a>) -> El<'a> {
-    column![
-        container(Space::new())
-            .height(1)
-            .width(Length::Fill)
-            .style(ui::box_faded(|_| surface(Color::from_rgb8(25, 20, 25), 0.))),
-        content
-    ]
-    .into()
+fn slider_row<'a>(
+    name: String,
+    detail: Option<String>,
+    value: String,
+    shown: f32,
+    steps: usize,
+    on: impl Fn(f32) -> Message + 'a,
+) -> El<'a> {
+    let bar = slider(0.0..=1.0, shown, on)
+        .step(1.0 / steps.max(1) as f32)
+        .width(156)
+        .height(20)
+        .style(ui::slider_style());
+    let readout = container(label(value, 14.5, INK)).align_right(58);
+    setting(
+        name,
+        detail,
+        row![bar, readout].spacing(8).align_y(iced::Center).into(),
+    )
 }
 
 pub(super) fn level<'a>(
@@ -339,17 +508,7 @@ pub(super) fn level<'a>(
     steps: usize,
     on: impl Fn(f32) -> Message + 'a,
 ) -> El<'a> {
-    let bar = slider(0.0..=1.0, shown, on)
-        .step(1.0 / steps as f32)
-        .width(148)
-        .height(18)
-        .style(rail());
-    let readout = container(label(value, 15., INK)).align_right(64);
-    divided(setting(
-        name,
-        None,
-        row![bar, readout].spacing(6).align_y(iced::Center).into(),
-    ))
+    slider_row(name, None, value, shown, steps, on)
 }
 
 pub(super) fn scale_row<'a>(g: &Ground<'a>) -> El<'a> {
@@ -362,23 +521,23 @@ pub(super) fn scale_row<'a>(g: &Ground<'a>) -> El<'a> {
             s.ui_scale
         }
     });
-    // Keep the handle under the pointer. The window adopts the scale on release.
     let shown = crate::settings::scale_fraction(scale);
     let bar = slider(0.0..=1.0, shown, Message::Scale)
         .step(1.0 / (crate::settings::SCALE_MOST - crate::settings::SCALE_LEAST) as f32)
-        .width(148)
-        .height(18)
+        .width(156)
+        .height(20)
         .on_release(Message::ScaleDone)
-        .style(rail());
+        .style(ui::slider_style());
     setting(
         w.t("scale"),
         Some(w.t("pref-size-note")),
-        row![bar, container(label(format!("{scale}%"), 15., INK)).align_right(54)]
-            .spacing(6)
+        row![bar, container(label(format!("{scale}%"), 14.5, INK)).align_right(58)]
+            .spacing(8)
             .align_y(iced::Center)
             .into(),
     )
 }
+
 fn general<'a>(g: &Ground<'a>) -> El<'a> {
     let w = g.words;
     let s = g.settings;
@@ -387,7 +546,7 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
         "lang",
         vec!["Русский".into(), "English".into()],
         usize::from(s.lang == Lang::En),
-        110.,
+        118.,
         |i| Message::PickLang(if i == 0 { Lang::Ru } else { Lang::En }),
     );
     let start = dropdown(
@@ -395,7 +554,7 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
         "start",
         vec![w.t("replays"), w.t("videos"), w.t("community")],
         s.start_page.min(2) as usize,
-        202.,
+        190.,
         |i| Message::Startup(i as u8),
     );
     let channel = dropdown(
@@ -403,66 +562,1405 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
         "channel",
         vec![w.t("pref-stable"), w.t("pref-test")],
         usize::from(s.preview_updates),
-        146.,
+        150.,
         |i| Message::PreviewUpdates(i == 1),
     );
+    let autostart_control: El<'a> = match g.autostart {
+        Some(on) => switch(g, "autostart", on, Some(Message::Autostart(!on))),
+        None => ui::tip(
+            switch(g, "autostart", false, None),
+            w.t("pref-autorun-info"),
+        ),
+    };
     column![
         block(
             w.t("look-tile"),
             vec![
                 setting(w.t("pref-lang"), None, lang),
+                switch_setting(
+                    g,
+                    "auto-scale",
+                    w.t("scale-to-monitor"),
+                    None,
+                    s.ui_scale == 0,
+                    Some(Message::AutoScale(s.ui_scale != 0)),
+                ),
                 scale_row(g),
-                setting(w.t("pref-start"), None, start)
-            ]
+                setting(w.t("pref-start"), None, start),
+            ],
         ),
         block(
             w.t("pref-behavior"),
             vec![
-                setting(
-                    w.t("pref-autorun"),
-                    None,
-                    match g.autostart {
-                        Some(on) => switch(g, "autostart", on, Some(Message::Autostart(!on))),
-                        None => iced::widget::tooltip(
-                            switch(g, "autostart", false, None),
-                            note(w.t("pref-autorun-info")),
-                            iced::widget::tooltip::Position::Left,
-                        )
-                        .style(theme::slab)
-                        .padding(10)
-                        .into(),
-                    },
-                ),
-                setting(
+                setting(w.t("pref-autorun"), None, autostart_control),
+                switch_setting(
+                    g,
+                    "close-to-tray",
                     w.t("pref-tray"),
                     Some(w.t("pref-tray-note")),
-                    switch(
-                        g,
-                        "close-to-tray",
-                        s.close_to_tray,
-                        Some(Message::CloseToTray(!s.close_to_tray))
-                    )
+                    s.close_to_tray,
+                    g.tray.then_some(Message::CloseToTray(!s.close_to_tray)),
                 ),
-                setting(
+                switch_setting(
+                    g,
+                    "pause",
                     w.t("pref-background"),
                     Some(w.t("pref-background-note")),
-                    switch(
-                        g,
-                        "pause",
-                        s.pause_unfocused,
-                        Some(Message::PauseUnfocused(!s.pause_unfocused))
-                    )
-                )
-            ]
+                    s.pause_unfocused,
+                    Some(Message::PauseUnfocused(!s.pause_unfocused)),
+                ),
+            ],
         ),
         block(
             w.t("builds"),
-            vec![setting(w.t("pref-channel"), None, channel)]
-        )
+            vec![
+                setting(w.t("pref-channel"), None, channel),
+                switch_setting(
+                    g,
+                    "quiet-updates",
+                    w.t("quiet-updates"),
+                    None,
+                    s.quiet_updates,
+                    Some(Message::QuietUpdates(!s.quiet_updates)),
+                ),
+            ],
+        ),
     ]
     .spacing(16)
     .into()
 }
+
+fn appearance<'a>(g: &Ground<'a>) -> El<'a> {
+    let w = g.words;
+    let s = g.settings;
+    let held = g.subscribed;
+    let mut replay_rows = vec![if held {
+        tagged_switch_setting(
+            g,
+            "map-backdrop",
+            w.t("map-backdrop"),
+            None,
+            Some(w.t("map-backdrop-note")),
+            s.map_backdrop,
+            Some(Message::MapBackdrop(!s.map_backdrop)),
+        )
+    } else {
+        let row = setting(
+            w.t("map-backdrop"),
+            Some(w.t("map-backdrop-note")),
+            row![
+                accent_action(w.t("subscribe-now"), Message::Subscribe),
+                ui::fading(0.55, || switch(g, "map-backdrop", false, None)),
+            ]
+            .spacing(12)
+            .align_y(iced::Center)
+            .into(),
+        );
+        row
+    }];
+    replay_rows.push(switch_setting(
+        g,
+        "live",
+        w.t("live-replay"),
+        None,
+        s.live_scene,
+        Some(Message::Scene(!s.live_scene)),
+    ));
+    replay_rows.push(switch_setting(
+        g,
+        "auto-flip",
+        w.t("auto-flip"),
+        None,
+        s.auto_flip,
+        Some(Message::AutoFlip(!s.auto_flip)),
+    ));
+    let mut blocks = vec![
+        block(w.t("replays"), replay_rows),
+        block(
+            w.t("pref-behavior"),
+            vec![
+                switch_setting(
+                    g,
+                    "pool-hints",
+                    w.t("pool-hints"),
+                    None,
+                    s.pool_guide.on,
+                    Some(Message::PoolHints(!s.pool_guide.on)),
+                ),
+                switch_setting(
+                    g,
+                    "auto-fetch-maps",
+                    w.t("auto-fetch-maps"),
+                    None,
+                    s.auto_fetch_maps,
+                    Some(Message::AutoFetchMaps(!s.auto_fetch_maps)),
+                ),
+            ],
+        ),
+    ];
+    if let Some(badge) = g.badge {
+        let mut seen = row![label(w.t("badge-seen"), 14.5, SOFT)]
+            .spacing(8)
+            .align_y(iced::Center);
+        if badge.show_badge {
+            seen = seen.push(crate::badge::mark(badge.tier.rank, badge.stage, 20.0));
+        }
+        if badge.show_title && !badge.title.name.is_empty() {
+            seen = seen.push(label(
+                crate::billing::tier_name(&badge.title.name, w),
+                14.5,
+                crate::badge::title_colour(badge.title.rank, badge.stage),
+            ));
+        }
+        let mut badge_rows = vec![
+            container(seen).padding([10, 0]).into(),
+            switch_setting(
+                g,
+                "show-badge",
+                w.t("badge-show"),
+                None,
+                badge.show_badge,
+                Some(Message::ShowBadge(!badge.show_badge)),
+            ),
+            switch_setting(
+                g,
+                "show-title",
+                w.t("badge-show-title"),
+                None,
+                badge.show_title,
+                Some(Message::ShowTitle(!badge.show_title)),
+            ),
+        ];
+        if badge.owned.len() > 1 {
+            let mut choice = row![].spacing(8);
+            for tier in &badge.owned {
+                let on = badge.show_title && tier.offer == badge.title.offer;
+                let ink = crate::badge::title_colour(tier.rank, if on { badge.stage } else { 1 });
+                choice = choice.push(
+                    button(label(crate::billing::tier_name(&tier.name, w), 14.0, ink))
+                        .padding([7, 12])
+                        .style(ui::button_faded(move |_: &iced::Theme, _| button::Style {
+                            background: on.then_some(iced::Background::Color(Color {
+                                a: 0.16,
+                                ..ink
+                            })),
+                            text_color: ink,
+                            border: theme::edge(
+                                if on {
+                                    Color { a: 0.6, ..ink }
+                                } else {
+                                    Color::from_rgba(1.0, 1.0, 1.0, 0.085)
+                                },
+                                1.0,
+                                8.0,
+                            ),
+                            shadow: iced::Shadow::default(),
+                            snap: true,
+                        }))
+                        .on_press(Message::WearTitle(tier.offer.clone())),
+                );
+            }
+            badge_rows.push(setting(w.t("badge-wear"), None, choice.wrap().into()));
+        }
+        blocks.push(block(w.t("badge-heading"), badge_rows));
+    }
+    column(blocks).spacing(16).into()
+}
+
+fn account_page<'a>(g: &Ground<'a>) -> El<'a> {
+    let w = g.words;
+    let s = g.settings;
+    if s.token.is_empty() {
+        return block(
+            w.t("prefs-account"),
+            vec![setting(
+                w.t("account"),
+                None,
+                accent_action(w.t("prefs-login"), Message::SignIn),
+            )],
+        );
+    }
+    let name = g
+        .account
+        .map(|me| me.name.clone())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| s.linked_as.trim_start_matches('@').to_owned());
+    let name = if name.is_empty() {
+        w.t("signed-in")
+    } else {
+        name
+    };
+    let apart = g.account.is_some_and(|me| !me.telegram);
+    let under = match g.account {
+        Some(_) if apart => w.t("account-osu"),
+        Some(me) if !me.username.is_empty() => format!("@{}  ·  ID {}", me.username, me.telegram_id),
+        Some(me) => format!("ID {}", me.telegram_id),
+        None => s.linked_as.clone(),
+    };
+    let face: El<'a> = match g.avatar {
+        Some(handle) => iced::widget::image(crate::crops::circle(handle))
+            .content_fit(iced::ContentFit::Cover)
+            .width(44.0)
+            .height(44.0)
+            .opacity(ui::fade())
+            .into(),
+        None => ui::disc(&first_letter(&name), false, 44.0),
+    };
+    let who = row![
+        face,
+        column![
+            label(name, 16.0, INK),
+            text(under)
+                .font(theme::MONO)
+                .size(13.5)
+                .wrapping(text::Wrapping::None)
+                .color(ui::faded(SOFT)),
+        ]
+        .spacing(2),
+    ]
+    .spacing(12)
+    .align_y(iced::Center);
+    let mut deeds = row![].spacing(8);
+    if apart {
+        deeds = deeds.push(chip_button(
+            w.t("link-telegram"),
+            Message::LinkTelegram,
+            false,
+        ));
+    }
+    deeds = deeds.push(chip_button(w.t("sign-out"), Message::SignOut, false));
+
+    let device_input = text_input("", g.renaming.unwrap_or(&s.device))
+        .on_input(Message::Rename)
+        .on_submit(Message::RenameDone)
+        .font(theme::SANS_SEMI)
+        .size(15)
+        .padding([9, 12])
+        .width(210)
+        .style(theme::field_faded(ui::fade()));
+    let device_who = row![
+        ui::badge(g.machine, 28.0),
+        column![
+            label(g.machine_name.clone(), 15.0, INK),
+            note(w.t("linked-status")),
+        ]
+        .spacing(2),
+    ]
+    .spacing(10)
+    .align_y(iced::Center);
+
+    let link = &g.link;
+    let moment = |at: i64| format!("{} {}", w.day(at, g.now_unix), w.clock(at));
+    let mut link_rows = vec![setting(
+        w.t("link-answered"),
+        None,
+        label(link.answered.map_or_else(|| w.t("link-never"), moment), 14.5, INK),
+    )];
+    if let Some((at, refused)) = &link.refused {
+        let kind = match refused {
+            crate::bot::Refused::Network(_) => w.t("link-fault-network"),
+            crate::bot::Refused::Said(code) if code == "401" => w.t("link-fault-denied"),
+            crate::bot::Refused::Said(code) => {
+                w.with("link-fault-server", &[("code", code.clone())])
+            }
+            crate::bot::Refused::NotThere => w.t("link-fault-gone"),
+        };
+        link_rows.push(setting(
+            w.t("link-refused"),
+            Some(moment(*at)),
+            label(kind, 14.5, HOT),
+        ));
+    }
+    link_rows.push(setting(
+        w.t("link-retries"),
+        None,
+        label(link.retries.to_string(), 14.5, INK),
+    ));
+
+    column![
+        block(
+            w.t("prefs-account"),
+            vec![container(row![who, ui::grow(), deeds].align_y(iced::Center))
+                .padding([8, 0])
+                .into()],
+        ),
+        block(
+            w.t("device-tile"),
+            vec![container(row![device_who, ui::grow(), device_input].align_y(iced::Center))
+                .padding([8, 0])
+                .into()],
+        ),
+        block_header(
+            w.t("this-device"),
+            Some(chip_button(w.t("unlink"), Message::Unlink, true)),
+            link_rows,
+        ),
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn game_page<'a>(g: &Ground<'a>) -> El<'a> {
+    let w = g.words;
+    let s = g.settings;
+    let add = if g.analyzing_folder {
+        label(w.t("folder-analyzing"), 14.0, MUTED)
+    } else {
+        action(label(w.t("add-folder"), 14.5, INK), Message::AddFolder)
+    };
+    let mut sources_rows = Vec::new();
+    for (at, source) in s.sources.iter().enumerate() {
+        let mut under = match (source.replay_count, source.maps) {
+            (replays, Some(maps)) if maps > 0 => {
+                format!(
+                    "{}  ·  {}",
+                    w.count("replays-count", replays),
+                    w.count("maps-count", maps)
+                )
+            }
+            (replays, _) => w.count("replays-count", replays),
+        };
+        if source.scores > 0 {
+            under = format!("{under}  ·  {}", w.count("scores-count", source.scores));
+        }
+        let shared = source.is_shared();
+        let witnessed = source.is_witnessed();
+        if shared && source.replay_count == 0 {
+            under = w.t("source-shared-how");
+        }
+        if witnessed && source.replay_count == 0 {
+            under = w.t("source-witnessed-how");
+        }
+        let (badge, name) = if shared {
+            ("bot", w.t("source-shared"))
+        } else if witnessed {
+            ("wtn", w.t("source-witnessed"))
+        } else {
+            (short(source.kind), source.shown())
+        };
+        let k = mark_at(g, &format!("source-{at}"), source.on);
+        let left = row![
+            ui::mark(badge, source.on, k, 28.0),
+            column![label(name, 15.0, INK), note(under)].spacing(2),
+        ]
+        .spacing(12)
+        .align_y(iced::Center)
+        .width(Length::Fill);
+        let mut right = row![].spacing(10).align_y(iced::Center);
+        if !shared && !witnessed {
+            right = right.push(chip_button(w.t("delete"), Message::RemoveSource(at), true));
+        }
+        right = right.push(switch(
+            g,
+            &format!("source-{at}"),
+            source.on,
+            Some(Message::Source(at, !source.on)),
+        ));
+        sources_rows.push(
+            container(
+                row![left, right]
+                    .spacing(12)
+                    .align_y(iced::Center)
+                    .width(Length::Fill),
+            )
+            .padding([8, 0])
+            .into(),
+        );
+    }
+    column![
+        block_header(w.t("sources"), Some(add), sources_rows),
+        block(
+            w.t("replays"),
+            vec![switch_setting(
+                g,
+                "exported-only",
+                w.t("exported-only"),
+                None,
+                s.exported_only,
+                Some(Message::ExportedOnly(!s.exported_only)),
+            )],
+        ),
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn replays_page<'a>(g: &Ground<'a>) -> El<'a> {
+    let w = g.words;
+    let s = g.settings;
+    let board = dropdown(
+        g,
+        "video-board",
+        vec![w.t("video-board-global"), w.t("video-board-chat")],
+        usize::from(s.video_board_chat),
+        190.,
+        |i| Message::VideoBoardChat(i == 1),
+    );
+    let effect_items: Vec<El<'a>> = Effect::ALL
+        .into_iter()
+        .map(|effect| {
+            let on = s.effect(effect);
+            compact_switch(
+                g,
+                effect.tag(),
+                w.t(effect.tag()),
+                on,
+                Message::Effect(effect, !on),
+            )
+        })
+        .collect();
+    column![
+        block(
+            w.t("play-tile"),
+            vec![
+                slider_row(
+                    w.t("background-dim"),
+                    None,
+                    percent(s.background_dim),
+                    s.background_dim,
+                    100,
+                    Message::Dim,
+                ),
+                slider_row(
+                    w.t("background-blur"),
+                    None,
+                    percent(s.background_blur),
+                    s.background_blur,
+                    100,
+                    Message::Blur,
+                ),
+                slider_row(
+                    w.t("cursor-size"),
+                    None,
+                    format!("{} %", s.cursor_size),
+                    at(s.cursor_size, &CURSOR_SIZES),
+                    CURSOR_SIZES.len().saturating_sub(1),
+                    Message::CursorSize,
+                ),
+                slider_row(
+                    w.t("meter-size"),
+                    None,
+                    format!("{} %", s.meter_size),
+                    at(s.meter_size, &METER_SIZES),
+                    METER_SIZES.len().saturating_sub(1),
+                    Message::MeterSize,
+                ),
+            ],
+        ),
+        block(
+            w.t("pref-display"),
+            vec![
+                switch_setting(
+                    g,
+                    "hud",
+                    w.t("hud"),
+                    None,
+                    s.hud,
+                    Some(Message::Hud(!s.hud)),
+                ),
+                switch_setting(
+                    g,
+                    "cursor-grows",
+                    w.t("cursor-grows"),
+                    None,
+                    s.cursor_grows,
+                    Some(Message::CursorGrows(!s.cursor_grows)),
+                ),
+                switch_setting(
+                    g,
+                    "map-sounds",
+                    w.t("map-sounds"),
+                    None,
+                    s.map_sounds,
+                    Some(Message::MapSounds(!s.map_sounds)),
+                ),
+                switch_setting(
+                    g,
+                    "skin-sounds",
+                    w.t("skin-sounds"),
+                    None,
+                    s.skin_sounds,
+                    Some(Message::SkinSounds(!s.skin_sounds)),
+                ),
+                setting(w.t("video-board"), Some(w.t("video-board-note")), board),
+            ],
+        ),
+        block(w.t("elements-tile"), grid_switches(effect_items)),
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
+    let w = g.words;
+    let s = g.settings;
+    column![
+        block(
+            w.t("replays"),
+            vec![
+                slider_row(
+                    w.t("music"),
+                    None,
+                    percent(s.music_level),
+                    s.music_level,
+                    100,
+                    Message::Music,
+                ),
+                slider_row(
+                    w.t("hitsounds"),
+                    None,
+                    percent(s.hitsound_level),
+                    s.hitsound_level,
+                    100,
+                    Message::Hitsounds,
+                ),
+                slider_row(
+                    w.t("player-sound"),
+                    None,
+                    percent(s.player_level),
+                    s.player_level,
+                    100,
+                    Message::PlayerLevel,
+                ),
+                slider_row(
+                    w.t("preview-sound"),
+                    None,
+                    percent(s.preview_level),
+                    s.preview_level,
+                    100,
+                    Message::PreviewLevel,
+                ),
+            ],
+        ),
+        block(
+            w.t("pref-in-watch"),
+            vec![
+                slider_row(
+                    w.t("spectator-music"),
+                    None,
+                    percent(s.spectator_music_level),
+                    s.spectator_music_level,
+                    100,
+                    Message::SpectatorMusic,
+                ),
+                slider_row(
+                    w.t("spectator-hitsounds"),
+                    None,
+                    percent(s.spectator_hitsound_level),
+                    s.spectator_hitsound_level,
+                    100,
+                    Message::SpectatorHitsounds,
+                ),
+            ],
+        ),
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
+    let w = g.words;
+    let s = g.settings;
+    let pinned = g.pin.and_then(|pin| pin.chat);
+    let free_at = g
+        .pin
+        .and_then(|pin| pin.free_at)
+        .filter(|at| *at > g.now_unix);
+    let groups: Vec<&crate::bot::Chat> = g.chats.iter().filter(|chat| !chat.private).collect();
+    let mut group_list = column![].spacing(4);
+    for chat in &groups {
+        let on = pinned == Some(chat.id);
+        let k = mark_at(g, &format!("pin-{}", chat.id), on);
+        let mark: El<'a> = match g.chat_faces.get(&chat.id) {
+            Some(handle) => chat_photo(handle, k),
+            None => ui::mark("#", on, k, 28.0),
+        };
+        let under = if on { w.t("chat-pinned") } else { w.t("group-chat") };
+        let line = row![
+            mark,
+            column![label(chat.title.clone(), 14.5, INK), note(under)].spacing(1),
+            ui::grow(),
+        ]
+        .spacing(10)
+        .align_y(iced::Center);
+        let line = if on {
+            line.push(glyph(Icon::Check, 16., HOT))
+        } else {
+            line
+        };
+        group_list = group_list.push(option_row(
+            line,
+            if on { 1. } else { 0. },
+            54.,
+            Message::Pin(chat.id),
+        ));
+    }
+    let pin_said = match (pinned, free_at) {
+        (_, _) if groups.is_empty() => w.t("pin-no-groups"),
+        (Some(_), Some(at)) => w.with("pin-free-from", &[("day", w.day(at, g.now_unix))]),
+        (Some(_), None) => w.t("pin-can-move"),
+        (None, _) => w.t("pin-first"),
+    };
+    let mut pin_rows = Vec::new();
+    if !groups.is_empty() {
+        pin_rows.push(container(group_list.width(Length::Fill)).padding([4, 0]).into());
+    }
+    pin_rows.push(container(note(pin_said)).padding([8, 0]).into());
+
+    let mut privacy_rows = vec![switch_setting(
+        g,
+        "people-everyone",
+        w.t("people-everyone"),
+        None,
+        s.people_everyone,
+        Some(Message::PeopleEveryone(!s.people_everyone)),
+    )];
+    if let Some(sharing) = g.share_replays {
+        privacy_rows.push(switch_setting(
+            g,
+            "share-replays",
+            w.t("share-replays"),
+            Some(w.t("share-replays-about")),
+            sharing.on,
+            Some(Message::ShareReplays(!sharing.on)),
+        ));
+    }
+    let mut blocks = vec![
+        block(w.t("prefs-community-tile"), pin_rows),
+        block(w.t("community-tile"), privacy_rows),
+    ];
+
+    if !s.token.is_empty() {
+        let here = s.chat_id.or(g.account.map(|me| me.telegram_id));
+        let mut send_rows = Vec::new();
+        if g.account.is_some_and(|me| !me.telegram) {
+            send_rows.push(container(note(w.t("no-telegram-chats"))).padding([8, 0]).into());
+        } else if g.chats.is_empty() {
+            let k = mark_at(g, "chat-own", true);
+            send_rows.push(
+                container(
+                    row![
+                        ui::mark("@", true, k, 28.0),
+                        column![
+                            label(s.linked_as.clone(), 15.0, INK),
+                            note(w.t("private-chat")),
+                        ]
+                        .spacing(2),
+                    ]
+                    .spacing(12)
+                    .align_y(iced::Center),
+                )
+                .padding([8, 0])
+                .into(),
+            );
+        } else {
+            let mut chat_list = column![].spacing(4);
+            for chat in g.chats {
+                let on = Some(chat.id) == here;
+                let k = mark_at(g, &format!("chat-{}", chat.id), on);
+                let mark: El<'a> = match g.chat_faces.get(&chat.id) {
+                    Some(handle) => chat_photo(handle, k),
+                    None => ui::mark(if chat.private { "@" } else { "#" }, on, k, 28.0),
+                };
+                let under = if chat.private {
+                    w.t("private-chat")
+                } else {
+                    w.t("group-chat")
+                };
+                let line = row![
+                    mark,
+                    column![label(chat.title.clone(), 14.5, INK), note(under)].spacing(1),
+                    ui::grow(),
+                ]
+                .spacing(10)
+                .align_y(iced::Center);
+                let line = if on {
+                    line.push(glyph(Icon::Check, 16., HOT))
+                } else {
+                    line
+                };
+                chat_list = chat_list.push(option_row(
+                    line,
+                    if on { 1. } else { 0. },
+                    54.,
+                    Message::Chat(chat.id),
+                ));
+            }
+            send_rows.push(container(chat_list.width(Length::Fill)).padding([4, 0]).into());
+        }
+        blocks.push(block(w.t("videos-go-to"), send_rows));
+
+        use crate::inbox::Accept;
+        let mut accept_list = column![].spacing(4);
+        for (accept, icon) in [
+            (Accept::Shared, Icon::People),
+            (Accept::Everyone, Icon::Globe),
+            (Accept::Nobody, Icon::Ban),
+        ] {
+            let key = format!("accept-{}", accept.tag());
+            let on = g.accept_ready && g.accept == accept;
+            let k = mark_at(g, &key, on);
+            let disc = ui::mark(" ", on, k, 28.0);
+            let face = iced::widget::stack![
+                disc,
+                container(glyph(icon, 15.0, if on { Color::WHITE } else { SOFT })).center(28.0),
+            ]
+            .width(28.0)
+            .height(28.0);
+            let line = row![
+                face,
+                column![
+                    label(w.t(&key), 14.5, INK),
+                    note(w.t(&format!("{key}-how"))),
+                ]
+                .spacing(1),
+                ui::grow(),
+            ]
+            .spacing(10)
+            .align_y(iced::Center);
+            let line = if on {
+                line.push(glyph(Icon::Check, 16., HOT))
+            } else {
+                line
+            };
+            if g.accept_ready {
+                accept_list = accept_list.push(option_row(
+                    line,
+                    if on { 1. } else { 0. },
+                    54.,
+                    Message::Accept(accept),
+                ));
+            } else {
+                let disabled: El<'a> = line.into();
+                accept_list = accept_list.push(container(ui::fading(0.55, || disabled)).padding([8, 8]));
+            }
+        }
+        let mut accept_rows = vec![container(accept_list.width(Length::Fill)).padding([4, 0]).into()];
+        if g.accept_unregistered {
+            accept_rows.push(container(note(w.t("accept-unregistered"))).padding([8, 0]).into());
+        }
+        blocks.push(block(w.t("accept-tile"), accept_rows));
+    }
+
+    column(blocks).spacing(16).into()
+}
+
+fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
+    use crate::witness::Status;
+    let w = g.words;
+    let s = g.settings;
+    let seen = g.witness;
+    let running = s.witness_on;
+    let on = s.witness_keep;
+
+    let status_said = match &seen.status {
+        Status::Off => String::new(),
+        Status::Unavailable => w.t("witness-missing"),
+        Status::LaunchFailed(why) => w.with("witness-launch-failed", &[("reason", why.clone())]),
+        Status::Absent => w.t("witness-idle"),
+        Status::Loading => w.t("witness-loading"),
+        Status::Watching => w.t("witness-watching"),
+        Status::Playing => seen.state.as_ref().map_or_else(
+            || w.t("witness-watching"),
+            |state| w.with("witness-playing", &[("map", state.map_line())]),
+        ),
+    };
+
+    let mut witness_rows = vec![tagged_switch_setting(
+        g,
+        "witness-run",
+        w.t("witness-run"),
+        Some(w.t("witness-risk")),
+        (!running).then(|| w.t("witness-off-note")),
+        running,
+        Some(Message::WitnessRun(!running)),
+    )];
+    if running && !status_said.is_empty() {
+        let mut meta = Vec::new();
+        if !seen.build.is_empty()
+            && matches!(seen.status, Status::Loading | Status::Watching | Status::Playing)
+        {
+            meta.push(w.with("witness-client", &[("build", seen.build.clone())]));
+        }
+        if seen.told > 0 {
+            meta.push(w.with("witness-told", &[("n", w.lang().group(u64::from(seen.told)))]));
+        }
+        if seen.pending > 0 {
+            meta.push(w.with(
+                "witness-pending",
+                &[("n", w.lang().group(u64::from(seen.pending)))],
+            ));
+        }
+        if running && on && seen.written > 0 {
+            meta.push(w.with(
+                "witness-kept",
+                &[("n", w.lang().group(u64::from(seen.written)))],
+            ));
+        }
+        let detail = (!meta.is_empty()).then(|| meta.join("  ·  "));
+        let status_colour = if matches!(seen.status, Status::Unavailable | Status::LaunchFailed(_)) {
+            HOT
+        } else {
+            INK
+        };
+        let mut status_col = column![
+            text(status_said)
+                .size(14.5)
+                .font(theme::SANS_SEMI)
+                .color(ui::faded(status_colour)),
+        ]
+        .spacing(3);
+        if let Some(d) = detail {
+            status_col = status_col.push(note(d));
+        }
+        if seen.untold {
+            status_col = status_col.push(small_note(w.t("witness-untold"), HOT));
+        }
+        witness_rows.push(
+            container(status_col)
+                .padding([10, 0])
+                .into(),
+        );
+    }
+    if running {
+        witness_rows.push(switch_setting(
+            g,
+            "witness",
+            w.t("witness-on"),
+            None,
+            on,
+            Some(Message::Witness(!on)),
+        ));
+        if on {
+            witness_rows.push(switch_setting(
+                g,
+                "witness-failed",
+                w.t("witness-keep-failed"),
+                None,
+                s.witness_keep_failed,
+                Some(Message::WitnessFailed(!s.witness_keep_failed)),
+            ));
+        }
+    }
+    let history_detail = if s.history_share && seen.history_failed {
+        Some(w.t("witness-history-failed"))
+    } else if s.history_share && seen.history_told > 0 {
+        Some(w.with(
+            "witness-history-told",
+            &[("n", w.lang().group(u64::from(seen.history_told)))],
+        ))
+    } else {
+        None
+    };
+    witness_rows.push(switch_setting(
+        g,
+        "witness-history",
+        w.t("witness-history"),
+        history_detail,
+        s.history_share,
+        Some(Message::WitnessHistory(!s.history_share)),
+    ));
+
+    let overlay_detail = if !running {
+        w.t("overlay-off-note")
+    } else if s.witness_overlay && g.witness.screen.as_deref() == Some("full") {
+        w.t("overlay-full-screen")
+    } else if s.witness_overlay {
+        let state_text = w.t(if g.witness.overlay {
+            "overlay-running"
+        } else {
+            "overlay-waiting"
+        });
+        format!("{state_text}  ·  {}", w.t("overlay-keys"))
+    } else {
+        w.t("overlay-keys")
+    };
+    let scales: Vec<u32> = dossier_hud::SCALES.iter().map(|scale| u32::from(*scale)).collect();
+    let scale = u32::from(dossier_hud::SCALES[dossier_hud::nearest_scale(s.overlay_scale)]);
+
+    let shows = [
+        ("notices", "overlay-show-notices", s.overlay_notices),
+        ("card", "overlay-show-card", s.overlay_card),
+        ("card-accuracy", "overlay-show-card-accuracy", s.overlay_card_accuracy),
+        ("card-pp", "overlay-show-card-pp", s.overlay_card_pp),
+        ("card-date", "overlay-show-card-date", s.overlay_card_date),
+        ("pp", "overlay-show-pp", s.overlay_pp),
+        ("rate", "overlay-show-rate", s.overlay_rate),
+        ("hits", "overlay-show-hits", s.overlay_hits),
+        ("maxpp", "overlay-show-maxpp", s.overlay_maxpp),
+        ("maxcombo", "overlay-show-maxcombo", s.overlay_maxcombo),
+        ("profile", "overlay-show-profile", s.overlay_profile),
+        ("duel", "overlay-show-duel", s.overlay_duel),
+    ];
+    let overlay_toggles: Vec<El<'a>> = shows
+        .into_iter()
+        .map(|(key, words, on)| {
+            compact_switch(g, words, w.t(words), on, Message::OverlayShows(key, !on))
+        })
+        .collect();
+
+    column![
+        block(w.t("prefs-witness-tile"), witness_rows),
+        block(
+            w.t("overlay-tile"),
+            vec![
+                tagged_switch_setting(
+                    g,
+                    "witness-overlay",
+                    w.t("witness-overlay"),
+                    Some(w.t("witness-experimental")),
+                    Some(overlay_detail),
+                    s.witness_overlay,
+                    running.then_some(Message::WitnessOverlay(!s.witness_overlay)),
+                ),
+                slider_row(
+                    w.t("overlay-scale"),
+                    None,
+                    format!("{scale} %"),
+                    at(scale, &scales),
+                    scales.len().saturating_sub(1),
+                    Message::OverlayScale,
+                ),
+            ],
+        ),
+        block(w.t("pref-overlay-parts"), grid_switches(overlay_toggles)),
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
+    use crate::worker::Step as W;
+    let w = g.words;
+    let s = g.settings;
+    let k = ui::fade();
+    let on = s.worker_on;
+    let (said, colour) = worker_said(w, g.worker, on);
+    let mut state_line = row![label(ui::shortened(said, 44), 15.0, colour)]
+        .spacing(8)
+        .align_y(iced::Center);
+    if let Some(W::Drawing { fps, .. }) = g.worker {
+        if *fps > 0.0 {
+            state_line = state_line
+                .push(ui::grow())
+                .push(ui::mono_small(
+                    w.with("worker-fps", &[("n", format!("{}", fps.round() as u64))]),
+                    SOFT,
+                ));
+        }
+    }
+    let mut status_block = column![state_line].spacing(6);
+    let current = match g.worker {
+        Some(W::Taken { title } | W::Getting { title, .. } | W::Polishing { title }) => {
+            Some((title.clone(), None, None))
+        }
+        Some(W::Drawing {
+            title,
+            done,
+            of,
+            left_seconds,
+            ..
+        }) => {
+            let left = *left_seconds as u64;
+            Some((
+                title.clone(),
+                Some(if *of > 0 {
+                    *done as f32 / *of as f32
+                } else {
+                    0.0
+                }),
+                Some(w.with(
+                    "worker-left",
+                    &[("left", format!("{}:{:02}", left / 60, left % 60))],
+                )),
+            ))
+        }
+        Some(W::Sending { title, done, of }) => Some((
+            title.clone(),
+            Some(if *of > 0 {
+                *done as f32 / *of as f32
+            } else {
+                0.0
+            }),
+            None,
+        )),
+        _ => None,
+    };
+    if let Some((title, share, left)) = current.filter(|_| on) {
+        let mut active = column![note(ui::shortened(title, 54))].spacing(6);
+        if let Some(share) = share {
+            let filled = (share.clamp(0.0, 1.0) * 1000.0).round().max(1.0) as u16;
+            active = active.push(row![
+                container(Space::new().height(4.0))
+                    .width(Length::FillPortion(filled))
+                    .style(move |_| container::Style {
+                        background: Some(iced::Background::Color(Color {
+                            a: k,
+                            ..theme::GRADE_S
+                        })),
+                        border: Border {
+                            radius: 2.0.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
+                Space::new()
+                    .width(Length::FillPortion(1000u16.saturating_sub(filled).max(1)))
+                    .height(4.0),
+            ]);
+        }
+        if let Some(left) = left {
+            active = active.push(ui::mono_small(left, SOFT));
+        }
+        status_block = status_block.push(active);
+    }
+    status_block = status_block.push(ui::mono_small(
+        format!(
+            "{} {}  ·  {} {}",
+            w.t("worker-delivered"),
+            g.worker_done,
+            w.t("worker-handed-back"),
+            g.worker_back
+        ),
+        SOFT,
+    ));
+    if s.token.is_empty() {
+        status_block = status_block.push(small_note(w.t("worker-not-paired"), HOT));
+    }
+    if !g.ffmpeg_found {
+        status_block = status_block.push(small_note(w.t("worker-no-ffmpeg"), HOT));
+    }
+    match g.worker_last {
+        Some(W::Delivered { title }) => {
+            status_block = status_block.push(small_note(
+                ui::shortened(w.with("worker-last-delivered", &[("title", title.clone())]), 60),
+                theme::HIT_100,
+            ));
+        }
+        Some(W::HandedBack { title, reason }) => {
+            status_block = status_block.push(small_note(
+                ui::shortened(
+                    w.with(
+                        "worker-last-back",
+                        &[("title", title.clone()), ("reason", reason.clone())],
+                    ),
+                    80,
+                ),
+                HOT,
+            ));
+        }
+        _ => {}
+    }
+
+    let donate_detail = if s.donate_replays {
+        format!(
+            "{} ({})",
+            w.t("donate-about"),
+            w.with("donate-count", &[("n", g.donated.to_string())])
+        )
+    } else {
+        w.t("donate-about")
+    };
+    let mut blocks = vec![block(
+        w.t("prefs-worker"),
+        vec![
+            switch_setting(
+                g,
+                "worker",
+                w.t("worker-take"),
+                Some(w.t("worker-about")),
+                on,
+                Some(Message::Worker(!on)),
+            ),
+            container(status_block).padding([10, 0]).into(),
+            slider_row(
+                w.t("worker-cache"),
+                None,
+                format!("{} {}", s.worker_cache_mb, w.t("mb")),
+                at(s.worker_cache_mb, &WORKER_CACHE_LIMITS),
+                WORKER_CACHE_LIMITS.len().saturating_sub(1),
+                Message::WorkerCache,
+            ),
+            switch_setting(
+                g,
+                "donate",
+                w.t("donate-replays"),
+                Some(donate_detail),
+                s.donate_replays,
+                Some(Message::Donate(!s.donate_replays)),
+            ),
+        ],
+    )];
+
+    if !s.token.is_empty() {
+        let waiting = g.farm.map_or(0, |farm| farm.waiting);
+        let workers = g.farm.map(|farm| farm.workers.clone()).unwrap_or_default();
+        let mut farm_rows = vec![setting(
+            w.t("farm-head"),
+            None,
+            label(
+                w.with("farm-waiting", &[("n", waiting.to_string())]),
+                14.5,
+                SOFT,
+            ),
+        )];
+        if workers.is_empty() {
+            farm_rows.push(container(note(w.t("farm-nobody"))).padding([8, 0]).into());
+        } else {
+            for worker in workers.into_iter().take(5) {
+                let (said, colour) = match worker.state.as_str() {
+                    "rendering" => (w.t("farm-rendering"), theme::GRADE_S),
+                    "ready" => (w.t("farm-ready"), theme::HIT_100),
+                    _ => (w.t("farm-resting"), SOFT),
+                };
+                let name = if worker.mine {
+                    format!("{}  ·  {}", worker.name, w.t("farm-this"))
+                } else {
+                    worker.name.clone()
+                };
+                farm_rows.push(setting(
+                    ui::shortened(name, 34),
+                    None,
+                    row![
+                        label(said, 14.0, colour),
+                        label(worker.delivered.to_string(), 14.0, SOFT),
+                    ]
+                    .spacing(12)
+                    .align_y(iced::Center)
+                    .into(),
+                ));
+            }
+        }
+        blocks.push(block(w.t("farm-head"), farm_rows));
+    }
+
+    column(blocks).spacing(16).into()
+}
+
+fn storage_page<'a>(g: &Ground<'a>) -> El<'a> {
+    let w = g.words;
+    let k = ui::fade();
+    let store = g.storage;
+    let rest = store
+        .data
+        .saturating_sub(store.videos + store.skins + store.maps + store.cache);
+    let parts = [
+        ("storage-videos", store.videos, theme::ACCENT),
+        ("storage-skins", store.skins, theme::GRADE_C),
+        ("storage-maps", store.maps, theme::HIT_300),
+        ("storage-cache", store.cache, theme::GRADE_S),
+        ("storage-rest", rest, SOFT),
+    ];
+    let total = parts.iter().map(|part| part.1).sum::<u64>().max(1);
+    let mut bar = row![].spacing(2).height(8.0).width(Length::Fill);
+    for (_, size, colour) in parts {
+        if size > 0 {
+            let share = ((size as f64 / total as f64) * 1000.0).round().max(1.0) as u16;
+            bar = bar.push(
+                container(Space::new().height(8.0))
+                    .width(Length::FillPortion(share))
+                    .style(move |_| container::Style {
+                        background: Some(iced::Background::Color(Color { a: k, ..colour })),
+                        border: Border {
+                            radius: 3.0.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+    }
+    let mut summary_rows = vec![container(
+        column![
+            figure(
+                w.mb(store.data),
+                format!("{} {}", w.t("storage-app"), w.mb(store.app)),
+            ),
+            container(bar).padding(Padding {
+                top: 10.0,
+                right: 0.0,
+                bottom: 4.0,
+                left: 0.0,
+            }),
+        ]
+        .spacing(4),
+    )
+    .padding([6, 0])
+    .into()];
+    for (key, size, colour) in parts {
+        let swatch = container(Space::new().width(12.0).height(4.0)).style(move |_| {
+            container::Style {
+                background: Some(iced::Background::Color(Color { a: k, ..colour })),
+                border: Border {
+                    radius: 2.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }
+        });
+        summary_rows.push(
+            row![
+                swatch,
+                label(w.t(key), 15., INK),
+                ui::grow(),
+                label(w.mb(size), 14.5, SOFT),
+            ]
+            .spacing(10)
+            .height(44)
+            .align_y(iced::Center)
+            .into(),
+        );
+    }
+    let actions = row![
+        chip_button(w.t("in-folder"), Message::OpenData, false),
+        chip_button(w.t("clear-cache"), Message::ClearAppCache, true),
+    ]
+    .spacing(8);
+
+    let folders_rows = vec![
+        setting(
+            w.t("maps-and-cache"),
+            Some(format!(
+                "{}  ·  {}  ·  {} {}",
+                g.maps,
+                w.mb(g.maps_size),
+                w.t("cache"),
+                w.mb(g.cache_size)
+            )),
+            row![
+                chip_button(w.t("in-folder"), Message::OpenMaps, false),
+                chip_button(w.t("clear"), Message::ClearCache, true),
+            ]
+            .spacing(8)
+            .into(),
+        ),
+        setting(
+            w.t("videos"),
+            Some(format!("{}  ·  {}", g.videos, w.mb(g.videos_size))),
+            row![
+                chip_button(w.t("in-folder"), Message::OpenRenders, false),
+                chip_button(w.t("change"), Message::PickRenders, false),
+            ]
+            .spacing(8)
+            .into(),
+        ),
+    ];
+
+    column![
+        block_header(w.t("prefs-storage"), Some(actions.into()), summary_rows),
+        block(w.t("pref-folders"), folders_rows),
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
+    use crate::updates::State as U;
+    let w = g.words;
+    let s = g.settings;
+    let pre = |release: &crate::updates::Release| {
+        if release.pre {
+            format!("  {}", w.t("prerelease"))
+        } else {
+            String::new()
+        }
+    };
+    let (said, colour) = match g.update {
+        U::Unknown | U::Checking => (w.t("update-checking"), SOFT),
+        U::Latest { at } => (format!("{}  ·  {}", w.t("update-latest"), w.clock(*at)), SOFT),
+        U::Found(release) => (
+            format!("{} {}{}", w.t("update-found"), release.version, pre(release)),
+            HOT,
+        ),
+        U::Getting {
+            release,
+            done,
+            total,
+        } => {
+            let how_far = match total {
+                Some(total) if *total > 0 => format!("{} %", (done * 100 / total).min(100)),
+                _ => w.mb(*done),
+            };
+            (
+                format!("{} {}  ·  {how_far}", w.t("update-getting"), release.version),
+                INK,
+            )
+        }
+        U::Ready { release, .. } => {
+            let when = if g.update_waits {
+                w.t("update-ready-waits")
+            } else if s.quiet_updates {
+                w.t("update-ready-quiet")
+            } else {
+                w.t("update-ready")
+            };
+            (format!("{}  ·  {when}", release.version), INK)
+        }
+        U::Failed { why, .. } => {
+            let said = match why.as_str() {
+                crate::updates::FROM_SOURCE => w.t("update-source"),
+                crate::updates::MOVED => w.t("update-moved"),
+                crate::updates::QUARANTINED => w.t("update-quarantined"),
+                crate::updates::DAMAGED => w.t("update-damaged"),
+                crate::updates::EMPTY => w.t("update-empty"),
+                other => other.to_owned(),
+            };
+            (format!("{}  ·  {said}", w.t("update-failed")), HOT)
+        }
+        U::Source => (String::new(), SOFT),
+    };
+    let mut deeds = row![].spacing(8);
+    match g.update {
+        U::Found(_) | U::Failed { release: Some(_), .. } | U::Ready { .. } => {
+            deeds = deeds.push(accent_action(w.t("update-now"), Message::Update));
+        }
+        U::Latest { .. } | U::Failed { release: None, .. } => {
+            deeds = deeds.push(chip_button(w.t("check"), Message::CheckBuild, false));
+        }
+        _ => {}
+    }
+    deeds = deeds
+        .push(chip_button(w.t("whats-new"), Message::WhatsNew, false))
+        .push(chip_button("FFmpeg".into(), Message::GetFfmpeg, false));
+    let sub = if g.ffmpeg_found {
+        said
+    } else if said.is_empty() {
+        w.t("no-ffmpeg")
+    } else {
+        format!("{}  ·  {said}", w.t("no-ffmpeg"))
+    };
+    let version_row = container(
+        row![
+            column![
+                figure(g.build.to_owned(), String::new()),
+                small_note(sub, colour),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            deeds.wrap(),
+        ]
+        .spacing(12)
+        .align_y(iced::Center),
+    )
+    .padding([8, 0])
+    .into();
+
+    block(
+        w.t("builds"),
+        vec![
+            version_row,
+            switch_setting(
+                g,
+                "quiet-updates",
+                w.t("quiet-updates"),
+                None,
+                s.quiet_updates,
+                Some(Message::QuietUpdates(!s.quiet_updates)),
+            ),
+        ],
+    )
+}
+
 fn preview<'a>(g: &Ground<'a>) -> El<'a> {
     let s = g.settings;
     let skin = s
@@ -491,7 +1989,7 @@ fn preview<'a>(g: &Ground<'a>) -> El<'a> {
     };
     let height = if g.width < 1060. { 145. } else { 190. };
     let body = column![
-        label(g.words.t("prefs-preview"), 18., INK),
+        label(g.words.t("prefs-preview"), 17.5, INK),
         Space::new().height(16),
         container(picture)
             .width(Length::Fill)
@@ -502,23 +2000,23 @@ fn preview<'a>(g: &Ground<'a>) -> El<'a> {
         Space::new().height(4),
         note(ui::shortened(
             g.preview_title.unwrap_or_default().to_owned(),
-            42
+            42,
         ))
     ];
     container(body)
         .width(Length::Fill)
         .padding(20)
-        .style(ui::box_faded(|_| surface(PAPER, 14.)))
+        .style(ui::box_faded(|_| card_surface(14.)))
         .into()
 }
+
 fn skins<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
     let s = g.settings;
     let w = g.words;
     let mut list = column![].spacing(6);
-    let mut folders: Vec<_> = std::iter::once(None)
+    let folders: Vec<_> = std::iter::once(None)
         .chain(g.skins.iter().map(Some))
         .collect();
-    folders.sort_by_key(|path| *path != s.skin.as_ref());
     for folder in folders {
         let on = folder == s.skin.as_ref();
         let name = folder
@@ -529,42 +2027,57 @@ fn skins<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
                 .map(|f| f.as_path())
                 .unwrap_or(std::path::Path::new("")),
         ) {
-            Some(face) => crate::media::picture(face.clone())
+            Some(face) => iced::widget::image(face.clone())
                 .opacity(ui::fade())
                 .width(36)
                 .height(36)
                 .into(),
             None => container(label("1", 16., INK))
                 .center(36)
-                .style(ui::box_faded(|_| {
-                    surface(Color::from_rgb8(32, 54, 80), 18.)
-                }))
+                .style(ui::box_faded(|_| surface(Color::from_rgb8(32, 54, 80), 18.)))
                 .into(),
         };
         let mut line = row![
             img,
-            label(ui::shortened(name, 32), 15., if on { HOT } else { INK })
+            label(ui::shortened(name, 26), 15., if on { HOT } else { INK }),
         ]
         .spacing(12)
         .align_y(iced::Center);
         if on {
             line = line.push(glyph(Icon::Check, 18., INK));
         }
+        line = line.push(ui::grow());
+        if let Some(path) = folder {
+            line = line.push(
+                button(container(glyph(Icon::Close, 13., SOFT)).center(24))
+                    .padding(0)
+                    .style(ui::button_faded(theme::bare))
+                    .on_press(Message::AskDeleteSkin(path.clone())),
+            );
+        }
         list = list.push(option_row(
             line,
             if on { 1. } else { 0. },
-            62.,
+            60.,
             Message::Skin(folder.cloned()),
         ));
     }
+    let skin_actions = row![
+        chip_button(w.t("add-skin"), Message::AddSkin, false),
+        chip_button(w.t("skins-folder"), Message::OpenSkinsFolder, false),
+        chip_button(w.t("more-skins"), Message::MoreSkins, false),
+    ]
+    .spacing(8)
+    .wrap();
     let installed = container(
         column![
-            label(w.t("prefs-skins"), 18., INK),
+            label(w.t("prefs-skins"), 17.5, INK),
             iced::widget::scrollable(list.width(Length::Fill))
-                .height(266)
-                .direction(ui::hidden_bar())
+                .height(254)
+                .direction(ui::hidden_bar()),
+            skin_actions,
         ]
-        .spacing(10),
+        .spacing(12),
     )
     .padding(Padding {
         left: 24.,
@@ -573,75 +2086,63 @@ fn skins<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
         bottom: 18.,
     })
     .width(Length::Fill)
-    .style(ui::box_faded(|_| surface(PAPER, 14.)));
+    .style(ui::box_faded(|_| card_surface(14.)));
     let trail = s.effect(Effect::CursorTrail);
     let elements = block(
         w.t("pref-parts"),
         vec![
-            setting(
+            switch_setting(
+                g,
+                "skin-cursor",
                 w.t("pref-cursor"),
                 None,
-                switch(
-                    g,
-                    "skin-cursor",
-                    s.skin_cursor,
-                    Some(Message::SkinCursor(!s.skin_cursor)),
-                ),
+                s.skin_cursor,
+                Some(Message::SkinCursor(!s.skin_cursor)),
             ),
-            setting(
+            switch_setting(
+                g,
+                Effect::CursorTrail.tag(),
                 w.t("cursor-trail"),
                 None,
-                switch(
-                    g,
-                    Effect::CursorTrail.tag(),
-                    trail,
-                    Some(Message::Effect(Effect::CursorTrail, !trail)),
-                ),
+                trail,
+                Some(Message::Effect(Effect::CursorTrail, !trail)),
             ),
-            setting(
+            switch_setting(
+                g,
+                "skin-sounds",
                 w.t("hitsounds"),
                 None,
-                switch(
-                    g,
-                    "skin-sounds",
-                    s.skin_sounds,
-                    Some(Message::SkinSounds(!s.skin_sounds)),
-                ),
+                s.skin_sounds,
+                Some(Message::SkinSounds(!s.skin_sounds)),
             ),
         ],
     );
     let uses = block(
         w.t("pref-use"),
         vec![
-            setting(
+            switch_setting(
+                g,
+                "skin-replays",
                 w.t("pref-in-replays"),
                 None,
-                switch(
-                    g,
-                    "skin-replays",
-                    s.skin_replays,
-                    Some(Message::SkinReplays(!s.skin_replays)),
-                ),
+                s.skin_replays,
+                Some(Message::SkinReplays(!s.skin_replays)),
             ),
-            setting(
+            switch_setting(
+                g,
+                "skin-watch",
                 w.t("pref-in-watch"),
                 None,
-                switch(
-                    g,
-                    "skin-watch",
-                    s.skin_watch,
-                    Some(Message::SkinWatch(!s.skin_watch)),
-                ),
+                s.skin_watch,
+                Some(Message::SkinWatch(!s.skin_watch)),
             ),
-            setting(
+            switch_setting(
+                g,
+                "skin-export",
                 w.t("pref-in-video"),
                 None,
-                switch(
-                    g,
-                    "skin-export",
-                    s.skin_export,
-                    Some(Message::SkinExport(!s.skin_export)),
-                ),
+                s.skin_export,
+                Some(Message::SkinExport(!s.skin_export)),
             ),
         ],
     );
@@ -650,6 +2151,7 @@ fn skins<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
         column![preview(g), uses].spacing(16).into(),
     )
 }
+
 fn render_page<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
     let w = g.words;
     let s = g.settings;
@@ -704,25 +2206,29 @@ fn render_page<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
     let processing = block(
         w.t("pref-processing"),
         vec![
-            setting(
+            switch_setting(
+                g,
+                "render-gpu",
                 w.t("pref-gpu"),
                 Some(w.t("pref-gpu-note")),
-                switch(
-                    g,
-                    "render-gpu",
-                    s.render_gpu,
-                    Some(Message::RenderGpu(!s.render_gpu)),
-                ),
+                s.render_gpu,
+                Some(Message::RenderGpu(!s.render_gpu)),
             ),
-            setting(
+            switch_setting(
+                g,
+                "export-audio",
                 w.t("pref-audio"),
                 None,
-                switch(
-                    g,
-                    "export-audio",
-                    s.export_audio,
-                    Some(Message::ExportAudio(!s.export_audio)),
-                ),
+                s.export_audio,
+                Some(Message::ExportAudio(!s.export_audio)),
+            ),
+            slider_row(
+                w.t("render-cpu"),
+                None,
+                format!("{} %", s.cpu_share),
+                at(s.cpu_share, &CPU_SHARES),
+                CPU_SHARES.len().saturating_sub(1),
+                Message::Cpu,
             ),
         ],
     );
@@ -737,17 +2243,39 @@ fn render_page<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
         .rev()
         .collect::<Vec<_>>()
         .join(" / ");
+    let open_renders = ui::tip(
+        button(container(glyph(Icon::File, 16., INK)).center(34))
+            .padding(0)
+            .style(ui::button_faded(|_, status| button::Style {
+                background: Some(
+                    if status == button::Status::Hovered {
+                        Color::from_rgb8(51, 45, 50)
+                    } else {
+                        ITEM
+                    }
+                    .into(),
+                ),
+                border: Border::default().rounded(8),
+                text_color: INK,
+                ..Default::default()
+            }))
+            .on_press(Message::OpenRenders),
+        w.t("in-folder"),
+    );
     let export = block(
         w.t("pref-export"),
         vec![
             setting(w.t("pref-format"), None, fixed("MP4")),
             setting(
                 w.t("pref-folder"),
-                Some(ui::shortened(folder, 26)),
-                button(glyph(Icon::File, 18., SOFT))
-                    .style(theme::bare)
-                    .on_press(Message::PickRenders)
-                    .into(),
+                Some(ui::shortened(folder, 24)),
+                row![
+                    open_renders,
+                    chip_button(w.t("change"), Message::PickRenders, false),
+                ]
+                .spacing(6)
+                .align_y(iced::Center)
+                .into(),
             ),
         ],
     );
@@ -787,61 +2315,31 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
     let mut matches = 0;
     for (page, icon) in Page::MENU {
         let keys: &[&str] = match page {
-            Page::Appearance => &[
-                "look-tile",
-                "scale-to-monitor",
-                "scene-tile",
-                "map-backdrop",
-                "pool-hints",
-                "auto-fetch-maps",
-                "badge-heading",
-            ],
-            Page::About => &["builds", "videos", "update", "ffmpeg", "render-cpu"],
-            Page::Replays => &[
-                "play-tile",
-                "elements-tile",
-                "hud",
-                "skins-folder",
-                "add-skin",
-                "cursor-size",
-                "meter-size",
-                "background-blur",
-                "background-dim",
-            ],
             Page::General => &[
                 "pref-lang",
+                "scale",
+                "scale-to-monitor",
                 "pref-start",
-                "pref-channel",
-                "pref-background",
                 "pref-autorun",
                 "pref-behavior",
                 "pref-tray",
+                "pref-background",
+                "pref-channel",
+                "quiet-updates",
                 "look-tile",
                 "language",
-                "scale",
                 "builds",
             ],
-            Page::Skins => &[
-                "pref-use",
-                "pref-in-watch",
-                "pref-in-replays",
-                "pref-in-video",
-                "pref-cursor",
-                "cursor-trail",
-                "hitsounds",
-                "prefs-skins",
-            ],
-            Page::Render => &[
-                "pref-resolution",
-                "render-frames",
-                "pref-quality",
-                "pref-codec",
-                "pref-processing",
-                "pref-gpu",
-                "pref-audio",
-                "pref-export",
-                "pref-format",
-                "pref-folder",
+            Page::Appearance => &[
+                "replays",
+                "map-backdrop",
+                "live-replay",
+                "auto-flip",
+                "pool-hints",
+                "auto-fetch-maps",
+                "badge-heading",
+                "badge-show",
+                "badge-show-title",
             ],
             Page::Account => &[
                 "sign-in",
@@ -851,25 +2349,32 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
                 "this-device",
                 "unlink",
             ],
-            Page::Game => &[
-                "sources",
-                "exported-only",
-                "add-folder",
-                "scene-tile",
-                "map-backdrop",
-                "live-replay",
-                "pause-unfocused",
-                "auto-flip",
+            Page::Game => &["sources", "exported-only", "add-folder"],
+            Page::Replays => &[
+                "play-tile",
+                "elements-tile",
+                "background-dim",
+                "background-blur",
+                "cursor-size",
+                "meter-size",
+                "hud",
+                "cursor-grows",
+                "map-sounds",
+                "skin-sounds",
+                "video-board",
             ],
-            Page::Witness => &[
-                "witness-tile",
-                "witness-history",
-                "witness-on",
-                "witness-run",
-                "witness-keep-failed",
-                "witness-overlay",
-                "overlay-tile",
-                "overlay-scale",
+            Page::Skins => &[
+                "prefs-skins",
+                "add-skin",
+                "skins-folder",
+                "more-skins",
+                "pref-cursor",
+                "cursor-trail",
+                "hitsounds",
+                "pref-use",
+                "pref-in-replays",
+                "pref-in-watch",
+                "pref-in-video",
             ],
             Page::Sound => &[
                 "music",
@@ -879,42 +2384,70 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
                 "player-sound",
                 "preview-sound",
             ],
+            Page::Render => &[
+                "pref-resolution",
+                "render-frames",
+                "pref-quality",
+                "pref-codec",
+                "pref-processing",
+                "pref-gpu",
+                "pref-audio",
+                "render-cpu",
+                "pref-export",
+                "pref-format",
+                "pref-folder",
+            ],
             Page::Community => &[
-                "videos-go-to",
-                "accept-tile",
-                "group-chat",
+                "prefs-community-tile",
                 "people-everyone",
                 "share-replays",
                 "chat-pinned",
+                "videos-go-to",
+                "accept-tile",
+                "group-chat",
             ],
-            Page::Worker => &["worker-take", "worker-cache", "worker-about"],
+            Page::Witness => &[
+                "prefs-witness-tile",
+                "witness-run",
+                "witness-on",
+                "witness-keep-failed",
+                "witness-history",
+                "witness-overlay",
+                "overlay-tile",
+                "overlay-scale",
+            ],
+            Page::Worker => &["prefs-worker", "worker-take", "worker-cache", "donate-replays", "farm-head"],
             Page::Storage => &[
+                "prefs-storage",
                 "storage-cache",
                 "storage-maps",
                 "storage-videos",
                 "storage-skins",
                 "maps-and-cache",
+                "videos",
                 "cache",
             ],
+            Page::About => &["builds", "update-now", "whats-new", "quiet-updates", "ffmpeg"],
             Page::All => unreachable!(),
         };
         if !query.is_empty() {
-            let found =
-                (matches!(page, Page::Replays)
-                    && Effect::ALL
-                        .into_iter()
-                        .any(|e| w.t(e.tag()).to_lowercase().contains(&query)))
-                    || page.tag().contains(&query)
-                    || keys.iter().copied().chain([page.title()]).any(|key| {
-                        w.t(key).to_lowercase().contains(&query) || key.contains(&query)
-                    });
+            let found = (matches!(page, Page::Replays)
+                && Effect::ALL
+                    .into_iter()
+                    .any(|e| w.t(e.tag()).to_lowercase().contains(&query)))
+                || page.tag().contains(&query)
+                || keys
+                    .iter()
+                    .copied()
+                    .chain([page.title()])
+                    .any(|key| w.t(key).to_lowercase().contains(&query) || key.contains(&query));
             if !found {
                 continue;
             }
             matches += 1;
         }
         if query.is_empty() && matches!(page, Page::Game | Page::Community | Page::About) {
-            nav = nav.push(Space::new().height(24));
+            nav = nav.push(Space::new().height(20));
         }
         let active = if page == g.page {
             g.swap
@@ -949,7 +2482,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
     let nav = container(column![search, links].spacing(14))
         .width(if narrow { 192. } else { 235. })
         .padding(14)
-        .style(ui::box_faded(|_| surface(PAPER, 14.)));
+        .style(ui::box_faded(|_| card_surface(14.)));
     let current = ui::fading(g.swap, || page_body(g));
     let previous = match g.previous {
         Some(page) if g.swap < 1. && page != Page::All => {
@@ -979,94 +2512,8 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
         .into()
 }
 
-fn section<'a>(g: &Ground<'a>, tile: Tile) -> El<'a> {
-    let w = g.words;
-    let cmd = |key: &str, msg| action(label(w.t(key), 15., INK), msg);
-    match tile {
-        Tile::Device => {
-            let input = text_input("", g.renaming.unwrap_or(&g.settings.device))
-                .on_input(Message::Rename)
-                .on_submit(Message::RenameDone)
-                .font(theme::SANS_SEMI)
-                .size(15)
-                .padding([9, 12])
-                .width(210)
-                .style(theme::field_faded(ui::fade()));
-            block(
-                w.t("device-tile"),
-                vec![setting(g.machine_name.clone(), None, input.into())],
-            )
-        }
-        Tile::Account if g.settings.token.is_empty() => panel(
-            row![
-                label(w.t("prefs-account"), 18., INK),
-                ui::grow(),
-                cmd("prefs-login", Message::SignIn)
-            ]
-            .align_y(iced::Center),
-        ),
-        Tile::Maps | Tile::Videos => {
-            let (title, count, size, open, extra) = if tile == Tile::Maps {
-                (
-                    "maps-and-cache",
-                    g.maps,
-                    format!(
-                        "{} · {} {}",
-                        w.mb(g.maps_size),
-                        w.t("cache"),
-                        w.mb(g.cache_size)
-                    ),
-                    Message::OpenMaps,
-                    cmd("clear", Message::ClearCache),
-                )
-            } else {
-                (
-                    "videos",
-                    g.videos,
-                    w.mb(g.videos_size),
-                    Message::OpenRenders,
-                    cmd("change", Message::PickRenders),
-                )
-            };
-            block(
-                w.t(title),
-                vec![setting(
-                    count.to_string(),
-                    Some(size),
-                    row![cmd("in-folder", open), extra].spacing(8).into(),
-                )],
-            )
-        }
-        _ => panel(one(g, tile)),
-    }
-}
-
 fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
     let w = g.words;
-    let (first, second) = g.page.columns();
-    let tiles = || {
-        let mut group = column![].spacing(16).width(Length::Fill);
-        for &tile in first.iter().chain(second) {
-            if g.settings.token.is_empty()
-                && matches!(tile, Tile::ThisDevice | Tile::Receive | Tile::Chats)
-            {
-                continue;
-            }
-            group = group.push(section(g, tile));
-            if tile == Tile::Videos {
-                group = group.push(panel(slide(
-                    g,
-                    "cpu",
-                    w.t("render-cpu"),
-                    format!("{} %", g.settings.cpu_share),
-                    at(g.settings.cpu_share, &CPU_SHARES),
-                    stops(&CPU_SHARES),
-                    Message::Cpu,
-                )));
-            }
-        }
-        group
-    };
     let compact = g.width < 1090.;
     let scroll = |items: Element<'a, Message>| -> Element<'a, Message> {
         iced::widget::scrollable(container(items).padding(Padding::ZERO.bottom(20.)))
@@ -1079,6 +2526,16 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
     };
     let content = match g.page {
         Page::General => scroll(general(g)),
+        Page::Appearance => scroll(appearance(g)),
+        Page::Account => scroll(account_page(g)),
+        Page::Game => scroll(game_page(g)),
+        Page::Replays => scroll(replays_page(g)),
+        Page::Sound => scroll(sound_page(g)),
+        Page::Community => scroll(community_page(g)),
+        Page::Witness => scroll(witness_page(g)),
+        Page::Worker => scroll(worker_page(g)),
+        Page::Storage => scroll(storage_page(g)),
+        Page::About => scroll(about_page(g)),
         Page::Render | Page::Skins => {
             let (left, right) = if g.page == Page::Render {
                 render_page(g)
@@ -1091,18 +2548,18 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
                 scroll(
                     row![
                         container(left).width(Length::FillPortion(55)),
-                        container(right).width(Length::FillPortion(45))
+                        container(right).width(Length::FillPortion(45)),
                     ]
                     .spacing(16)
                     .into(),
                 )
             }
         }
-        _ => scroll(tiles().into()),
+        Page::All => scroll(Space::new().into()),
     };
     let mut title = row![
         label(w.t(g.page.title()), 26., INK),
-        Space::new().width(Length::Fill)
+        Space::new().width(Length::Fill),
     ]
     .height(44)
     .align_y(iced::Center);
@@ -1110,7 +2567,7 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
         title = title.push(action(
             row![
                 glyph(Icon::Undo, 18., SOFT),
-                label(w.t("pref-reset"), 15., INK)
+                label(w.t("pref-reset"), 15., INK),
             ]
             .spacing(12)
             .align_y(iced::Center),

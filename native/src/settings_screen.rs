@@ -858,7 +858,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             let chosen = s.skin.clone();
             let cell = |name: String, folder: Option<PathBuf>, face: Option<&iced::widget::image::Handle>, picked: bool, k: f32| -> Element<'a, Message> {
                 let picture: Element<'a, Message> = match face {
-                    Some(handle) => crate::media::picture(handle.clone())
+                    Some(handle) => iced::widget::image(handle.clone())
                         .content_fit(iced::ContentFit::Cover)
                         .width(56.0)
                         .height(56.0)

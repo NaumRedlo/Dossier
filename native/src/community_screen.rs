@@ -567,8 +567,8 @@ pub(crate) fn video_tile<'a>(ground: &Ground<'a>, video: &news::Video, wide: boo
     let handle = video.thumb.as_deref().and_then(|url| if wide { ground.pictures.get(&self::wide(url)) } else { ground.pictures.get(url) });
     let width = if across > 0.0 { Length::Fixed(across) } else if wide { Length::Fill } else { Length::Fixed(high) };
     let back: Element<'a, Message> = match handle {
-        Some(handle) if across > 0.0 => crate::media::picture(crate::crops::fitted(handle, across, high, 0.0)).content_fit(iced::ContentFit::Fill).width(width).height(high).border_radius(if wide { 12.0 } else { 6.0 }).opacity(k).into(),
-        Some(handle) => crate::media::picture(handle.clone()).content_fit(iced::ContentFit::Cover).width(width).height(high).border_radius(if wide { 12.0 } else { 6.0 }).opacity(k).into(),
+        Some(handle) if across > 0.0 => image(crate::crops::fitted(handle, across, high, 0.0)).content_fit(iced::ContentFit::Fill).width(width).height(high).border_radius(if wide { 12.0 } else { 6.0 }).opacity(k).into(),
+        Some(handle) => image(handle.clone()).content_fit(iced::ContentFit::Cover).width(width).height(high).border_radius(if wide { 12.0 } else { 6.0 }).opacity(k).into(),
         None => container(ui::fine_hatch()).width(width).height(high).into(),
     };
     let loading = ground.clips_loading.contains(&video.link);
@@ -1087,7 +1087,7 @@ fn reader<'a>(ground: &Ground<'a>, reading: &'a Reading) -> Element<'a, Message>
     let after = ui::fading(sheet_seen(k), || -> Element<'a, Message> {
         let picture = |url: &str| -> Element<'a, Message> {
             ui::smooth(match ground.pictures.get(&wide(url)) {
-                Some(handle) => crate::media::picture(handle.clone()).width(Length::Fill).content_fit(iced::ContentFit::Contain).opacity(ui::fade() * ground.picture_shown(&wide(url))).into(),
+                Some(handle) => image(handle.clone()).width(Length::Fill).content_fit(iced::ContentFit::Contain).opacity(ui::fade() * ground.picture_shown(&wide(url))).into(),
                 None => Element::from(container(ui::fine_hatch()).width(Length::Fill).height(220.0)),
             })
         };

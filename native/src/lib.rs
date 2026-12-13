@@ -50,7 +50,6 @@ pub mod mapper_faces;
 pub mod maps;
 pub mod mixed;
 pub mod motion;
-mod media;
 pub mod modicons;
 pub mod net;
 pub mod news;

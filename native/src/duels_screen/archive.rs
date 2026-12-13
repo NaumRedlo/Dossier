@@ -746,7 +746,7 @@ impl Context<'_> {
             if let Some(pic) = self.art(entry.and_then(|e| e.beatmapset_id)).filter(|_| !compact) {
                 map = map.push(ui::behind(
                     container(badge).padding(4).width(92).height(55).align_y(Alignment::End),
-                    crate::media::picture(pic)
+                    iced::widget::image(pic)
                         .content_fit(iced::ContentFit::Cover)
                         .width(Length::Fill)
                         .height(Length::Fill)

@@ -699,7 +699,7 @@ pub(crate) fn backdropped<'a>(cache: &Backdrops, gallery: bool, cover: Option<&i
     let Some(picture) = cover.and_then(|cover| cache.picture(cover, wide, round, gallery)) else {
         return page;
     };
-    let back = crate::media::picture(picture)
+    let back = iced::widget::image(picture)
         .width(Length::Fill)
         .height(Length::Fill)
         .content_fit(iced::ContentFit::Cover)
@@ -1189,7 +1189,7 @@ fn play_row<'a>(ground: &Ground<'a>, index: usize, poster: &Poster<'a>, wide: f3
     let w = ground.words;
     let k = ui::fade();
     let thumb: Element<'a, Message> = match poster.cover.or(poster.art) {
-        Some(handle) => crate::media::picture(handle.clone()).width(THUMB_WIDE).height(THUMB_HIGH).content_fit(iced::ContentFit::Cover).border_radius(7.0).opacity(k).into(),
+        Some(handle) => iced::widget::image(handle.clone()).width(THUMB_WIDE).height(THUMB_HIGH).content_fit(iced::ContentFit::Cover).border_radius(7.0).opacity(k).into(),
         None => container(ui::fine_hatch()).width(THUMB_WIDE).height(THUMB_HIGH).clip(true).into(),
     };
     let mut song = row![text(poster.title.clone()).font(theme::SANS_SEMI).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(8).align_y(iced::alignment::Vertical::Bottom);
@@ -1558,8 +1558,6 @@ mod chart_tests {
             ..container::Style::default()
         }).into();
         let mut ui = iced_test::Simulator::with_size(crate::settings(), iced::Size::new(240.0, 160.0), page);
-        // Sample the fully visible white cover, when edge bleed is strongest.
-        ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now() - std::time::Duration::from_millis(250)))]);
         let stem = std::env::temp_dir().join(format!("dossier-light-edge-{}", std::process::id()));
         ui.snapshot(&theme::theme()).unwrap().matches_image(&stem).unwrap();
         let picture = image::open(crate::gallery::written_as(&stem)).unwrap().to_rgba8();

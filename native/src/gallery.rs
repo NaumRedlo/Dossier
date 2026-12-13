@@ -287,10 +287,6 @@ pub fn snapshot_main(main: &crate::main_screen::Main, size: Size) -> Result<iced
         frame.height = viewport.height;
     }
     let mut ui = Simulator::with_size(settings_once(), size, ui::scaled(main_frame(&frame, &backdrop), factor));
-    // Take the final frame, not the transparent start of the media transition.
-    let now = std::time::Instant::now();
-    ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(now - std::time::Duration::from_millis(250))),
-                 iced::Event::Window(iced::window::Event::RedrawRequested(now))]);
     ui.snapshot(&crate::theme::theme())
 }
 
@@ -616,6 +612,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
                 crf: 20,
                 skin: None,
                 music_level: 1.0,
+                duck_music: true,
                 hitsound_level: 1.0,
                 play: crate::render::Play::default(),
                 rivals: Vec::new(),

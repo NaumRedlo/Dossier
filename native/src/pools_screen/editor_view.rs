@@ -377,10 +377,10 @@ pub(super) fn backdrop_panel<'a>(state: &'a State, pool: &'a Pool, words: &'a Wo
     }
     let dim = held.map_or(60, |backdrop| backdrop.dim);
     let live = held.is_some();
-    let scale = iced::widget::slider(pools::Backdrop::LEAST_DIM..=pools::Backdrop::MOST_DIM, dim, Message::BackdropDim).step(5u8).height(24.0).style(move |_: &iced::Theme, _| iced::widget::slider::Style {
-        rail: iced::widget::slider::Rail { backgrounds: (Background::Color(Color { a: k, ..ACCENT }), Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.82 * k))), width: 4.0, border: Border { radius: 2.0.into(), ..Border::default() } },
-        handle: iced::widget::slider::Handle { shape: iced::widget::slider::HandleShape::Circle { radius: 8.0 }, background: Background::Color(Color { a: k, ..ACCENT }), border_width: 0.0, border_color: Color::TRANSPARENT },
-    });
+    let scale = iced::widget::slider(pools::Backdrop::LEAST_DIM..=pools::Backdrop::MOST_DIM, dim, Message::BackdropDim)
+        .step(5u8)
+        .height(20.0)
+        .style(ui::slider_style());
     let tick = |on: bool, label: String, press: Message| -> Element<'a, Message> {
         button(row![check_box(on), text(label).font(theme::SANS).size(14.0).color(ui::faded(INK))].spacing(12).align_y(iced::Center)).padding(0).style(ui::button_faded(theme::bare)).on_press_maybe(live.then_some(press)).into()
     };

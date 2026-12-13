@@ -238,7 +238,7 @@ impl Main {
                 })).into();
         }
         let picture: Element<'_, Message> = match self.thumbs.get(&notice.map_hash) {
-            Some(handle) if !notice.map_hash.is_empty() => ui::clipped(crate::media::picture(handle.clone())
+            Some(handle) if !notice.map_hash.is_empty() => ui::clipped(iced::widget::image(handle.clone())
                 .content_fit(ContentFit::Cover)
                 .width(side)
                 .height(side)

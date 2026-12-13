@@ -764,7 +764,7 @@ impl Main {
         let shown = cover.map_or(1.0, |hash| self.cover_shown(hash));
         let picture: Element<'_, Message> = match (shaded, cover.and_then(|hash| self.thumbs.get(hash))) {
             (Some(frame), _) => crate::film::show_cover(&frame, ui::fade() * shown, 11.0, CARD, HEAD_FLOOR),
-            (None, Some(handle)) => crate::media::picture(handle.clone())
+            (None, Some(handle)) => iced::widget::image(handle.clone())
                 .content_fit(ContentFit::Cover)
                 .width(Length::Fill)
                 .height(height)
@@ -990,7 +990,7 @@ impl Main {
             }
             None if before.is_some() && self.live.as_ref().is_some_and(|live| live.for_path == entry.path) => behind(0.0),
             None => match self.scenes.get(&entry.map_hash) {
-                Some(handle) => crate::media::picture(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).border_radius(theme::CARD_RADIUS).opacity(ui::fade() * 0.35 * self.scene_shown(&entry.map_hash)).into(),
+                Some(handle) => iced::widget::image(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).border_radius(theme::CARD_RADIUS).opacity(ui::fade() * 0.35 * self.scene_shown(&entry.map_hash)).into(),
                 None => Space::new().width(Length::Fill).height(Length::Fill).into(),
             },
         };

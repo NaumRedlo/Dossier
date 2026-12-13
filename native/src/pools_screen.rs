@@ -1622,7 +1622,7 @@ fn cover<'a>(thumbs: &HashMap<String, image::Handle>, hash: Option<&str>, wide: 
     let shown = cover_shown(hash);
     match hash.and_then(|hash| thumbs.get(hash)) {
         Some(handle) => {
-            let picture = crate::media::picture(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(wide).height(high).border_radius(round).opacity(k * shown);
+            let picture = iced::widget::image(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(wide).height(high).border_radius(round).opacity(k * shown);
             if shown >= 0.999 {
                 picture.into()
             } else {
@@ -1876,7 +1876,7 @@ fn publication_authors(item: &crate::bot::Publication) -> Vec<String> {
 
 fn author_identity<'a>(state: &'a State, name: &str) -> Element<'a, Message> {
     let face: Element<'a, Message> = match state.faces.get(&name.to_lowercase()) {
-        Some(face) => crate::media::picture(crate::crops::fitted(face, 26.0, 26.0, 13.0)).width(26.0).height(26.0).content_fit(iced::ContentFit::Fill).opacity(ui::fade()).into(),
+        Some(face) => iced::widget::image(crate::crops::fitted(face, 26.0, 26.0, 13.0)).width(26.0).height(26.0).content_fit(iced::ContentFit::Fill).opacity(ui::fade()).into(),
         None => container(glyph(Icon::Person, 18.0, MUTED)).center(26.0).into(),
     };
     let wide = (ui::text_width(name, theme::SANS_SEMI, 13.0) + 2.0).min(129.0);
@@ -2047,7 +2047,7 @@ fn view_at<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, i
             let picture = picture.clone();
             let ground = theme::GROUND.into_rgba8();
             let shown = iced::widget::responsive(move |size| {
-                crate::media::picture(crate::crops::sunk(&picture, size.width.max(1.0), BACKDROP_HIGH, dim, [ground[0], ground[1], ground[2]])).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(BACKDROP_HIGH).opacity(k).into()
+                iced::widget::image(crate::crops::sunk(&picture, size.width.max(1.0), BACKDROP_HIGH, dim, [ground[0], ground[1], ground[2]])).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(BACKDROP_HIGH).opacity(k).into()
             });
             layers.insert(0, column![container(shown).width(Length::Fill).height(BACKDROP_HIGH), Space::new().height(Length::Fill)].into());
         }

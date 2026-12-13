@@ -22,7 +22,7 @@ impl Main {
         let picture: Element<'_, Message> = match &player.frame {
             Some(frame) => crate::film::show(frame, crate::film::Fit::Contain, ui::fade()),
             None => match still {
-                Some(handle) => crate::media::picture(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).opacity(0.55 * ui::fade()).into(),
+                Some(handle) => iced::widget::image(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).opacity(0.55 * ui::fade()).into(),
                 None => container(ui::fine_hatch()).width(Length::Fill).height(Length::Fill).into(),
             },
         };
@@ -132,7 +132,7 @@ impl Main {
         let picture: Element<'_, Message> = match self.thumbs.get(&video.map_hash) {
             Some(handle) => {
                 let shown = self.thumb_pictures.shown_of(&video.map_hash, self.now);
-                let still: Element<'_, Message> = crate::media::picture(handle.clone())
+                let still: Element<'_, Message> = iced::widget::image(handle.clone())
                     .content_fit(ContentFit::Cover)
                     .width(VIDEO_THUMB.0 as f32)
                     .height(VIDEO_THUMB.1 as f32)
@@ -237,7 +237,7 @@ impl Main {
         let picture: Element<'_, Message> = match &player.frame {
             Some(frame) => crate::film::show(frame, crate::film::Fit::Contain, ui::fade()),
             None => match still {
-                Some(handle) => crate::media::picture(handle.clone())
+                Some(handle) => iced::widget::image(handle.clone())
                     .content_fit(ContentFit::Cover)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -447,7 +447,7 @@ impl Main {
         let k = self.ask_fade.interpolate(0.0, 1.0, self.now);
         ui::fading(k, || {
             let picture: Element<'_, Message> = match self.thumbs.get(&video.map_hash) {
-                Some(handle) => crate::media::picture(handle.clone())
+                Some(handle) => iced::widget::image(handle.clone())
                     .content_fit(ContentFit::Cover)
                     .width(ASK_THUMB.0)
                     .height(ASK_THUMB.1)

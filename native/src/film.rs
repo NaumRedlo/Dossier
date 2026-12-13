@@ -118,7 +118,6 @@ struct Showing {
 
 #[derive(Default)]
 struct SheenClock {
-    arrival: crate::media::Arrival<u64>,
     start: Option<Instant>,
     phase: f32,
 }
@@ -128,28 +127,20 @@ impl<Message> shader::Program<Message> for Showing {
     type Primitive = Shown;
 
     fn update(&self, state: &mut SheenClock, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<shader::Action<Message>> {
-        if self.opacity <= 0.001 {
+        if self.sheen == 0.0 || self.opacity <= 0.001 {
             return None;
         }
         let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
             return None;
         };
-        let entering = state.arrival.tick(self.frame.reel, *now);
-        if self.sheen == 0.0 {
-            return entering.then(shader::Action::request_redraw);
-        }
         let start = *state.start.get_or_insert(*now);
         let elapsed = now.saturating_duration_since(start).as_secs_f64();
         state.phase = (elapsed / 0.8).fract() as f32;
-        if entering {
-            Some(shader::Action::request_redraw())
-        } else {
-            Some(shader::Action::request_redraw_at(*now + Duration::from_millis(33)))
-        }
+        Some(shader::Action::request_redraw_at(*now + Duration::from_millis(33)))
     }
 
     fn draw(&self, state: &SheenClock, _cursor: mouse::Cursor, _bounds: Rectangle) -> Shown {
-        Shown { frame: self.frame.clone(), fit: self.fit, opacity: self.opacity.clamp(0.0, 1.0) * state.arrival.alpha(), radius: self.radius, shade: self.shade, sheen: [state.phase, self.sheen], turn: next() }
+        Shown { frame: self.frame.clone(), fit: self.fit, opacity: self.opacity.clamp(0.0, 1.0), radius: self.radius, shade: self.shade, sheen: [state.phase, self.sheen], turn: next() }
     }
 }
 
@@ -511,21 +502,6 @@ mod tests {
     }
 
     #[test]
-    fn replacing_video_frames_does_not_restart_the_entrance() {
-        let id = reel();
-        let mut clock = SheenClock::default();
-        let mut picture = Showing { frame: Frame::new(id, 1, 1, vec![255;4]), fit: Fit::Contain, opacity: 1., radius: 0., shade: None, sheen: 0. };
-        let start = Instant::now();
-        for (ms, expected) in [(0, 0.), (90, 0.75), (200, 1.)] {
-            picture.frame = Frame::new(id, 1, 1, vec![255;4]);
-            let event = iced::Event::Window(iced::window::Event::RedrawRequested(start + Duration::from_millis(ms)));
-            let action: Option<shader::Action<()>> = picture.update(&mut clock, &event, Rectangle::default(), mouse::Cursor::Unavailable);
-            assert_eq!(action.is_some(), ms < 180);
-            assert!((clock.arrival.alpha()-expected).abs()<0.001);
-        }
-    }
-
-    #[test]
     fn the_shader_is_wgsl_the_device_accepts() {
         let module = naga::front::wgsl::parse_str(SHADER).expect("the shader parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
@@ -554,8 +530,6 @@ mod tests {
     #[cfg(feature = "gpu-tests")]
     fn drawn(page: Element<'_, ()>, wide: f32, high: f32, frames: usize) -> image::RgbaImage {
         let mut ui = iced_test::Simulator::with_size(crate::settings(), iced::Size::new(wide, high), page);
-        // These assertions compare fully visible pixels after the entrance.
-        ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(Instant::now() - Duration::from_millis(250)))]);
         let stem = std::env::temp_dir().join(format!("dossier-film-{}-{}", std::process::id(), next()));
         for _ in 1..frames {
             let _ = ui.snapshot(&crate::theme::theme()).unwrap();

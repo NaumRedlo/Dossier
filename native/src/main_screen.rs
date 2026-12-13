@@ -5792,7 +5792,7 @@ impl Main {
         ].spacing(14);
         let card = mouse_area(container(body).padding(24).width(480).style(theme::stage)).on_press(Message::Prefs(prefs::Message::WitnessAskTap));
         let veil = mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::Prefs(prefs::Message::WitnessDecline));
-        stack![veil, container(ui::enter(card)).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
+        stack![veil, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
     }
 
     fn nothing_over(&self) -> bool {
@@ -5881,7 +5881,7 @@ impl Main {
         };
         let card = mouse_area(container(body).padding(24).width(440).style(theme::stage)).on_press(Message::RemovalTap);
         let veil = mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::KeepReplays);
-        stack![veil, container(ui::enter(card)).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
+        stack![veil, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
     }
 
     fn skin_delete_layer(&self) -> Element<'_, Message> {
@@ -5897,7 +5897,7 @@ impl Main {
         ].spacing(16);
         let card = mouse_area(container(body).padding(24).width(440).style(theme::stage)).on_press(Message::Prefs(prefs::Message::SkinDeleteTap));
         let veil = mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::Prefs(prefs::Message::KeepSkin));
-        stack![veil, container(ui::enter(card)).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
+        stack![veil, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
     }
 
     fn skin_room_layer(&self) -> Element<'_, Message> {
@@ -5910,7 +5910,7 @@ impl Main {
             let chosen = self.settings.skin.clone();
             let panel = |name: String, folder: Option<PathBuf>, picture: Option<&image::Handle>, picked: bool| -> Element<'_, Message> {
                 let face: Element<'_, Message> = match picture {
-                    Some(handle) => crate::media::picture(handle.clone()).width(PANEL.0).height(PANEL.1).opacity(ui::fade()).into(),
+                    Some(handle) => iced::widget::image(handle.clone()).width(PANEL.0).height(PANEL.1).opacity(ui::fade()).into(),
                     None => container(ui::fine_hatch()).width(PANEL.0).height(PANEL.1).into(),
                 };
                 let fits = name.chars().count() as f32 * NAME_WIDTH <= PANEL.0 - 8.0;
@@ -5984,7 +5984,7 @@ impl Main {
             let card = container(inside).width(wide).height(tall).style(ui::box_faded(theme::stage)).clip(true);
             stack![
                 mouse_area(ui::veil(theme::SCRIM)).on_press(Message::ShowSkins(false)),
-                container(ui::enter(card)).width(Length::Fill).height(Length::Fill).center(Length::Fill)
+                container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)
             ]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -6447,6 +6447,7 @@ impl Main {
             crf: self.settings.render_crf,
             skin: self.settings.skin.clone().filter(|_| self.settings.skin_export),
             music_level: self.settings.music_level,
+            duck_music: true,
             hitsound_level: self.settings.hitsound_level,
             play: render::Play::of(&self.settings),
             rivals: Vec::new(),
@@ -7578,6 +7579,7 @@ impl Main {
                     prefs::Page::General => {
                         self.remember_mark("close-to-tray", d.close_to_tray);
                         self.remember_mark("pause", d.pause_unfocused);
+                        self.remember_mark("quiet-updates", d.quiet_updates);
                         if self.autostart == Some(true) && !self.gallery {
                             let _ = self.prefs(P::Autostart(false));
                         }
@@ -7585,6 +7587,7 @@ impl Main {
                         self.settings.close_to_tray = d.close_to_tray;
                         self.settings.pause_unfocused = d.pause_unfocused;
                         self.settings.preview_updates = d.preview_updates;
+                        self.settings.quiet_updates = d.quiet_updates;
                         self.scale_draft = None;
                         let scale = self.prefs(P::AutoScale(true));
                         return Task::batch([scale, self.prefs(P::PickLang(d.lang))]);
@@ -7612,6 +7615,7 @@ impl Main {
                         self.settings.render_fps = d.render_fps;
                         self.settings.render_crf = d.render_crf;
                         self.settings.render_gpu = d.render_gpu;
+                        self.settings.cpu_share = d.cpu_share;
                         self.settings.export_audio = true;
                         self.settings.renders_dir = None;
                     }

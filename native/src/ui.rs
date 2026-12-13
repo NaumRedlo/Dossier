@@ -1,5 +1,3 @@
-mod enter;
-pub use enter::enter;
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use crate::button::{self, button};
 use iced::widget::{column, container, image, row, text, Space};
@@ -891,7 +889,7 @@ pub fn card<'a, Message: 'a>(top: Element<'a, Message>, bottom: Option<Element<'
 }
 
 pub fn sheet<'a, Message: 'a>(top: Element<'a, Message>, bottom: Option<Element<'a, Message>>) -> Element<'a, Message> {
-    enter(container(halves(top, bottom)).width(Length::Fill).style(box_faded(theme::sheet)))
+    container(halves(top, bottom)).width(Length::Fill).style(box_faded(theme::sheet)).into()
 }
 
 pub fn switch<'a, Message: Clone + 'a>(sides: Vec<(String, Option<String>, bool, Message)>) -> Element<'a, Message> {
@@ -2996,6 +2994,24 @@ pub fn mark<'a, Message: 'a>(glyph: &str, on: bool, k: f32, side: f32) -> Elemen
     Canvas::new(Mark { glyph: glyph.to_owned(), on, k, alpha: fade() }).width(side).height(side).into()
 }
 
+pub fn slider_style() -> impl Fn(&Theme, iced::widget::slider::Status) -> iced::widget::slider::Style {
+    let alpha = fade();
+    move |theme, status| {
+        let mut style = iced::widget::slider::default(theme, status);
+        let active = status != iced::widget::slider::Status::Active;
+        let fill = if active { Color::from_rgb8(255, 102, 115) } else { ACCENT };
+        let track = Color::from_rgb8(226, 219, 222);
+        style.rail.backgrounds = (dim(fill, alpha).into(), dim(track, alpha).into());
+        style.rail.width = 5.0;
+        style.rail.border = iced::Border { radius: 2.5.into(), ..iced::Border::default() };
+        style.handle.shape = iced::widget::slider::HandleShape::Circle { radius: if active { 8.0 } else { 7.0 } };
+        style.handle.background = dim(fill, alpha).into();
+        style.handle.border_width = 0.0;
+        style.handle.border_color = Color::TRANSPARENT;
+        style
+    }
+}
+
 pub struct Wrap<'a, Message> {
     children: Vec<Element<'a, Message>>,
     spacing: f32,
@@ -4548,8 +4564,8 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Collapsing<'_
     }
 }
 
-pub fn framed(handle: &iced::widget::image::Handle, wide: f32, high: f32, radius: impl Into<iced::border::Radius>) -> crate::media::Picture {
-    let picture = crate::media::picture(handle.clone()).width(Length::Fill).height(high).border_radius(radius);
+pub fn framed(handle: &iced::widget::image::Handle, wide: f32, high: f32, radius: impl Into<iced::border::Radius>) -> iced::widget::Image {
+    let picture = iced::widget::image(handle.clone()).width(Length::Fill).height(high).border_radius(radius);
     match handle {
         iced::widget::image::Handle::Rgba { width, height, .. } if *width > 0 && *height > 0 && wide > 0.0 && high > 0.0 => {
             let want = wide / high;
@@ -4901,9 +4917,7 @@ pub fn appear(t: f32, index: usize) -> f32 {
 }
 
 pub fn appearing<'a, M: 'a>(k: f32, build: impl FnOnce() -> Element<'a, M>) -> Element<'a, M> {
-    if k >= 0.999 { return build(); }
-    let k = k.clamp(0., 1.);
-    grown(fading(k, build), Point::new(0.5, 0.5), 0., 0.95 + 0.05 * k).into()
+    if k >= 0.999 { build() } else { fading(k, build) }
 }
 
 pub const PICTURE_SAFE: f32 = 2.0;
@@ -4922,7 +4936,7 @@ pub fn inset_picture<'a, M: 'a>(handle: iced::widget::image::Handle, radius: f32
 }
 
 pub fn inset_picture_seen<'a, M: 'a>(handle: iced::widget::image::Handle, radius: impl Into<iced::border::Radius>, seen: f32) -> Element<'a, M> {
-    let picture = crate::media::picture(handle).width(Length::Fill).height(Length::Fill).content_fit(iced::ContentFit::Cover).border_radius(shrunk(radius.into(), PICTURE_SAFE)).opacity(fade() * seen);
+    let picture = iced::widget::image(handle).width(Length::Fill).height(Length::Fill).content_fit(iced::ContentFit::Cover).border_radius(shrunk(radius.into(), PICTURE_SAFE)).opacity(fade() * seen);
     container(picture).padding(PICTURE_SAFE).width(Length::Fill).height(Length::Fill).into()
 }
 
@@ -5968,7 +5982,7 @@ pub struct Reveal<'a, Message> {
 
 pub fn reveal<'a, Message: 'a>(k: f32, build: impl FnOnce() -> Element<'a, Message>) -> Element<'a, Message> {
     let k = k.clamp(0.0, 1.0);
-    let content = appearing(k, build);
+    let content = if k >= 0.999 { build() } else { fading(k, build) };
     Element::new(Reveal { content, k })
 }
 

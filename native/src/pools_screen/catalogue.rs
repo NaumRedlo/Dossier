@@ -419,7 +419,7 @@ pub(super) fn tile<'a>(thumbs: &HashMap<String, image::Handle>, hash: Option<&st
     let shown = super::cover_shown(hash);
     match hash.and_then(|hash| thumbs.get(hash)) {
         Some(handle) => {
-            let picture = crate::media::picture(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(high).border_radius(round).opacity(k * shown);
+            let picture = iced::widget::image(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(high).border_radius(round).opacity(k * shown);
             if shown >= 0.999 {
                 picture.into()
             } else {
@@ -511,7 +511,7 @@ pub(super) fn pool_card<'a>(state: &'a State, shown: Shown, mark: Element<'a, Me
     let title = text(shown.title.clone()).font(theme::SANS_SEMI).size(22.0).color(ui::faded(INK)).wrapping(text::Wrapping::None);
     let head = iced::widget::stack![
         container(match shown.backing.as_ref().and_then(|hash| thumbs.get(hash)) {
-            Some(picture) => Element::from(crate::media::picture(crate::crops::fitted(picture, wide - 22.0, CARD_TOP - 10.0, 6.0)).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(CARD_TOP - 10.0).opacity(k)),
+            Some(picture) => Element::from(iced::widget::image(crate::crops::fitted(picture, wide - 22.0, CARD_TOP - 10.0, 6.0)).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(CARD_TOP - 10.0).opacity(k)),
             None => mosaic(thumbs, &shown.hashes, 4, 2, wide - 22.0, CARD_TOP - 10.0, 4.0, 6.0),
         }).padding(Padding { left: 10.0, right: 10.0, top: 10.0, bottom: 0.0 }),
         shade(0.0),
@@ -565,7 +565,7 @@ pub(super) fn hero<'a>(state: &'a State, pool: &'a Pool, words: &'a Words, thumb
         let tone = held.and_then(crate::crops::tone);
         let k = ui::fade();
         inside = inside.push(container(match held {
-            Some(picture) => Element::from(crate::media::picture(crate::crops::fitted(picture, side - 16.0, 218.0, 10.0)).content_fit(iced::ContentFit::Fill).width(side - 16.0).height(218.0).opacity(ui::fade())),
+            Some(picture) => Element::from(iced::widget::image(crate::crops::fitted(picture, side - 16.0, 218.0, 10.0)).content_fit(iced::ContentFit::Fill).width(side - 16.0).height(218.0).opacity(ui::fade())),
             None => mosaic(thumbs, &shown.hashes, 4, 3, side, 234.0, 8.0, 8.0),
         }).padding(if held.is_some() { 8.0 } else { 0.0 }).width(side).style(move |_| match tone {
             Some(tone) => container::Style { background: Some(Background::Color(Color { a: k, ..ui::mix(Color::from_rgb8(tone[0], tone[1], tone[2]), theme::GROUND, 0.45) })), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() },

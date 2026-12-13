@@ -1602,7 +1602,7 @@ pub fn leaving<'a>(w: &Words) -> Element<'a, Message> {
         style.background = Some(Background::Color(Color::from_rgba(0.086, 0.04, 0.055, 0.97)));
         style
     });
-    container(ui::enter(iced::widget::opaque(dialog)))
+    container(iced::widget::opaque(dialog))
         .center(Length::Fill)
         .style(|_| container::Style { background: Some(Background::Color(Color::from_rgba(0.02, 0.008, 0.016, 0.62))), ..container::Style::default() })
         .into()

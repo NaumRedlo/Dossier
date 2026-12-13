@@ -38,7 +38,7 @@ pub(super) fn share_modal<'a>(pool: &'a Pool, words: &'a Words, exporting: bool)
     .spacing(16);
     let card = sheet_box(inside.into());
     let veil = iced::widget::mouse_area(ui::veil(theme::SCRIM)).on_press(Message::Share(false));
-    iced::widget::stack![veil, container(container(card).max_width(620.0).padding(24)).center(Length::Fill)].into()
+    iced::widget::stack![veil, container(crate::ui::enter(container(card).max_width(620.0).padding(24))).center(Length::Fill)].into()
 }
 
 pub(super) const WARNED: Color = Color::from_rgb(1.0, 0.61, 0.61);

@@ -301,7 +301,7 @@ pub(super) fn candidate_card<'a>(candidate: &'a Candidate, _editor: &'a Editor, 
     let heading = row![glyph(Icon::Chain, 15.0, ACCENT), semi(title, 14.5, INK)].spacing(10).align_y(iced::Center);
     let local_cover = candidate.found.difficulties.get(candidate.choice.unwrap_or(0)).and_then(|difficulty| thumbs.get(&difficulty.hash));
     let thumb: Element<'a, Message> = match local_cover.or(candidate.cover.as_ref()) {
-        Some(handle) => image(crate::crops::fitted(handle, PANEL_WIDE - 64.0, 110.0, 12.0)).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(110.0).border_radius(12.0).opacity(ui::fade()).into(),
+        Some(handle) => crate::media::picture(crate::crops::fitted(handle, PANEL_WIDE - 64.0, 110.0, 12.0)).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(110.0).border_radius(12.0).opacity(ui::fade()).into(),
         None => container(Space::new())
             .width(Length::Fill)
             .height(110.0)

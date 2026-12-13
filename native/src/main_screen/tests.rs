@@ -581,6 +581,7 @@ fn opening_a_player_profile_from_a_title_sheet_closes_the_title_sheet() {
     assert!(!main.read_over_person, "opened from Titles tab, not over a profile");
     let _ = main.update(super::Message::Community(C::Person(Some(0))));
     assert!(main.person_fade.value(), "profile panel opens");
+    assert!(main.community_reading.is_none(), "the holders grid is released before the first profile frame");
     assert!(!main.read_fade.value(), "title sheet closes instead of staying on top of the profile");
 }
 
@@ -629,7 +630,6 @@ fn a_cached_profile_keeps_its_content_and_close_control_while_updating() {
         main.people_dossiers.insert(person.id, dossier);
         main.dossier_cache.request(person.id, std::time::Instant::now(), super::unix_now()).unwrap();
         main.person_fade = iced::Animation::new(true);
-        main.person_at -= std::time::Duration::from_secs(2);
         for width in [980.0, 1440.0] {
             main.width = width;
             main.height = 1100.0;
@@ -755,12 +755,15 @@ fn a_cached_dossier_stays_visible_during_refresh_and_catalogue_reordering() {
         recent: vec![wire::Recent { play: wire::Play { map: wire::Map { title: "Cached map".into(), ..Default::default() }, ..Default::default() }, ..Default::default() }],
         ..Default::default()
     };
-    let entered = main.person_at;
+    let probe = main.now + std::time::Duration::from_millis(80);
+    main.person_fade = iced::Animation::new(false).duration(super::PANEL_SHOW).go(true, main.now);
+    let entered = main.person_fade.interpolate(0., 1., probe);
+    assert!(entered > 0. && entered < 1.);
     let fade = main.person_fade.value();
     let _ = main.update(super::Message::PersonDossierCached(request.clone(), Some(Entry { saved_at: time - 120, dossier })));
     assert_eq!(main.people_dossiers[&person.id].points, 123);
     assert!(main.dossier_cache.loading(person.id));
-    assert_eq!(main.person_at, entered);
+    assert_eq!(main.person_fade.interpolate(0., 1., probe), entered);
     assert_eq!(main.person_fade.value(), fade);
     let _ = main.update(super::Message::PersonDossier(request.clone(), Err("offline".into())));
     assert_eq!(main.people_dossiers[&person.id].points, 123);
@@ -772,7 +775,7 @@ fn a_cached_dossier_stays_visible_during_refresh_and_catalogue_reordering() {
     };
     let _ = main.update(super::Message::PersonDossier(retry, Ok(refreshed)));
     assert_eq!(main.people_dossiers[&person.id].points, 124);
-    assert_eq!(main.person_at, entered);
+    assert_eq!(main.person_fade.interpolate(0., 1., probe), entered);
     assert_eq!(main.person_fade.value(), fade);
     let fresh = wire::Community {
         chat: Some(-42),
@@ -784,7 +787,7 @@ fn a_cached_dossier_stays_visible_during_refresh_and_catalogue_reordering() {
     let shown = &main.people_dossiers[&person.id];
     assert_eq!(shown.points, 124);
     assert!(main.community.as_ref().unwrap().maps[shown.recent[0].map].line.contains("Cached map"));
-    assert_eq!(main.person_at, entered, "refresh must not restart the opening animation");
+    assert_eq!(main.person_fade.interpolate(0., 1., probe), entered, "refresh must not restart the opening animation");
     main.settings.chat_id = Some(-43);
     main.sync_dossiers();
     assert!(main.people_dossiers.is_empty());
@@ -2541,6 +2544,7 @@ fn dropdown_keyboard_selection_and_escape() {
         choose: |index| prefs::Message::Search(index.to_string()),
     };
     let _ = main.prefs(prefs::Message::Menu(Some(menu)));
+    #[cfg(feature = "gpu-tests")]
     if let Some(path) = std::env::var_os("DOSSIER_DROPDOWN_SNAPSHOT") {
         let shot = crate::gallery::snapshot_main(&main, iced::Size::new(1280., 820.)).unwrap();
         crate::gallery::write_snapshot(&shot, std::path::Path::new(&path)).unwrap();
@@ -2573,6 +2577,7 @@ fn settings_page_transition_keeps_the_navigation_and_finishes() {
     assert!(!main.side_fade.is_animating(now + super::OVERLAY_FADE));
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 #[ignore = "renders replay controls at several window sizes using the GPU"]
 fn replay_controls_at_window_sizes() {
@@ -2637,4 +2642,29 @@ fn community_cache_cannot_replace_a_newer_feed_or_cross_accounts() {
     let _ = main.update(cached(epoch, -100));
     assert_eq!(main.community.as_ref().unwrap().group, "Fresh");
     assert_eq!(main.news.fetched_at("fresh"), Some(100));
+}
+
+#[test]
+fn the_first_switch_frame_stays_at_the_previous_position() {
+    let mut main = super::Main::staged(crate::lang::Words::new(crate::lang::Lang::Ru), Default::default(), Default::default(), None);
+    main.remember_mark("pause", true);
+    assert_eq!(main.marks_now["pause"], 0.);
+    main.remember_mark("close-to-tray", false);
+    assert_eq!(main.marks_now["close-to-tray"], 1.);
+    let later = std::time::Instant::now() + super::MARK;
+    assert_eq!(main.marks["pause"].interpolate(0., 1., later), 1.);
+    assert_eq!(main.marks["close-to-tray"].interpolate(0., 1., later), 0.);
+}
+
+#[test]
+fn dragging_through_three_digits_keeps_the_window_scale_until_release() {
+    let mut main = super::Main::staged(crate::lang::Words::new(crate::lang::Lang::Ru), Default::default(), Default::default(), None);
+    main.settings.ui_scale = 100;
+    for value in [80, 99, 100, 101, 150, 100] {
+        let _ = main.prefs(super::prefs::Message::Scale(crate::settings::scale_fraction(value)));
+        assert_eq!(main.scale_draft, Some(value));
+        assert_eq!(main.settings.ui_scale, 100);
+    }
+    let _ = main.prefs(super::prefs::Message::ScaleDone);
+    assert!(main.scale_draft.is_none());
 }

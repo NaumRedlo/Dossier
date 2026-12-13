@@ -184,7 +184,6 @@ impl State {
             | Message::BackdropPick
             | Message::BackdropPicked(..)
             | Message::BackdropDim(..)
-            | Message::BackdropBlur(..)
             | Message::BackdropCard(..)
             | Message::BackdropLoaded(..) => self.handle_backdrop(message, now),
             Message::FlushSaves

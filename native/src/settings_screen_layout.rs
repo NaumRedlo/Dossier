@@ -304,17 +304,18 @@ fn rail() -> impl Fn(&iced::Theme, slider::Status) -> slider::Style {
     let alpha = ui::fade();
     move |theme, status| {
         let mut style = slider::default(theme, status);
+        let active = status != slider::Status::Active;
         style.handle.shape = slider::HandleShape::Rectangle {
-            width: 13,
-            border_radius: 4.into(),
+            width: 12,
+            border_radius: 5.into(),
         };
         style.rail.backgrounds = (
-            ui::dim(RED, alpha).into(),
-            ui::dim(Color::from_rgb8(80, 68, 75), alpha).into(),
+            ui::dim(if active { HOT } else { RED }, alpha).into(),
+            ui::dim(Color::from_rgb8(61, 55, 62), alpha).into(),
         );
-        style.rail.width = 6.;
+        style.rail.width = if active { 6. } else { 5. };
         style.rail.border = Border::default().rounded(4);
-        style.handle.background = ui::dim(INK, alpha).into();
+        style.handle.background = ui::dim(if active { Color::WHITE } else { INK }, alpha).into();
         style.handle.border_width = 0.;
         style
     }
@@ -340,7 +341,7 @@ pub(super) fn level<'a>(
 ) -> El<'a> {
     let bar = slider(0.0..=1.0, shown, on)
         .step(1.0 / steps as f32)
-        .width(132)
+        .width(148)
         .height(18)
         .style(rail());
     let readout = container(label(value, 15., INK)).align_right(64);
@@ -361,20 +362,18 @@ pub(super) fn scale_row<'a>(g: &Ground<'a>) -> El<'a> {
             s.ui_scale
         }
     });
-    let shown = g
-        .slides
-        .get("scale")
-        .map_or_else(|| crate::settings::scale_fraction(scale), |s| s.0);
+    // Keep the handle under the pointer. The window adopts the scale on release.
+    let shown = crate::settings::scale_fraction(scale);
     let bar = slider(0.0..=1.0, shown, Message::Scale)
         .step(1.0 / (crate::settings::SCALE_MOST - crate::settings::SCALE_LEAST) as f32)
-        .width(132)
+        .width(148)
         .height(18)
         .on_release(Message::ScaleDone)
         .style(rail());
     setting(
         w.t("scale"),
         Some(w.t("pref-size-note")),
-        row![bar, label(format!("{scale}%"), 15., INK)]
+        row![bar, container(label(format!("{scale}%"), 15., INK)).align_right(54)]
             .spacing(6)
             .align_y(iced::Center)
             .into(),
@@ -527,7 +526,7 @@ fn skins<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
                 .map(|f| f.as_path())
                 .unwrap_or(std::path::Path::new("")),
         ) {
-            Some(face) => iced::widget::image(face.clone())
+            Some(face) => crate::media::picture(face.clone())
                 .opacity(ui::fade())
                 .width(36)
                 .height(36)
@@ -1125,6 +1124,7 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gpu-tests")]
     #[test]
     #[ignore = "renders the settings gallery with a GPU"]
     fn settings_gallery() {

@@ -388,7 +388,6 @@ pub(super) fn backdrop_panel<'a>(state: &'a State, pool: &'a Pool, words: &'a Wo
         row![ui::told(semi(words.t("pool-backdrop-title"), 16.0, INK), words.t("pool-backdrop-note"), 15.0), ui::grow(), faded_text(words.t("pool-backdrop-optional"), 12.0, MUTED)].align_y(iced::Center),
         from,
         column![row![text(words.t("pool-backdrop-dim")).font(theme::SANS).size(14.0).color(ui::faded(INK)), ui::grow(), text(format!("{dim}%")).font(theme::MONO_BOLD).size(14.0).color(ui::faded(INK))].align_y(iced::Center), scale].spacing(8),
-        tick(held.is_some_and(|backdrop| backdrop.blur), words.t("pool-backdrop-blur"), Message::BackdropBlur(!held.is_some_and(|backdrop| backdrop.blur))),
         tick(held.is_some_and(|backdrop| backdrop.on_card), words.t("pool-backdrop-card"), Message::BackdropCard(!held.is_some_and(|backdrop| backdrop.on_card))),
         row![primary_button(words.t("pool-backdrop-done"), Message::BackdropPanel(false)), outlined(words.t("pool-backdrop-drop"), live.then_some(Message::BackdropFrom(None)))].spacing(8),
     ]

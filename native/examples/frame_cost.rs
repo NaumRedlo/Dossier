@@ -38,7 +38,12 @@ fn main() {
 
     let mut rows = Vec::new();
     let community = std::env::args().nth(3).as_deref() == Some("community");
+    let titles = std::env::args().nth(3).as_deref() == Some("titles");
+    let profile = titles || std::env::args().nth(3).as_deref() == Some("profile");
     for (name, mut main) in gallery::main_states(Lang::Ru) {
+        if profile && name != if titles { "main-community-titles" } else { "main-community-person" } {
+            continue;
+        }
         if community && !matches!(name.as_str(), "main-community-feed" | "main-community-person" | "main-community-profile-cover") {
             continue;
         }
@@ -46,6 +51,16 @@ fn main() {
         let start = main.now;
         let mut cache = Cache::default();
         for round in 0..=rounds + 2 {
+            if profile && round >= 3 && (round - 3) % 15 == 0 {
+                if titles && (round - 3) % 30 == 0 {
+                    use dossier_native::community_screen::{Message as C, Reading};
+                    let _ = main.update(Message::Community(C::Read(Reading::Title { code: "registered".into(), who: None })));
+                    main.read_fade = iced::Animation::new(true);
+                    let _ = main.update(Message::Community(C::Person(Some(1))));
+                    main.now = start + Duration::from_millis(16 * round as u64);
+                }
+                gallery::profile_transition(&mut main, (round - 3) % 30 == 0);
+            }
             let took = Instant::now();
             let _ = main.update(Message::Tick(start + Duration::from_millis(16 * (round as u64 + 1))));
             if community && name == "main-community-feed" {
@@ -66,6 +81,13 @@ fn main() {
             let _ = Headless::screenshot(&mut paint, iced::Size::new((width * 2.0) as u32, (height * 2.0) as u32), 2.0, iced::Color::BLACK);
             let presented = took.elapsed();
             cache = ui.into_cache();
+            if profile {
+                if round > 2 {
+                    let phase = if (round - 3) % 30 < 15 { "open" } else { "close" };
+                    println!("{phase} {} {}", ms(ticked + viewed + laid + drawn), ms(presented));
+                }
+                continue;
+            }
             let element = gallery::main_frame(&main, &backdrop);
             let took = Instant::now();
             let mut fresh = UserInterface::build(element, size, Cache::default(), &mut paint);
@@ -81,6 +103,7 @@ fn main() {
                 draw.push(drawn);
             }
         }
+        if profile { return; }
         rows.push((name, median(tick), median(view), median(layout), median(draw), median(open), median(present)));
     }
     rows.sort_by(|a, b| b.6.cmp(&a.6));

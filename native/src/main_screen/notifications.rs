@@ -108,7 +108,7 @@ impl Main {
         }
         ui::streamed(move |push| {
             for (hash, path) in wanted {
-                let handle = decoded(&path, SCENE_WIDTH, None);
+                let handle = scene_picture(&path);
                 if !push(Message::Scene(hash, handle)) {
                     return;
                 }
@@ -207,7 +207,7 @@ impl Main {
             }
             bottom = bottom.push(crate::billing::outlined(w.t("close"), Some(Message::HideError)));
             let card = ui::glass_warm(container(lines.push(bottom)).padding(26), self.glass_picture(), iced::Size::new(self.width, self.height));
-            let card = ui::grown(iced::widget::opaque(card), Point::new(0.5, 0.0), 0.0, 0.96 + 0.04 * k);
+            let card = ui::grown(iced::widget::opaque(card), Point::new(0.5, 0.5), 0.0, 0.92 + 0.08 * k);
             stack![
                 iced::widget::opaque(mouse_area(ui::veil(theme::SCRIM)).on_press(Message::HideError)),
                 container(container(card).width(theme::COLUMN).padding(Padding::ZERO.top(180.0)))
@@ -238,7 +238,7 @@ impl Main {
                 })).into();
         }
         let picture: Element<'_, Message> = match self.thumbs.get(&notice.map_hash) {
-            Some(handle) if !notice.map_hash.is_empty() => ui::clipped(image(handle.clone())
+            Some(handle) if !notice.map_hash.is_empty() => ui::clipped(crate::media::picture(handle.clone())
                 .content_fit(ContentFit::Cover)
                 .width(side)
                 .height(side)

@@ -287,6 +287,10 @@ pub fn snapshot_main(main: &crate::main_screen::Main, size: Size) -> Result<iced
         frame.height = viewport.height;
     }
     let mut ui = Simulator::with_size(settings_once(), size, ui::scaled(main_frame(&frame, &backdrop), factor));
+    // Take the final frame, not the transparent start of the media transition.
+    let now = std::time::Instant::now();
+    ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(now - std::time::Duration::from_millis(250))),
+                 iced::Event::Window(iced::window::Event::RedrawRequested(now))]);
     ui.snapshot(&crate::theme::theme())
 }
 
@@ -311,7 +315,7 @@ pub fn shot_folder(root: &Path, lang: Lang, out: &Path) -> Result<(), String> {
     }
     if let Some(first) = entries.first() {
         if let Some(bg) = first.map.as_ref().and_then(|m| m.background.as_deref()) {
-            match decoded(bg, 960, None) {
+            match crate::main_screen::scene_picture(bg) {
                 Some(handle) => {
                     main.scenes.insert(first.map_hash.clone(), handle);
                 }
@@ -516,6 +520,13 @@ fn added(out: &mut Vec<(String, crate::main_screen::Main)>, name: String, build:
     out.push((name, build()));
 }
 
+/// Drive the same profile transition in frame_cost without fetching a real player.
+pub fn profile_transition(main: &mut crate::main_screen::Main, opening: bool) {
+    main.person_fade = iced::Animation::new(!opening)
+        .duration(crate::main_screen::PANEL_SHOW)
+        .easing(crate::motion::CURVE).go(opening, main.now);
+}
+
 pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
     crate::mapper_faces::quiet();
     use crate::main_screen::{decoded, Main, Overlay};
@@ -540,7 +551,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
         }
         if let Some(entry) = chosen.and_then(|c| library.entries.get(c)) {
             if let Some(bg) = entry.map.as_ref().and_then(|m| m.background.as_deref()) {
-                if let Some(handle) = decoded(bg, 640, None) {
+                if let Some(handle) = crate::main_screen::scene_picture(bg) {
                     main.scenes.insert(entry.map_hash.clone(), handle);
                 }
             }
@@ -649,7 +660,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
         toast.born = rendered.now - std::time::Duration::from_secs(2);
     }
     if let Some(bg) = library.entries[0].map.as_ref().and_then(|m| m.background.clone()) {
-        if let Some(handle) = crate::main_screen::decoded(&bg, 640, None) {
+        if let Some(handle) = crate::main_screen::scene_picture(&bg) {
             rendered.scenes.insert(library.entries[0].map_hash.clone(), handle);
         }
     }
@@ -796,7 +807,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
     }
     for entry in &library.entries {
         if let Some(bg) = entry.map.as_ref().and_then(|m| m.background.clone()) {
-            if let Some(handle) = crate::main_screen::decoded(&bg, 640, None) {
+            if let Some(handle) = crate::main_screen::scene_picture(&bg) {
                 menu_feed.scenes.insert(entry.map_hash.clone(), handle);
             }
         }
@@ -1789,10 +1800,38 @@ fn duel_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
             stage_archive(&mut main.duels, false);
             main
         }),
+        ("main-community-duels-placement".to_owned(), {
+            let mut main = community(crate::community_screen::Section::Duels, None);
+            main.duels = Box::new(staged_duels(false));
+            if let Some(me) = main.duels.me.as_mut() {
+                me.rating.calibrating = true;
+                me.rating.played = 2;
+                me.rating.needed = 5;
+                me.rating.rating = None;
+            }
+            stage_archive(&mut main.duels, false);
+            main
+        }),
         ("main-community-duels-result".to_owned(), {
             let mut main = community(crate::community_screen::Section::Duels, None);
             main.duels = Box::new(staged_duels(false));
             stage_archive(&mut main.duels, true);
+            main
+        }),
+        ("main-community-duels-pool".to_owned(), {
+            let mut main = community(crate::community_screen::Section::Duels, None);
+            main.duels = Box::new(staged_duels(false));
+            stage_archive(&mut main.duels, true);
+            use crate::duels_screen::archive::{Message, Tab};
+            main.duels.update(crate::duels_screen::Message::Archive(Message::Tab(Tab::Pool)), 0);
+            main
+        }),
+        ("main-community-duels-stats".to_owned(), {
+            let mut main = community(crate::community_screen::Section::Duels, None);
+            main.duels = Box::new(staged_duels(false));
+            stage_archive(&mut main.duels, true);
+            use crate::duels_screen::archive::{Message, Tab};
+            main.duels.update(crate::duels_screen::Message::Archive(Message::Tab(Tab::Stats)), 0);
             main
         }),
         ("main-community-duels-calibrating".to_owned(), {
@@ -2133,7 +2172,7 @@ fn feed_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
                     map.background = Some(std::path::PathBuf::from("backdrop.png"));
                 }
             }
-            if let (Some((key, _, _)), Some(picture)) = (main.pools.backdrop_key(), main.thumbs.get(&hash).cloned()) {
+            if let (Some((key, _)), Some(picture)) = (main.pools.backdrop_key(), main.thumbs.get(&hash).cloned()) {
                 main.pools.backdrop = Some((key, picture));
             }
             main
@@ -2673,31 +2712,44 @@ fn stage_archive(state: &mut crate::duels_screen::State, detail: bool) {
     use crate::duels::{ArchivePage, Change, Overview, RecordedRound, ResultSheet, Running, Seat, Wins, WinsBySlot};
     use crate::duels_screen::{archive::Message as A, Message::Archive};
     let mut rating = 1647;
+    let calibrating = state.me.as_ref().is_some_and(|me| me.rating.calibrating);
     let rows: Vec<_> = [("hmosha",3,1,24), ("kazak1865",2,3,-17), ("Lopuhh",3,0,0), ("aeseunx",3,2,18), ("hmosha",3,1,20), ("Lopuhh",1,3,-15)]
         .into_iter().enumerate().map(|(i,(name,a,b,diff))| {
             rating -= diff;
+            let (left, nick) = if calibrating && i > 1 { (4, "Witness") } else { (1, "NaumRedlo") };
             let seat = |id, name: &str, side: &str, before, delta| Seat {
                 player: id, name: Some(name.into()), side: Some(side.into()),
-                change: (delta != 0).then_some(Change { before, after: before+delta }), ..Default::default()
+                change: (delta != 0 && !(calibrating && id == 1)).then_some(Change { before, after: before+delta }), ..Default::default()
             };
             Running { id: format!("history-{i}"), mode: if diff==0 {"direct"} else {"rated"}.into(), state:"COMPLETED".into(),
-                wins: Wins { a,b }, winner: Some(if a>b {1} else {3}), client: Some(crate::duels::Client::Stable),
-                cover_set: Some(2000 + [0,4,5,1,6,2][i]), players: vec![seat(1,"NaumRedlo","A",rating,diff),seat(3,name,"B",1582,-diff)],
+                wins: Wins { a,b }, winner: Some(if a>b {left} else {3}), client: Some(crate::duels::Client::Stable),
+                cover_set: Some(2000 + [0,4,5,1,6,2][i]), players: vec![seat(left,nick,"A",rating,diff),seat(3,name,"B",1582,-diff)],
                 seconds_ago: Some([600,3600,7200,86500,91000,95000][i]), ..Default::default() }
         }).collect();
-    let overview = Overview { player:1, rating:Some(1647), won:18, total:27,
+    let mut overview = Overview { player:1, rating:Some(1647), won:18, total:27,
         points:vec![1500,1524,1511,1522,1549,1537,1555,1571,1562,1551,1574,1565,1590,1583,1601,1617,1602,1622,1640,1623,1647],
         slots: [("NM1",14,17),("HR2",9,12),("DT2",13,19),("NM3",11,20),("HD2",6,14)].into_iter().map(|(s,won,total)|(s.to_owned(),WinsBySlot{won,total})).collect()
     };
+    if calibrating {
+        overview = Overview { player: 1, total: 2, won: 1, ..Default::default() };
+    }
     let first=rows[0].clone();
     state.update(Archive(A::Open),0);
     state.update(Archive(A::Loaded(Default::default(), Ok(ArchivePage { duels:rows,overview:Some(overview),..Default::default() }))),0);
     if detail {
         let game=staged_duel("COMPLETED");
         let mut pool=game.pool.unwrap().entries;
+        for entry in &mut pool {
+            entry.banned_by = match entry.slot.as_str() {
+                "NM1" | "HR2" => Some(1),
+                "NM3" | "NM4" => Some(3),
+                _ => None,
+            };
+        }
         let rounds = game.rounds.into_iter().map(|mut round| {
             let map=pool.iter_mut().find(|e|e.slot==round.slot).unwrap();
             map.used=true;
+            map.mods = vec![map.slot[..2].to_string()];
             for (i,p) in round.scores.values_mut().enumerate(){
                 p.accuracy=Some(0.9842-i as f32*0.021-round.ordinal as f32*0.002);
                 p.combo=Some(1024-i as i64*152);
@@ -2708,7 +2760,7 @@ fn stage_archive(state: &mut crate::duels_screen::State, detail: bool) {
         }).collect();
         state.update(Archive(A::Select(first.clone())),0);
         state.update(Archive(A::Result(first.id,Ok(ResultSheet{duel:None,rounds,pool}))),0);
-        state.update(Archive(A::Expand(1)),0);
+
     }
 }
 

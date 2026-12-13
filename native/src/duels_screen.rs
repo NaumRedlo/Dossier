@@ -38,6 +38,7 @@ pub struct State {
     pub stale: bool,
     pub clock_offset: i64,
     pub clock_offset_ms: Option<i64>,
+    pub score_stars: crate::rating::ScoreStars,
     pub covers: std::collections::HashMap<i64, iced::widget::image::Handle>,
     pub asked: std::collections::HashSet<i64>,
     pub banners: std::collections::HashMap<String, iced::widget::image::Handle>,
@@ -1232,7 +1233,7 @@ pub(crate) fn names<'a>(w: &Words, duel: &Running, size: f32) -> Element<'a, Mes
             line = line.push(words(w.t("duels-and"), size - 1.0, FAINT));
         }
         line = line.push(player_face(name, duel.players[at].osu_id, size + 8.0));
-        line = line.push(strong(name.clone(), size, INK));
+        line = line.push(strong(name.clone(), size, archive::player_colour(&duel.players[at])));
     }
     line.into()
 }
@@ -1390,32 +1391,14 @@ fn live_panels<'a>(w: &Words, state: &State) -> Element<'a, Message> {
     column![running_panel(w, state), finished_panel(w, state)].spacing(16).width(Length::Fill).into()
 }
 
-fn ways<'a>(w: &Words) -> Element<'a, Message> {
-    let tile = |mark: Icon, title: &str, note: &str| -> Element<'a, Message> {
-        let head = row![glyph(mark, 17.0, MUTED), strong(w.t(title), 14.5, INK)].spacing(8).align_y(Alignment::Center);
-        container(column![head, words(w.t(note), 13.0, FAINT)].spacing(6))
-            .padding(16)
-            .width(Length::Fill)
-            .height(118.0)
-            .style(slab_faded())
-            .into()
-    };
-    row![
-        tile(Icon::Pool, "duels-way-pool", "duels-way-pool-note"),
-        tile(Icon::Ban, "duels-way-draft", "duels-way-draft-note"),
-        tile(Icon::Check, "duels-way-room", "duels-way-room-note"),
-    ]
-    .spacing(12)
-    .into()
-}
-
 pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Message> {
     let now = state.server_now(now);
     let grown = home_scale(wide);
-    if let Some(history) = state.archive.view(state, w, now, (wide / grown - 80.).max(1.)) {
+    let archive_scale = grown * 0.94;
+    if let Some(history) = state.archive.view(state, w, now, (wide / archive_scale - 80.).max(1.)) {
         let frame = container(history).padding(Padding { top: 18., right: 40., bottom: 22., left: 40. })
             .center_x(Length::Fill).height(Length::Fill);
-        return ui::scaled(frame, grown).into();
+        return ui::scaled(frame, archive_scale).into();
     }
     if let Some(duel) = state.shown() {
         return crate::duel_view::view(state, duel, w, now, wide);
@@ -1439,7 +1422,6 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
     if let Some(recent) = my_recent_panel(w, state) {
         left = left.push(recent);
     }
-    left = left.push(ways(w));
     if let Some(why) = state.failed.as_ref().or(state.roles_failed.as_ref()) {
         left = left.push(row![glyph(Icon::Warn, 16.0, LOST), words(w.with("duels-failed", &[("reason", why.clone())]), 14.0, MUTED)].spacing(8).align_y(Alignment::Center));
     }

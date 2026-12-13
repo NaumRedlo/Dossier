@@ -574,7 +574,7 @@ fn years(words: &crate::lang::Words, joined: i64, now: i64) -> Option<String> {
 }
 
 type CoverImage = iced::widget::image::Handle;
-pub type CoverKey = (iced::advanced::image::Id, u32, bool);
+pub type CoverKey = (iced::advanced::image::Id, u32, u32);
 
 #[derive(Default, Clone)]
 pub(crate) struct Backdrops {
@@ -585,7 +585,7 @@ pub(crate) struct Backdrops {
 
 impl Backdrops {
     fn picture(&self, handle: &CoverImage, wide: f32, round: f32, gallery: bool) -> Option<CoverImage> {
-        let key = (handle.id(), (wide / 2.).round().max(1.) as u32, round > 0.);
+        let key = (handle.id(), (wide / 2.).round().max(1.) as u32, round.to_bits());
         if let Some((_, picture)) = self.ready.borrow().iter().find(|(k, _)| *k == key) {
             return picture.clone();
         }
@@ -619,7 +619,7 @@ impl Backdrops {
         if self.active.is_some() { return None; }
         let (key, handle) = self.pending.get_mut().pop()?;
         self.active = Some(key);
-        Some(move || (key, backdrop_picture(&handle, key.1 as f32 * 2., if key.2 { 1. } else { 0. })))
+        Some(move || (key, backdrop_picture(&handle, key.1 as f32 * 2., f32::from_bits(key.2))))
     }
 
     pub(crate) fn finish(&mut self, key: CoverKey, picture: Option<CoverImage>) {
@@ -640,7 +640,7 @@ fn backdrop_picture(handle: &CoverImage, wide: f32, round: f32) -> Option<CoverI
         Handle::Path(_, path) => image::open(path).ok().map(|image| image.to_rgba8()),
     }.filter(|image| image.width() > 0 && image.height() > 0)?;
     let filled = image::DynamicImage::ImageRgba8(source).resize_to_fill(width, height, image::imageops::FilterType::Triangle).to_rgba8();
-    let soft = image::imageops::blur(&filled, BACKDROP_SOFT);
+    let soft = if round == 1.0 { image::imageops::blur(&filled, BACKDROP_SOFT) } else { filled };
     let base = theme::SLAB_SOLID;
     let count = (soft.width() * soft.height()).max(1) as f32;
     let bright = soft.pixels().map(|p| 0.2126 * f32::from(p.0[0]) + 0.7152 * f32::from(p.0[1]) + 0.0722 * f32::from(p.0[2])).sum::<f32>() / count;
@@ -695,17 +695,19 @@ pub(crate) fn window_backdrop(cache: &Backdrops, gallery: bool, handle: &iced::w
     cache.picture(handle, (wide / WINDOW_STEP).ceil().max(1.0) * WINDOW_STEP, 1.0, gallery)
 }
 
-pub(crate) fn backdropped<'a>(cache: &Backdrops, gallery: bool, cover: Option<&iced::widget::image::Handle>, wide: f32, round: f32, page: Element<'a, Message>) -> Element<'a, Message> {
+pub(crate) fn backdropped<'a>(cache: &Backdrops, gallery: bool, cover: Option<&iced::widget::image::Handle>, wide: f32, round: f32, progress: f32, page: Element<'a, Message>) -> Element<'a, Message> {
     let Some(picture) = cover.and_then(|cover| cache.picture(cover, wide, round, gallery)) else {
         return page;
     };
-    let back = iced::widget::image(picture)
+    let back = crate::media::picture(picture)
         .width(Length::Fill)
         .height(Length::Fill)
         .content_fit(iced::ContentFit::Cover)
         .border_radius(round)
         .opacity(ui::fade());
-    stack![back, page].into()
+    // Match the expanding frame while keeping text and charts at their final size.
+    let scale = profile_scale(progress);
+    stack![ui::grown(back, iced::Point::new(0.5, 0.5), 0.0, scale), page].into()
 }
 
 fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> {
@@ -1040,7 +1042,7 @@ fn posters_of<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Vec<Poster<'a>> {
                 let counts = [counted(score.great), counted(score.ok), counted(score.meh), counted(score.miss)];
                 let combo = (score.max_combo > 0.0).then_some(score.max_combo as u32);
                 let most = (score.map_max_combo > 0.0).then_some(score.map_max_combo as u32);
-                let stars = (score.stars > 0.0).then_some(score.stars as f32);
+                let stars = ground.duels.score_stars.get(score.beatmap_id as i64, &mods, (score.stars > 0.0).then_some(score.stars as f32));
                 let set = (score.beatmapset_id > 0.0).then_some(score.beatmapset_id as u64);
                 let beatmap = (score.beatmap_id > 0.0).then_some(score.beatmap_id as u64);
                 let played = crate::news::unix_of(&score.played);
@@ -1098,8 +1100,15 @@ fn posters_of<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Vec<Poster<'a>> {
                 Some((title, version)) => (title.to_owned(), version.trim_end_matches(']').to_owned()),
                 None => (rest, String::new()),
             };
+            let beatmap = map.and_then(|m| m.beatmap).unwrap_or_default() as i64;
+            let stars = ground.duels.score_stars.get(beatmap, &play.mods, play.stars);
+            let mut scored = screen::Scored::of(ground.catalog, whose.at, play, true);
+            if let Some(score) = &mut scored {
+                score.play.stars = stars;
+                score.map.stars = stars;
+            }
             Poster {
-                beatmap: 0,
+                beatmap,
                 grade: play.grade.clone(),
                 title,
                 version,
@@ -1111,10 +1120,10 @@ fn posters_of<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Vec<Poster<'a>> {
                 counts: play.counts,
                 combo: play.combo,
                 most: play.max_combo,
-                stars: play.stars,
+                stars,
                 cover: map.and_then(|map| ground.thumbs.get(&map.hash).or_else(|| map.card().and_then(|card| ground.pictures.get(&card)))),
                 art: map.and_then(|map| map.poster()).and_then(|key| ground.pictures.get(&key)),
-                scored: screen::Scored::of(ground.catalog, whose.at, play, true),
+                scored,
             }
         })
         .collect()
@@ -1180,7 +1189,7 @@ fn play_row<'a>(ground: &Ground<'a>, index: usize, poster: &Poster<'a>, wide: f3
     let w = ground.words;
     let k = ui::fade();
     let thumb: Element<'a, Message> = match poster.cover.or(poster.art) {
-        Some(handle) => iced::widget::image(handle.clone()).width(THUMB_WIDE).height(THUMB_HIGH).content_fit(iced::ContentFit::Cover).border_radius(7.0).opacity(k).into(),
+        Some(handle) => crate::media::picture(handle.clone()).width(THUMB_WIDE).height(THUMB_HIGH).content_fit(iced::ContentFit::Cover).border_radius(7.0).opacity(k).into(),
         None => container(ui::fine_hatch()).width(THUMB_WIDE).height(THUMB_HIGH).clip(true).into(),
     };
     let mut song = row![text(poster.title.clone()).font(theme::SANS_SEMI).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(8).align_y(iced::alignment::Vertical::Bottom);
@@ -1260,14 +1269,7 @@ fn best_plays<'a>(ground: &Ground<'a>, whose: &Whose<'a>, wide: f32, t: f32) -> 
     }
     let mut list = column![head].spacing(6);
     for (at, poster) in posters.iter().enumerate() {
-        let start = 0.048 + at as f32 * 0.016;
-        if t < start {
-            list = list.push(iced::widget::Space::new().height(ROW_HIGH));
-        } else {
-            list = list.push(ui::appearing(ui::appear(t - start, 0), || {
-                play_row(ground, at, poster, wide, ui::tally(t, 0.2 + 0.05 * at as f32))
-            }));
-        }
+        list = list.push(play_row(ground, at, poster, wide, ui::tally(t, 0.2 + 0.05 * at as f32)));
     }
     slab(list, [14, 16]).into()
 }
@@ -1500,35 +1502,31 @@ fn plan(width: f32) -> Vec<Lane<Block>> {
     }
 }
 
-pub fn columns<'a>(ground: &Ground<'a>, whose: &Whose<'a>, room: f32, t: f32) -> Element<'a, Message> {
+fn profile_scale(progress: f32) -> f32 {
+    1.0 - (1.0 - crate::unfold::RESTING_SCALE) * (1.0 - progress)
+}
+
+pub fn columns<'a>(ground: &Ground<'a>, whose: &Whose<'a>, room: f32, t: f32, progress: f32) -> Element<'a, Message> {
     let shape: fn(f32) -> Vec<Lane<Block>> = if whose.person.outside { plan_outside } else { plan };
     let planned = shape(room);
     let mut pieces = Vec::new();
-    for (index, lane) in planned.iter().enumerate() {
+    for lane in &planned {
         let wide = lane.width;
-        for (at, block) in lane.keys.iter().enumerate() {
-            // Populate lower cards over the first few frames. Keep the lane keys
-            // stable so existing cards never change columns during the reveal.
-            let delay = at as f32 * 0.024;
-            if t < delay {
-                pieces.push((*block, iced::widget::Space::new().into()));
-                continue;
-            }
-            let k = ui::appear(t - delay, at + usize::from(index >= 2));
+        for block in &lane.keys {
             let piece = match block {
-                Block::Identity => ui::appearing(k, || identity(ground, whose)),
-                Block::Places => ui::appearing(k, || places(ground, whose, t)),
-                Block::Grades => ui::appearing(k, || grades(ground, &whose.card)),
-                Block::Titles => ui::appearing(k, || titles(ground, whose)),
-                Block::Activity => ui::appearing(k, || activity(ground, whose, wide)),
-                Block::Metrics => ui::appearing(k, || metrics(ground, whose, wide, t)),
-                Block::Chart => ui::appearing(k, || chart(ground, whose, t)),
-                Block::Best => ui::appearing(k, || best_plays(ground, whose, wide, t)),
+                Block::Identity => identity(ground, whose),
+                Block::Places => places(ground, whose, t),
+                Block::Grades => grades(ground, &whose.card),
+                Block::Titles => titles(ground, whose),
+                Block::Activity => activity(ground, whose, wide),
+                Block::Metrics => metrics(ground, whose, wide, t),
+                Block::Chart => chart(ground, whose, t),
+                Block::Best => best_plays(ground, whose, wide, t),
             };
             pieces.push((*block, piece));
         }
     }
-    lanes::lanes(pieces, shape).spacing(14.0).room(2.0, 28.0).into()
+    lanes::lanes(pieces, shape).frame_scale(profile_scale(progress)).spacing(14.0).room(2.0, 28.0).into()
 }
 
 pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
@@ -1542,7 +1540,7 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     };
     let card = card.freshened(person);
     let whose = Whose { at, person, card, me: ground.catalog.me.as_ref() };
-    container(columns(ground, &whose, ground.width - 80.0, ground.section_t)).padding(Padding { top: 12.0, right: 40.0, bottom: 0.0, left: 40.0 }).width(Length::Fill).height(Length::Fill).into()
+    container(columns(ground, &whose, ground.width - 80.0, ground.section_t, 1.0)).padding(Padding { top: 12.0, right: 40.0, bottom: 0.0, left: 40.0 }).width(Length::Fill).height(Length::Fill).into()
 }
 
 #[cfg(test)]
@@ -1560,6 +1558,8 @@ mod chart_tests {
             ..container::Style::default()
         }).into();
         let mut ui = iced_test::Simulator::with_size(crate::settings(), iced::Size::new(240.0, 160.0), page);
+        // Sample the fully visible white cover, when edge bleed is strongest.
+        ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now() - std::time::Duration::from_millis(250)))]);
         let stem = std::env::temp_dir().join(format!("dossier-light-edge-{}", std::process::id()));
         ui.snapshot(&theme::theme()).unwrap().matches_image(&stem).unwrap();
         let picture = image::open(crate::gallery::written_as(&stem)).unwrap().to_rgba8();

@@ -13,7 +13,6 @@ use crate::ui;
 
 pub const POOLS_OPEN: bool = true;
 pub const COMPARE_OPEN: bool = false;
-const PEOPLE_MOVE: f32 = 0.34;
 const PEOPLE_GAP: f32 = 12.0;
 const PEOPLE_RED: Color = Color::from_rgb(0.941, 0.408, 0.408);
 
@@ -412,15 +411,12 @@ pub struct Ground<'a> {
     pub folds: HashMap<String, f32>,
     pub panel_from: Option<iced::Rectangle>,
     pub section_t: f32,
-    pub people_was: &'a HashMap<String, usize>,
-    pub people_move_t: f32,
     pub feed_rows: usize,
     pub feed_offset: f32,
     pub feed_view: f32,
     pub people_offset: f32,
     pub shift_t: f32,
     pub stream_t: f32,
-    pub person_t: f32,
     pub metric: crate::dossier::Metric,
     pub span: u32,
     pub grade_hover: Option<usize>,
@@ -473,6 +469,7 @@ fn body_of<'a>(ground: &Ground<'a>, section: Section) -> Element<'a, Message> {
 
 fn entering<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     match ground.section {
+        Section::People => ui::fading(ui::appear(ground.section_t, 0), || people(ground)),
         Section::Compare | Section::Duels | Section::Balance => ui::appearing(ui::appear(ground.section_t, 0), || body_of(ground, ground.section)),
         section => body_of(ground, section),
     }
@@ -570,8 +567,8 @@ pub(crate) fn video_tile<'a>(ground: &Ground<'a>, video: &news::Video, wide: boo
     let handle = video.thumb.as_deref().and_then(|url| if wide { ground.pictures.get(&self::wide(url)) } else { ground.pictures.get(url) });
     let width = if across > 0.0 { Length::Fixed(across) } else if wide { Length::Fill } else { Length::Fixed(high) };
     let back: Element<'a, Message> = match handle {
-        Some(handle) if across > 0.0 => image(crate::crops::fitted(handle, across, high, 0.0)).content_fit(iced::ContentFit::Fill).width(width).height(high).border_radius(if wide { 12.0 } else { 6.0 }).opacity(k).into(),
-        Some(handle) => image(handle.clone()).content_fit(iced::ContentFit::Cover).width(width).height(high).border_radius(if wide { 12.0 } else { 6.0 }).opacity(k).into(),
+        Some(handle) if across > 0.0 => crate::media::picture(crate::crops::fitted(handle, across, high, 0.0)).content_fit(iced::ContentFit::Fill).width(width).height(high).border_radius(if wide { 12.0 } else { 6.0 }).opacity(k).into(),
+        Some(handle) => crate::media::picture(handle.clone()).content_fit(iced::ContentFit::Cover).width(width).height(high).border_radius(if wide { 12.0 } else { 6.0 }).opacity(k).into(),
         None => container(ui::fine_hatch()).width(width).height(high).into(),
     };
     let loading = ground.clips_loading.contains(&video.link);
@@ -615,7 +612,8 @@ pub(crate) fn avatar_colour(name: &str) -> Color {
 pub(crate) fn round<'a>(handle: Option<&image::Handle>, initial: &str, side: f32, shown: f32) -> Element<'a, Message> {
     match handle {
         Some(handle) => {
-            let picture = image(crate::crops::circle(handle)).content_fit(iced::ContentFit::Cover).width(side).height(side).opacity(ui::fade() * shown);
+            // The URL already fades once. A GIF frame has a new image handle on every tick.
+            let picture = iced::widget::image(crate::crops::circle(handle)).content_fit(iced::ContentFit::Cover).width(side).height(side).opacity(ui::fade() * shown);
             if shown >= 0.999 { picture.into() } else { stack![ui::disc(initial, false, side), picture].width(side).height(side).into() }
         }
         None => ui::disc(initial, false, side),
@@ -1084,12 +1082,12 @@ fn reader<'a>(ground: &Ground<'a>, reading: &'a Reading) -> Element<'a, Message>
             Reading::Title { code, who } => crate::sheets::title(ground, code, *who),
             _ => Space::new().into(),
         });
-        return crate::unfold::unfold(sheet, None, panel_from(ground), k, Message::Unread).wide(crate::sheets::WIDE).room(STAGE_ROOM).look(look).fit().into();
+        return crate::unfold::unfold(sheet, None, panel_from(ground), k, Message::Unread).wide(crate::sheets::WIDE).room(STAGE_ROOM).look(look).fit().fixed_content().into();
     }
     let after = ui::fading(sheet_seen(k), || -> Element<'a, Message> {
         let picture = |url: &str| -> Element<'a, Message> {
             ui::smooth(match ground.pictures.get(&wide(url)) {
-                Some(handle) => image(handle.clone()).width(Length::Fill).content_fit(iced::ContentFit::Contain).opacity(ui::fade() * ground.picture_shown(&wide(url))).into(),
+                Some(handle) => crate::media::picture(handle.clone()).width(Length::Fill).content_fit(iced::ContentFit::Contain).opacity(ui::fade() * ground.picture_shown(&wide(url))).into(),
                 None => Element::from(container(ui::fine_hatch()).width(Length::Fill).height(220.0)),
             })
         };
@@ -1307,32 +1305,17 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     } else if shown.is_empty() {
         container(empty(w.t("people-no-results"))).height(160.0).width(Length::Fill).into()
     } else {
-        let t = ground.section_t;
         let across = columns_for(ground, 520.0).clamp(1, 2);
-        let moved = { let x = (ground.people_move_t / PEOPLE_MOVE).clamp(0.0, 1.0); 1.0 - (1.0 - x).powi(3) };
-        let wide = ((ground.width - 160.0).max(320.0) - PEOPLE_GAP * (across - 1) as f32) / across as f32;
         let total_rows = shown.len().div_ceil(across);
         let (first_row, last_row) = people_window(total_rows, ground.people_offset, ground.feed_view);
         let start = (first_row * across).min(shown.len());
         let end = (last_row * across).min(shown.len());
-        let cards: Vec<Element<'a, Message>> = shown[start..end].iter().enumerate().map(|(local, one)| {
-            let index = start + local;
+        let cards: Vec<Element<'a, Message>> = shown[start..end].iter().map(|one| {
             let (place, friend) = match one {
                 Someone::Member(at, person) => (if person.outside { None } else { place_of(*at) }, is_friend(person)),
                 Someone::Friend(_) => (None, true),
             };
-            match ground.people_was.get(one.name()).filter(|_| moved < 0.999) {
-                Some(was) => {
-                    let left = 1.0 - moved;
-                    let dx = (*was % across) as f32 - (index % across) as f32;
-                    let dy = (*was / across) as f32 - (index / across) as f32;
-                    ui::nudged(someone_card(ground, one, place, friend), dx * (wide + PEOPLE_GAP) * left, dy * (PERSON_HIGH + PEOPLE_GAP) * left)
-                }
-                None => {
-                    let stagger_row = (index / across).saturating_sub(first_row);
-                    ui::appearing(ui::appear(t, stagger_row), || someone_card(ground, one, place, friend))
-                }
-            }
+            someone_card(ground, one, place, friend)
         }).collect();
         if first_row == 0 && last_row == total_rows {
             grid(cards, across, PEOPLE_GAP)
@@ -1508,8 +1491,11 @@ pub struct Frost {
 impl Frost {
     pub fn of(bytes: &[u8]) -> Option<Frost> {
         let picture = ::image::load_from_memory(bytes).ok()?;
-        let small = picture.resize(FROST_WIDE, u32::MAX, ::image::imageops::FilterType::Triangle).to_rgba8();
-        let soft = ::image::imageops::blur(&small, FROST_SOFT);
+        let soft = if picture.width() > FROST_WIDE {
+            picture.resize(FROST_WIDE, u32::MAX, ::image::imageops::FilterType::Triangle)
+        } else {
+            picture
+        }.into_rgba8();
         let (width, height) = soft.dimensions();
         Some(Frost { width, height, pixels: std::sync::Arc::new(soft.into_raw()) })
     }
@@ -1552,8 +1538,7 @@ impl Frost {
     }
 }
 
-const FROST_WIDE: u32 = 200;
-const FROST_SOFT: f32 = 5.0;
+const FROST_WIDE: u32 = 640;
 const FROST_DENSE: f32 = 2.0;
 const FROST_LIGHT: f32 = 0.34;
 
@@ -2181,9 +2166,8 @@ fn title_share(ground: &Ground<'_>, title: &Title) -> f32 {
         .map_or(0.0, |current| (current as f32 / title.target as f32).clamp(0.0, 1.0))
 }
 
-fn title_card<'a>(ground: &Ground<'a>, title: &Title) -> Element<'a, Message> {
+fn title_card<'a>(ground: &Ground<'a>, title: &Title, holders: &[usize]) -> Element<'a, Message> {
     let w = ground.words;
-    let holders = scoped_holders(ground, &title.code);
     let earned = title_earned(ground, title);
     let progress_share = if earned {
         0.0
@@ -2198,7 +2182,7 @@ fn title_card<'a>(ground: &Ground<'a>, title: &Title) -> Element<'a, Message> {
     let colour = if holders.is_empty() && !earned && progress_share <= 0.0 { FAINT } else { rarity_colour };
     let name = title.name(w.lang()).to_owned();
     let about = title.about(w.lang()).to_owned();
-    let mut foot = row![faces(ground, &holders), ui::grow()].align_y(iced::Center);
+    let mut foot = row![faces(ground, holders), ui::grow()].align_y(iced::Center);
     if let Some(you) = ground.catalog.you() {
         foot = foot.push(crate::dossier::wear_button(ground, you, title));
     }
@@ -2236,6 +2220,15 @@ fn title_card<'a>(ground: &Ground<'a>, title: &Title) -> Element<'a, Message> {
 }
 
 fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
+    // Index ownership once instead of rescanning every player per tile and sort comparison.
+    let mut index: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, person) in ground.catalog.people.iter().enumerate() {
+        for code in &person.titles {
+            let people = index.entry(code.as_str()).or_default();
+            if people.last() != Some(&at) { people.push(at); }
+        }
+    }
+    let holders = |title: &Title| index.get(title.code.as_str()).map_or(&[][..], Vec::as_slice);
     let w = ground.words;
     let filters = segmented_compact(
         TitleFilter::ALL
@@ -2296,7 +2289,7 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
                 )
                 .center_x(Length::Fill)
                 .padding(Padding { top: 4.0, right: 0.0, bottom: 2.0, left: 0.0 });
-                let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title)).collect();
+                let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title, holders(title))).collect();
                 column![head, grid(cards, cols, GRID_GAP)].spacing(10).into()
             }));
         }
@@ -2331,7 +2324,7 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
                         .get(&title.code)
                         .copied()
                         .unwrap_or(0)
-                        .max(scoped_holders(ground, &title.code).len() as u32)
+                        .max(holders(title).len() as u32)
                 };
                 defs.sort_by(|a, b| {
                     held_count(a)
@@ -2344,7 +2337,7 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         if defs.is_empty() {
             list = list.push(empty(w.t("titles-empty-filter")));
         } else {
-            let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title)).collect();
+            let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title, holders(title))).collect();
             list = list.push(ui::appearing(ui::appear(t, 0), || grid(cards, cols, GRID_GAP)));
         }
     }
@@ -2365,13 +2358,13 @@ pub(crate) fn profile_panel<'a>(ground: &Ground<'a>, at: usize) -> Element<'a, M
         let status: Element<'a, Message> = ui::turning_if(ground.person_loading, TURNING);
         let head = row![status, ui::grow(), close].spacing(10).align_y(iced::Center);
         let cover = crate::dossier::cover_of(ground, whose.person, &whose.card);
-        let page = container(column![head, crate::dossier::columns(ground, &whose, wide - 44.0, ground.person_t)].spacing(10)).padding(Padding { top: 12.0, right: 22.0, bottom: 16.0, left: 22.0 }).width(Length::Fill).height(Length::Fill).into();
-        crate::dossier::backdropped(ground.backdrops, ground.pictures.watch.is_none(), cover, wide, 20.0, page)
+        let page = container(column![head, crate::dossier::columns(ground, &whose, wide - 44.0, 60., k)].spacing(10)).padding(Padding { top: 12.0, right: 22.0, bottom: 16.0, left: 22.0 }).width(Length::Fill).height(Length::Fill).into();
+        crate::dossier::backdropped(ground.backdrops, ground.pictures.watch.is_none(), cover, wide, 20.0, k, page)
     });
     let mut look = stage_look();
     look.veil = Color::TRANSPARENT;
     look.radius = 20.0;
-    crate::unfold::unfold(after, None, panel_from(ground), k, Message::Person(None)).slide().wide(wide).room(STAGE_ROOM).look(look).into()
+    crate::unfold::unfold(after, None, panel_from(ground), k, Message::Person(None)).wide(wide).room(STAGE_ROOM).look(look).fixed_content().into()
 }
 
 #[cfg(test)]
@@ -2411,7 +2404,7 @@ mod tests {
         let mut bytes = Vec::new();
         ::image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut bytes), ::image::ImageFormat::Png).unwrap();
         let frost = Frost::of(&bytes).expect("a picture");
-        assert_eq!((frost.width, frost.height), (200, 50));
+        assert_eq!((frost.width, frost.height), (400, 100));
         let card = iced::Size::new(404.0, 104.0);
         let pane = |x: f32| match frost.pane(iced::Rectangle::new(iced::Point::new(x, 20.0), iced::Size::new(60.0, 40.0)), card, 10.0) {
             image::Handle::Rgba { width, height, pixels, .. } => (width, height, pixels.to_vec()),

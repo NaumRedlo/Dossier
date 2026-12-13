@@ -1,3 +1,5 @@
+mod enter;
+pub use enter::enter;
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use crate::button::{self, button};
 use iced::widget::{column, container, image, row, text, Space};
@@ -889,7 +891,7 @@ pub fn card<'a, Message: 'a>(top: Element<'a, Message>, bottom: Option<Element<'
 }
 
 pub fn sheet<'a, Message: 'a>(top: Element<'a, Message>, bottom: Option<Element<'a, Message>>) -> Element<'a, Message> {
-    container(halves(top, bottom)).width(Length::Fill).style(box_faded(theme::sheet)).into()
+    enter(container(halves(top, bottom)).width(Length::Fill).style(box_faded(theme::sheet)))
 }
 
 pub fn switch<'a, Message: Clone + 'a>(sides: Vec<(String, Option<String>, bool, Message)>) -> Element<'a, Message> {
@@ -2779,7 +2781,7 @@ impl<Message> canvas::Program<Message> for Steps<'_, Message> {
     fn draw(&self, state: &StepsState, renderer: &Renderer, _: &Theme, bounds: Rectangle, cursor: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
-        let at = self.shown.clamp(0.0, 1.0);
+        let at = if state.grabbed { self.at } else { self.shown }.clamp(0.0, 1.0);
         let x = STEP_INSET + at * (w - 2.0 * STEP_INSET);
         let lit = state.grabbed || cursor.is_over(bounds);
         frame.fill(
@@ -2793,8 +2795,8 @@ impl<Message> canvas::Program<Message> for Steps<'_, Message> {
             );
         }
         let on_stop = if state.grabbed { 0.0 } else { self.snap.clamp(0.0, 1.0) };
-        let inset = 4.0 - 3.0 * on_stop;
-        let wide = 8.0 + on_stop + if state.grabbed { 2.5 } else { 0.0 };
+        let inset = 6.0 - 1.0 * on_stop;
+        let wide = 10.0 + if state.grabbed { 2.0 } else { 0.0 };
         let label_wide = self.label.chars().count() as f32 * 6.8 + 4.0;
         let label_x = 10.0 + (w - 20.0 - label_wide) * state.label_side;
         let value_wide = self.value.chars().count() as f32 * 6.7 + 2.0;
@@ -2978,7 +2980,7 @@ impl<Message> canvas::Program<Message> for Track {
         let gap = 3.0;
         let side = high - 2.0 * gap;
         // The animation clock already eases k. Stretch just during travel.
-        let width = side + 3.0 * (4.0 * k * (1.0 - k));
+        let width = side + 1.5 * (4.0 * k * (1.0 - k));
         let x = gap + (bounds.width - width - 2.0 * gap) * k;
         let thumb = Path::rounded_rectangle(Point::new(x, gap), Size::new(width, side), 4.0.into());
         frame.fill(&thumb, dim(Color::WHITE, self.alpha));
@@ -4045,31 +4047,7 @@ pub fn glass_dense<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, pi
     glass_of(content, picture, window, 0.93)
 }
 
-pub fn frosted(picture: &image::Handle) -> Option<image::Handle> {
-    static KEPT: std::sync::Mutex<Vec<(iced::advanced::image::Id, Option<image::Handle>)>> = std::sync::Mutex::new(Vec::new());
-    let mut kept = KEPT.lock().ok()?;
-    if let Some((_, made)) = kept.iter().find(|(id, _)| *id == picture.id()) {
-        return made.clone();
-    }
-    let made = match picture {
-        image::Handle::Rgba { width, height, pixels, .. } => ::image::RgbaImage::from_raw(*width, *height, pixels.to_vec()).map(|full| {
-            let wide = 96u32;
-            let high = ((*height as f32 / (*width).max(1) as f32) * wide as f32).round().max(1.0) as u32;
-            let small = ::image::imageops::resize(&full, wide, high, ::image::imageops::FilterType::Triangle);
-            let soft = ::image::imageops::blur(&small, 5.0);
-            image::Handle::from_rgba(soft.width(), soft.height(), soft.into_raw())
-        }),
-        _ => None,
-    };
-    if kept.len() > 32 {
-        kept.clear();
-    }
-    kept.push((picture.id(), made.clone()));
-    made
-}
-
 fn glass_of<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: Option<image::Handle>, window: Size, depth: f32) -> Element<'a, Message> {
-    let picture = picture.as_ref().and_then(frosted);
     let depth = if picture.is_some() { depth } else { 0.95 };
     let alpha = fade();
     Element::new(Glass {
@@ -4417,7 +4395,6 @@ pub fn dashed<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, radius:
 }
 
 pub fn glass_warm<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: Option<image::Handle>, window: Size) -> Element<'a, Message> {
-    let picture = picture.as_ref().and_then(frosted);
     let alpha = fade();
     Element::new(Glass { content: content.into(), picture, window, tint: Color::from_rgba(0.16, 0.04, 0.055, 0.86 * alpha), edge: Color::from_rgba(0.886, 0.282, 0.282, 0.45 * alpha), radius: 18.0, alpha, depth: 0.86 })
 }
@@ -4571,8 +4548,8 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Collapsing<'_
     }
 }
 
-pub fn framed(handle: &iced::widget::image::Handle, wide: f32, high: f32, radius: impl Into<iced::border::Radius>) -> iced::widget::Image {
-    let picture = iced::widget::image(handle.clone()).width(Length::Fill).height(high).border_radius(radius);
+pub fn framed(handle: &iced::widget::image::Handle, wide: f32, high: f32, radius: impl Into<iced::border::Radius>) -> crate::media::Picture {
+    let picture = crate::media::picture(handle.clone()).width(Length::Fill).height(high).border_radius(radius);
     match handle {
         iced::widget::image::Handle::Rgba { width, height, .. } if *width > 0 && *height > 0 && wide > 0.0 && high > 0.0 => {
             let want = wide / high;
@@ -4924,7 +4901,9 @@ pub fn appear(t: f32, index: usize) -> f32 {
 }
 
 pub fn appearing<'a, M: 'a>(k: f32, build: impl FnOnce() -> Element<'a, M>) -> Element<'a, M> {
-    if k >= 0.999 { build() } else { fading(k, build) }
+    if k >= 0.999 { return build(); }
+    let k = k.clamp(0., 1.);
+    grown(fading(k, build), Point::new(0.5, 0.5), 0., 0.95 + 0.05 * k).into()
 }
 
 pub const PICTURE_SAFE: f32 = 2.0;
@@ -4943,7 +4922,7 @@ pub fn inset_picture<'a, M: 'a>(handle: iced::widget::image::Handle, radius: f32
 }
 
 pub fn inset_picture_seen<'a, M: 'a>(handle: iced::widget::image::Handle, radius: impl Into<iced::border::Radius>, seen: f32) -> Element<'a, M> {
-    let picture = iced::widget::image(handle).width(Length::Fill).height(Length::Fill).content_fit(iced::ContentFit::Cover).border_radius(shrunk(radius.into(), PICTURE_SAFE)).opacity(fade() * seen);
+    let picture = crate::media::picture(handle).width(Length::Fill).height(Length::Fill).content_fit(iced::ContentFit::Cover).border_radius(shrunk(radius.into(), PICTURE_SAFE)).opacity(fade() * seen);
     container(picture).padding(PICTURE_SAFE).width(Length::Fill).height(Length::Fill).into()
 }
 
@@ -5028,7 +5007,11 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Behind<'_, Me
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let front = layout.children().next().expect("laid out");
+        let mut children = layout.children();
+        let front = children.next().expect("laid out");
+        if matches!(event, iced::Event::Window(iced::window::Event::RedrawRequested(_))) {
+            self.back.as_widget_mut().update(&mut tree.children[1], event, children.next().expect("laid out"), mouse::Cursor::Unavailable, renderer, clipboard, shell, viewport);
+        }
         self.front.as_widget_mut().update(&mut tree.children[0], event, front, cursor, renderer, clipboard, shell, viewport);
     }
 
@@ -5985,7 +5968,7 @@ pub struct Reveal<'a, Message> {
 
 pub fn reveal<'a, Message: 'a>(k: f32, build: impl FnOnce() -> Element<'a, Message>) -> Element<'a, Message> {
     let k = k.clamp(0.0, 1.0);
-    let content = if k >= 0.999 { build() } else { fading(k, build) };
+    let content = appearing(k, build);
     Element::new(Reveal { content, k })
 }
 

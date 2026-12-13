@@ -463,7 +463,7 @@ fn cover_box<'a>(ground: &Ground<'a>, map: usize, table: Table, badge: Option<El
     let waiting = || -> Element<'a, Message> { container(ui::fine_hatch()).width(wide).height(high).into() };
     let base: Element<'a, Message> = match map_cover(ground, map) {
         Some(handle) => {
-            let cover: Element<'a, Message> = iced::widget::image(crate::crops::shaded(handle, wide, high, COVER_RADIUS)).content_fit(iced::ContentFit::Fill).width(wide).height(high).opacity(ui::fade() * shown).into();
+            let cover: Element<'a, Message> = crate::media::picture(crate::crops::shaded(handle, wide, high, COVER_RADIUS)).content_fit(iced::ContentFit::Fill).width(wide).height(high).opacity(ui::fade() * shown).into();
             if shown >= 0.999 { cover } else { stack![waiting(), cover].width(wide).height(high).into() }
         }
         None => waiting(),
@@ -633,7 +633,7 @@ fn pictured<'a>(ground: &Ground<'a>, url: &str, across: f32, high: f32) -> Optio
     match ground.pictures.get(url) {
         Some(handle) => {
             let shown = ground.picture_shown(url);
-            let picture = iced::widget::image(crate::crops::shaded(handle, across, high, COVER_RADIUS)).content_fit(iced::ContentFit::Fill).width(Length::Fixed(across)).height(high).border_radius(COVER_RADIUS).opacity(k * shown);
+            let picture = crate::media::picture(crate::crops::shaded(handle, across, high, COVER_RADIUS)).content_fit(iced::ContentFit::Fill).width(Length::Fixed(across)).height(high).border_radius(COVER_RADIUS).opacity(k * shown);
             Some(if shown >= 0.999 { picture.into() } else { stack![waiting(), picture].into() })
         }
         None => {

@@ -55,15 +55,6 @@ impl State {
                     }
                 }
             }
-            Message::BackdropBlur(on) => {
-                if let Some(at) = self.editing_at() {
-                    if let Some(backdrop) = self.list[at].backdrop.as_mut() {
-                        backdrop.blur = on;
-                        self.save(at, now);
-                        effects.extend(self.backdrop_effect());
-                    }
-                }
-            }
             Message::BackdropCard(on) => {
                 if let Some(at) = self.editing_at() {
                     if let Some(backdrop) = self.list[at].backdrop.as_mut() {
@@ -73,7 +64,7 @@ impl State {
                 }
             }
             Message::BackdropLoaded(key, picture) => {
-                if self.backdrop_key().as_ref().is_some_and(|(wanted, _, _)| *wanted == key) {
+                if self.backdrop_key().as_ref().is_some_and(|(wanted, _)| *wanted == key) {
                     self.backdrop = picture.map(|picture| (key, picture));
                 }
             }

@@ -895,12 +895,11 @@ fn a_pool_takes_its_backdrop_from_a_map_or_a_file_and_keeps_its_dimming_in_bound
     assert!(state.update(Message::BackdropDim(80), 101).is_empty() && state.editing().unwrap().backdrop.is_none(), "with no backdrop there is nothing to dim");
     state.update(Message::BackdropFrom(Some("b2".into())), 102);
     let held = state.editing().unwrap().backdrop.clone().unwrap();
-    assert_eq!((held.from.clone(), held.dim, held.blur, held.on_card), (pools::BackdropFrom::Map("b2".into()), 60, true, true));
+    assert_eq!((held.from.clone(), held.dim, held.blur, held.on_card), (pools::BackdropFrom::Map("b2".into()), 60, false, true));
     for (asked, kept) in [(10, 30), (75, 75), (100, 90)] {
         state.update(Message::BackdropDim(asked), 103);
         assert_eq!(state.editing().unwrap().backdrop.as_ref().unwrap().dim, kept);
     }
-    state.update(Message::BackdropBlur(false), 104);
     state.update(Message::BackdropCard(false), 105);
     let held = state.editing().unwrap().backdrop.clone().unwrap();
     assert!(!held.blur && !held.on_card && held.dim == 90);
@@ -917,8 +916,8 @@ fn a_pool_takes_its_backdrop_from_a_map_or_a_file_and_keeps_its_dimming_in_bound
     let effects = state.update(Message::BackdropPicked(Some(good)), 107);
     let pools::BackdropFrom::File(kept) = state.editing().unwrap().backdrop.clone().unwrap().from else { panic!("the file became the backdrop") };
     assert!(!state.backdrop_refused && kept.starts_with(state.dir.join("backdrops")) && kept.is_file(), "the picture is copied beside the pools: {kept:?}");
-    assert!(matches!(effects.iter().find(|effect| matches!(effect, Effect::LoadBackdrop(..))), Some(Effect::LoadBackdrop(_, path, false)) if *path == kept));
-    let (key, _, _) = state.backdrop_key().unwrap();
+    assert!(matches!(effects.iter().find(|effect| matches!(effect, Effect::LoadBackdrop(..))), Some(Effect::LoadBackdrop(_, path)) if *path == kept));
+    let (key, _) = state.backdrop_key().unwrap();
     state.update(Message::BackdropLoaded("stale".into(), Some(image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]))), 108);
     assert!(state.backdrop_shown().is_none(), "a picture for another choice is not shown");
     state.update(Message::BackdropLoaded(key, Some(image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]))), 109);

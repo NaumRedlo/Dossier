@@ -20,7 +20,7 @@ impl Main {
                     .padding(Padding::ZERO.top(120.0))
                     .width(Length::Fill)
                     .height(Length::Fill)
-                    .center_x(Length::Fill), Point::new(0.5, 0.2), (1.0 - eased) * 26.0, 0.965 + 0.035 * eased),
+                    .center_x(Length::Fill), Point::new(0.5, 0.5), 0.0, 0.92 + 0.08 * eased),
             ]
             .width(Length::Fill)
             .height(Length::Fill)

@@ -48,7 +48,7 @@ const LIVE_FIRST: usize = 6;
 const FETCHES_AT_ONCE: usize = 3;
 const LIVE_EVERY: Duration = Duration::from_secs(6);
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
-const PANEL_SHOW: Duration = Duration::from_millis(240);
+pub(crate) const PANEL_SHOW: Duration = Duration::from_millis(240);
 const FOLD: Duration = crate::motion::ENTER;
 const NOTICE_FADE: Duration = crate::motion::STATE;
 const COMMUNITY_EVERY: Duration = Duration::from_secs(30);
@@ -148,6 +148,7 @@ pub enum Message {
     ClipFetched(String, Result<(PathBuf, videos::Probe), String>),
     OsuProfile(Result<crate::community::wire::Card, String>),
     CoverReady(crate::dossier::CoverKey, Option<image::Handle>),
+    ScoreStars(crate::rating::StarKey, Option<f32>),
     CachedPersonCard(String, crate::community::wire::Card),
     PersonCard(String, Result<crate::community::wire::Card, String>),
     PersonDossier(crate::dossier_cache::Request, Result<crate::community::wire::Me, String>),
@@ -779,8 +780,6 @@ pub struct Main {
     pub people_query: String,
     pub people_filter: crate::community_screen::PeopleFilter,
     feed_rows: usize,
-    people_was: HashMap<String, usize>,
-    people_moved_at: Instant,
     pub title_filter: crate::community_screen::TitleFilter,
     pub title_sort: crate::community_screen::TitleSort,
     pub title_orders_open: bool,
@@ -802,7 +801,6 @@ pub struct Main {
     pub(crate) section_at: Instant,
     pub(crate) shift_at: Instant,
     pub(crate) stream_at: Instant,
-    pub(crate) person_at: Instant,
     pub dossier_metric: crate::dossier::Metric,
     pub dossier_span: u32,
     pub grade_hover: Option<usize>,
@@ -1127,8 +1125,6 @@ impl Main {
             people_query: String::new(),
             people_filter: crate::community_screen::PeopleFilter::All,
             feed_rows: crate::chronicle::FEED_PAGE,
-            people_was: HashMap::new(),
-            people_moved_at: Instant::now() - Duration::from_secs(3600),
             title_filter: crate::community_screen::TitleFilter::All,
             title_sort: crate::community_screen::TitleSort::Rarity,
             title_orders_open: false,
@@ -1150,7 +1146,6 @@ impl Main {
             section_at: Instant::now() - Duration::from_secs(3600),
             shift_at: Instant::now() - Duration::from_secs(3600),
             stream_at: Instant::now() - Duration::from_secs(3600),
-            person_at: Instant::now() - Duration::from_secs(3600),
             dossier_metric: crate::dossier::Metric::Rank,
             dossier_span: 90,
             grade_hover: None,
@@ -1699,7 +1694,7 @@ impl Main {
             || self.feed_fold_at.values().any(|at| self.now.saturating_duration_since(*at) < FOLD)
             || self.read_fade.is_animating(self.now)
             || self.person_fade.is_animating(self.now)
-            || (self.overlay == Overlay::Community && [self.people_moved_at, self.section_at, self.shift_at, self.stream_at, self.person_at].iter().any(|at| self.now.saturating_duration_since(*at).as_secs_f32() < ui::APPEAR_ALL))
+            || (self.overlay == Overlay::Community && [self.section_at, self.shift_at, self.stream_at].iter().any(|at| self.now.saturating_duration_since(*at).as_secs_f32() < ui::APPEAR_ALL))
             || (self.community_reading.is_some() && !self.read_fade.value())
             || self.arrivals.values().any(|a| a.is_animating(self.now))
             || self.leaving.values().any(|a| a.is_animating(self.now))
@@ -2022,12 +2017,12 @@ impl Main {
             let background = entry.map.as_ref().and_then(|m| m.background.clone());
             let elsewhere = entry.map.is_none();
             tasks.push(ui::in_thread(move || {
-                let scene = background.as_deref().and_then(|p| decoded(p, SCENE_WIDTH, None)).or_else(|| {
+                let scene = background.as_deref().and_then(|p| scene_picture(p)).or_else(|| {
                     elsewhere
                         .then(|| crate::maps::known(&hash))
                         .flatten()
                         .and_then(|known| crate::news::picture(&known.cover()))
-                        .and_then(|bytes| decoded_from(&bytes, SCENE_WIDTH, None))
+                        .and_then(|bytes| scene_pixels(::image::load_from_memory(&bytes).ok()?))
                 });
                 Message::Scene(hash, scene)
             }));
@@ -2800,9 +2795,9 @@ impl Main {
                         |picked| Message::Community(crate::community_screen::Message::Pools(P::BackdropPicked(picked))),
                     ));
                 }
-                Effect::LoadBackdrop(key, path, blur) => {
+                Effect::LoadBackdrop(key, path) => {
                     tasks.push(ui::in_thread(move || {
-                        let picture = decoded(&path, 1600, None).and_then(|picture| if blur { ui::frosted(&picture) } else { Some(picture) });
+                        let picture = decoded(&path, 1600, None);
                         Message::Community(crate::community_screen::Message::Pools(P::BackdropLoaded(key, picture)))
                     }));
                 }
@@ -3182,6 +3177,11 @@ impl Main {
         } else {
             task
         };
+        let task = if !self.gallery {
+            if let Some(key) = self.duels.score_stars.next_job() {
+                Task::batch([task, ui::in_thread(move || Message::ScoreStars(key, key.measure()))])
+            } else { task }
+        } else { task };
         let task = match self.backdrops.next() {
             Some(work) => Task::batch([task, ui::in_thread(move || {
                 let (key, picture) = work();
@@ -4305,7 +4305,6 @@ impl Main {
                     }
                     C::PeopleFrom(from) => {
                         if from != self.people_from {
-                            self.people_was.clear();
                             self.shift_at = now;
                             self.people_offset = 0.0;
                         }
@@ -4323,7 +4322,6 @@ impl Main {
                     }
                     C::PeopleFilter(filter) => {
                         if filter != self.people_filter {
-                            self.people_was.clear();
                             self.people_filter = filter;
                             self.people_offset = 0.0;
                             return iced::widget::operation::scroll_to(iced::widget::Id::new("community-people"), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(0.0) });
@@ -4349,7 +4347,6 @@ impl Main {
                     C::PeopleOrder(order) => {
                         self.people_orders_open = false;
                         if order != self.people_order {
-                            self.people_was.clear();
                             self.people_order = order;
                             self.people_offset = 0.0;
                             return iced::widget::operation::scroll_to(iced::widget::Id::new("community-people"), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(0.0) });
@@ -4498,10 +4495,14 @@ impl Main {
                     }
                     C::Person(Some(at)) => {
                         crate::frames::mark("profile", now, "open");
-                        if self.community_reading.is_some() && self.read_fade.value() {
+                        if matches!(self.community_reading, Some(crate::community_screen::Reading::Title { .. })) {
+                            // Replace the holder grid instead of drawing two modal transitions together.
+                            self.community_reading = None;
+                            self.read_fade = Animation::new(false);
+                            self.read_over_person = false;
+                        } else if self.community_reading.is_some() && self.read_fade.value() {
                             self.read_fade.go_mut(false, now);
                         }
-                        self.person_at = now;
                         self.community_person = Some(at);
                         self.panel_from = self.community_tap;
                         self.person_from = self.community_tap;
@@ -4918,6 +4919,10 @@ impl Main {
             Message::OsuProfile(Err(_)) => Task::none(),
             Message::CoverReady(key, picture) => {
                 self.backdrops.finish(key, picture);
+                Task::none()
+            }
+            Message::ScoreStars(key, stars) => {
+                self.duels.score_stars.finish(key, stars);
                 Task::none()
             }
             Message::CachedPersonCard(name, card) => {
@@ -5360,7 +5365,7 @@ impl Main {
                     return Task::batch([
                         draw,
                         restart,
-                        ui::in_thread(move || Message::Scene(hash, background.as_deref().and_then(|p| decoded(p, SCENE_WIDTH, None)))),
+                        ui::in_thread(move || Message::Scene(hash, background.as_deref().and_then(|p| scene_picture(p)))),
                         ui::in_thread(move || match for_thumb.as_deref().and_then(|p| decoded(p, THUMB.0, Some(THUMB))) {
                             Some(handle) => Message::Thumb(hash_for_thumb, handle),
                             None => Message::Hover(None),
@@ -5785,7 +5790,7 @@ impl Main {
         ].spacing(14);
         let card = mouse_area(container(body).padding(24).width(480).style(theme::stage)).on_press(Message::Prefs(prefs::Message::WitnessAskTap));
         let veil = mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::Prefs(prefs::Message::WitnessDecline));
-        stack![veil, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
+        stack![veil, container(ui::enter(card)).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
     }
 
     fn nothing_over(&self) -> bool {
@@ -5874,7 +5879,7 @@ impl Main {
         };
         let card = mouse_area(container(body).padding(24).width(440).style(theme::stage)).on_press(Message::RemovalTap);
         let veil = mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::KeepReplays);
-        stack![veil, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
+        stack![veil, container(ui::enter(card)).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
     }
 
     fn skin_delete_layer(&self) -> Element<'_, Message> {
@@ -5890,7 +5895,7 @@ impl Main {
         ].spacing(16);
         let card = mouse_area(container(body).padding(24).width(440).style(theme::stage)).on_press(Message::Prefs(prefs::Message::SkinDeleteTap));
         let veil = mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::Prefs(prefs::Message::KeepSkin));
-        stack![veil, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
+        stack![veil, container(ui::enter(card)).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
     }
 
     fn skin_room_layer(&self) -> Element<'_, Message> {
@@ -5903,7 +5908,7 @@ impl Main {
             let chosen = self.settings.skin.clone();
             let panel = |name: String, folder: Option<PathBuf>, picture: Option<&image::Handle>, picked: bool| -> Element<'_, Message> {
                 let face: Element<'_, Message> = match picture {
-                    Some(handle) => image(handle.clone()).width(PANEL.0).height(PANEL.1).opacity(ui::fade()).into(),
+                    Some(handle) => crate::media::picture(handle.clone()).width(PANEL.0).height(PANEL.1).opacity(ui::fade()).into(),
                     None => container(ui::fine_hatch()).width(PANEL.0).height(PANEL.1).into(),
                 };
                 let fits = name.chars().count() as f32 * NAME_WIDTH <= PANEL.0 - 8.0;
@@ -5977,7 +5982,7 @@ impl Main {
             let card = container(inside).width(wide).height(tall).style(ui::box_faded(theme::stage)).clip(true);
             stack![
                 mouse_area(ui::veil(theme::SCRIM)).on_press(Message::ShowSkins(false)),
-                container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)
+                container(ui::enter(card)).width(Length::Fill).height(Length::Fill).center(Length::Fill)
             ]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -6668,7 +6673,7 @@ impl Main {
 }
 
 pub const RETYPE: Duration = Duration::from_millis(900);
-pub const MARK: Duration = crate::motion::STATE;
+pub const MARK: Duration = Duration::from_millis(155);
 pub const LANG_FADE: Duration = crate::motion::QUICK;
 
 impl Main {
@@ -6820,10 +6825,12 @@ impl Main {
 
     fn remember_mark(&mut self, id: &str, on: bool) {
         let now = Instant::now();
-        self.marks
-            .entry(id.to_owned())
-            .or_insert_with(|| Animation::new(!on).duration(MARK).easing(crate::motion::CURVE))
-            .go_mut(on, now);
+        let mark = self.marks.entry(id.to_owned())
+            .or_insert_with(|| Animation::new(!on).duration(MARK).easing(crate::motion::CURVE));
+        // Seed the click frame before the next animation tick. Without this a
+        // new switch jumps to its destination, snaps back and then animates.
+        self.marks_now.insert(id.to_owned(), mark.interpolate(0.0, 1.0, now));
+        mark.go_mut(on, now);
     }
 
     fn worker_setup(&self) -> Option<crate::worker::Setup> {
@@ -7401,7 +7408,6 @@ impl Main {
             section_t: self.now.saturating_duration_since(self.section_at).as_secs_f32().min(60.0),
             shift_t: self.now.saturating_duration_since(self.shift_at).as_secs_f32().min(60.0),
             stream_t: self.now.saturating_duration_since(self.stream_at).as_secs_f32().min(60.0),
-            person_t: self.now.saturating_duration_since(self.person_at).as_secs_f32().min(60.0),
             metric: self.dossier_metric,
             span: self.dossier_span,
             grade_hover: self.grade_hover,
@@ -7425,8 +7431,6 @@ impl Main {
             feed_offset: self.feed_offset,
             feed_view: self.height / COMMUNITY_SCALE,
             people_offset: self.people_offset,
-            people_was: &self.people_was,
-            people_move_t: self.now.saturating_duration_since(self.people_moved_at).as_secs_f32().min(60.0),
             title_filter: self.title_filter,
             title_sort: self.title_sort,
             title_orders_open: self.title_orders_open,
@@ -8347,7 +8351,7 @@ impl Main {
         let ring = 0.0;
         let _ = pressable;
         let face: Element<'_, Message> = match (&self.avatar, self.signed_in()) {
-            (Some(handle), _) => image(crate::crops::circle(handle)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
+            (Some(handle), _) => iced::widget::image(crate::crops::circle(handle)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
             (None, true) => {
                 let letter = self
                     .account
@@ -8391,8 +8395,7 @@ impl Main {
         };
         let whole = ui::fading((open * 2.5).min(1.0), || {
             let framed = iced::widget::opaque(ui::glass(container(panel).width(wide), self.glass_picture(), window));
-            let icon = 22.0 + (theme::CONTROL_HEIGHT + 4.0) / 2.0;
-            ui::grown(framed, Point::new(1.0 - (CIRCLE_SIDE / 2.0) / wide, 0.0), (1.0 - open) * (MENU_TOP - icon), 0.02 + 0.98 * open)
+            ui::grown(framed, Point::new(0.5, 0.5), 0.0, 0.92 + 0.08 * open)
         });
         let x = (self.width - right - wide).max(16.0);
         let backdrop: Element<'_, Message> = if self.menu_open.value() {
@@ -8561,7 +8564,7 @@ pub fn poster_bytes(bytes: &[u8]) -> Option<image::Handle> {
 pub fn backdrop_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
     let picture = ::image::load_from_memory(bytes).ok()?;
     let picture = if picture.width() > widest { picture.resize(widest, u32::MAX, ::image::imageops::FilterType::Triangle) } else { picture };
-    let mut soft = ::image::imageops::blur(&picture.to_rgba8(), 2.5);
+    let mut soft = picture.to_rgba8();
     for pixel in soft.pixels_mut() {
         for channel in 0..3 {
             pixel.0[channel] = (f32::from(pixel.0[channel]) * 0.62) as u8;
@@ -8839,6 +8842,18 @@ pub fn mod_badge_sized<'a, Message: 'a>(acronym: &str, size: f32) -> Element<'a,
     ui::hover(crate::modicons::badge(acronym, size, 1.0), ui::Glow::tile(size / 2.0).edge(Color { a: 0.35 * alpha, ..theme::ON_ACCENT }).scale(1.06))
 }
 
+pub(crate) fn scene_picture(path: &Path) -> Option<image::Handle> {
+    scene_pixels(::image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?)
+}
+
+fn scene_pixels(picture: ::image::DynamicImage) -> Option<image::Handle> {
+    let scaled = if picture.width() > SCENE_WIDTH {
+        picture.resize(SCENE_WIDTH, u32::MAX, ::image::imageops::FilterType::Triangle)
+    } else { picture };
+    let rgba = scaled.fast_blur(3.0).into_rgba8();
+    Some(image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
+}
+
 pub fn decoded(path: &Path, max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
     let picture = ::image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
     shaped(picture, max_width, cover)
@@ -8863,7 +8878,7 @@ fn shaped(picture: ::image::DynamicImage, max_width: u32, cover: Option<(u32, u3
             } else {
                 picture
             };
-            scaled.fast_blur(3.0)
+            scaled
         }
     };
     let rgba = picture.to_rgba8();

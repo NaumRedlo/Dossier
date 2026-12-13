@@ -422,7 +422,7 @@ fn mark_at(ground: &Ground<'_>, id: &str, on: bool) -> f32 {
 fn slide<'a>(ground: &Ground<'a>, id: &'static str, label: String, value: String, at: f32, stops: Vec<f32>, on: impl Fn(f32) -> Message + 'a) -> Element<'a, Message> {
     if ground.page != Page::All {
         let steps = if stops.is_empty() { 100 } else { stops.len() + 1 };
-        return layout::level(label, value, ground.slides.get(id).map_or(at, |s| s.0), steps, on);
+        return layout::level(label, value, at, steps, on);
     }
     let (shown, snap) = ground.slides.get(id).copied().unwrap_or((at, 1.0));
     ui::steps(label, value, at, shown, snap, stops, on)
@@ -853,7 +853,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             let chosen = s.skin.clone();
             let cell = |name: String, folder: Option<PathBuf>, face: Option<&iced::widget::image::Handle>, picked: bool, k: f32| -> Element<'a, Message> {
                 let picture: Element<'a, Message> = match face {
-                    Some(handle) => iced::widget::image(handle.clone())
+                    Some(handle) => crate::media::picture(handle.clone())
                         .content_fit(iced::ContentFit::Cover)
                         .width(56.0)
                         .height(56.0)
@@ -1558,6 +1558,7 @@ pub const ACCENT_HINT: iced::Color = ACCENT;
 mod tests {
     use super::*;
 
+    #[cfg(feature = "gpu-tests")]
     #[test]
     #[ignore = "requires a GPU for the final scaled chat image"]
     fn chat_photos_keep_a_clear_perimeter_after_scaling() {

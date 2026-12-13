@@ -448,7 +448,6 @@ pub enum Message {
     BackdropPick,
     BackdropPicked(Option<PathBuf>),
     BackdropDim(u8),
-    BackdropBlur(bool),
     BackdropCard(bool),
     BackdropLoaded(String, Option<image::Handle>),
     History(bool),
@@ -467,7 +466,7 @@ impl Message {
                 | Message::UseFrame(_) | Message::SetMod(..) | Message::AddMod(_) | Message::Clear(_) | Message::AddPanel(true) | Message::Put(_) | Message::Note(..) | Message::Pasted(_)
                 | Message::Replace | Message::ReplaceAt(_) | Message::Confirm | Message::ConfirmAll | Message::Move(..) | Message::RemoveMarked | Message::BulkMod(_) | Message::Shift(_)
                 | Message::Duplicate(_) | Message::SortStars | Message::Suggest(_) | Message::Publish | Message::PublishSheet(true) | Message::Undo | Message::Redo
-                | Message::BackdropFrom(_) | Message::BackdropPick | Message::BackdropDim(_) | Message::BackdropBlur(_) | Message::BackdropCard(_)
+                | Message::BackdropFrom(_) | Message::BackdropPick | Message::BackdropDim(_) | Message::BackdropCard(_)
                 | Message::Hot(Hot::Add | Hot::Replace | Hot::Double | Hot::Remove)
         )
     }
@@ -486,7 +485,7 @@ pub enum Effect {
     Collect(String, String, Vec<String>),
     Uncollect(String, String),
     PickBackdrop,
-    LoadBackdrop(String, PathBuf, bool),
+    LoadBackdrop(String, PathBuf),
     ReadBest(bool),
     ReadPaste(String, Input, String),
     Suggest(u64, Arc<HashMap<String, Map>>, Mod, f64, HashSet<String>, Arc<AtomicBool>),
@@ -1194,26 +1193,26 @@ impl State {
         self.publications.iter().find(|item| item.id == saved.id && item.revision > saved.revision)
     }
 
-    pub fn backdrop_key(&self) -> Option<(String, PathBuf, bool)> {
+    pub fn backdrop_key(&self) -> Option<(String, PathBuf)> {
         let pool = self.editing()?;
         let backdrop = pool.backdrop.as_ref()?;
         let path = match &backdrop.from {
             pools::BackdropFrom::Map(hash) => self.songs.as_ref()?.get(hash)?.background.clone()?,
             pools::BackdropFrom::File(path) => path.clone(),
         };
-        Some((format!("{}:{}:{}", pool.id, path.display(), backdrop.blur), path, backdrop.blur))
+        Some((format!("{}:{}", pool.id, path.display()), path))
     }
 
     pub fn backdrop_shown(&self) -> Option<(&image::Handle, u8)> {
-        let (key, _, _) = self.backdrop_key()?;
+        let (key, _) = self.backdrop_key()?;
         let dim = self.editing()?.backdrop.as_ref()?.dim;
         self.backdrop.as_ref().filter(|(held, _)| *held == key).map(|(_, picture)| (picture, dim))
     }
 
     fn backdrop_effect(&mut self) -> Vec<Effect> {
         match self.backdrop_key() {
-            Some((key, _, _)) if self.backdrop.as_ref().is_some_and(|(held, _)| *held == key) => Vec::new(),
-            Some((key, path, blur)) => vec![Effect::LoadBackdrop(key, path, blur)],
+            Some((key, _)) if self.backdrop.as_ref().is_some_and(|(held, _)| *held == key) => Vec::new(),
+            Some((key, path)) => vec![Effect::LoadBackdrop(key, path)],
             None => {
                 self.backdrop = None;
                 Vec::new()
@@ -1623,7 +1622,7 @@ fn cover<'a>(thumbs: &HashMap<String, image::Handle>, hash: Option<&str>, wide: 
     let shown = cover_shown(hash);
     match hash.and_then(|hash| thumbs.get(hash)) {
         Some(handle) => {
-            let picture = image(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(wide).height(high).border_radius(round).opacity(k * shown);
+            let picture = crate::media::picture(crate::crops::fitted(handle, wide, high, round)).content_fit(iced::ContentFit::Fill).width(wide).height(high).border_radius(round).opacity(k * shown);
             if shown >= 0.999 {
                 picture.into()
             } else {
@@ -1877,7 +1876,7 @@ fn publication_authors(item: &crate::bot::Publication) -> Vec<String> {
 
 fn author_identity<'a>(state: &'a State, name: &str) -> Element<'a, Message> {
     let face: Element<'a, Message> = match state.faces.get(&name.to_lowercase()) {
-        Some(face) => image(crate::crops::fitted(face, 26.0, 26.0, 13.0)).width(26.0).height(26.0).content_fit(iced::ContentFit::Fill).opacity(ui::fade()).into(),
+        Some(face) => crate::media::picture(crate::crops::fitted(face, 26.0, 26.0, 13.0)).width(26.0).height(26.0).content_fit(iced::ContentFit::Fill).opacity(ui::fade()).into(),
         None => container(glyph(Icon::Person, 18.0, MUTED)).center(26.0).into(),
     };
     let wide = (ui::text_width(name, theme::SANS_SEMI, 13.0) + 2.0).min(129.0);
@@ -2048,7 +2047,7 @@ fn view_at<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, i
             let picture = picture.clone();
             let ground = theme::GROUND.into_rgba8();
             let shown = iced::widget::responsive(move |size| {
-                image(crate::crops::sunk(&picture, size.width.max(1.0), BACKDROP_HIGH, dim, [ground[0], ground[1], ground[2]])).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(BACKDROP_HIGH).opacity(k).into()
+                crate::media::picture(crate::crops::sunk(&picture, size.width.max(1.0), BACKDROP_HIGH, dim, [ground[0], ground[1], ground[2]])).content_fit(iced::ContentFit::Fill).width(Length::Fill).height(BACKDROP_HIGH).opacity(k).into()
             });
             layers.insert(0, column![container(shown).width(Length::Fill).height(BACKDROP_HIGH), Space::new().height(Length::Fill)].into());
         }

@@ -62,25 +62,33 @@ mod tests {
 }
 
 pub fn read(text: &str, beatmap: i64, revision: &str) -> Option<Details> {
-    let parsed = valid(text, beatmap, revision)?;
+    Some(describe(valid(text, beatmap, revision)?))
+}
+
+fn describe(parsed: dossier_beatmap::Beatmap) -> Details {
     let stars: BTreeMap<_, _> = [crate::pools::Mod::Nm, crate::pools::Mod::Hd, crate::pools::Mod::Hr, crate::pools::Mod::Dt].into_iter()
         .filter_map(|mods| {
             let stars = dossier_assay::attributes(&parsed, mods.applied()).star_rating;
             stars.is_finite().then(|| (mods.code().to_owned(), stars as f32))
         }).collect();
-    Some(Details {
+    Details {
         about: About { set: parsed.metadata.beatmapset_id, title: parsed.metadata.title, artist: parsed.metadata.artist,
             version: parsed.metadata.version, mapper: parsed.metadata.creator, stars: stars.get("NM").copied(), standard: true, ..Default::default() },
         stars,
-    })
+    }
 }
 
 pub fn load(beatmap: i64, revision: &str) -> Option<Details> {
+    load_map(beatmap, revision).map(describe)
+}
+
+pub(crate) fn load_map(beatmap: i64, revision: &str) -> Option<dossier_beatmap::Beatmap> {
+    if beatmap <= 0 { return None; }
     if !revision.is_empty() && (revision.len() != 32 || !revision.bytes().all(|b| b.is_ascii_hexdigit())) { return None; }
     let folder = crate::sources::own_root().join("cache").join("balance-maps");
     let path = folder.join(format!("{beatmap}-{}.osu", if revision.is_empty() { "latest" } else { revision }));
     if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Some(found) = read(&text, beatmap, revision) { return Some(found); }
+        if let Some(found) = valid(&text, beatmap, revision) { return Some(found); }
     }
     let client = crate::bot::client().ok()?;
     for address in [format!("https://osu.direct/api/osu/{beatmap}")] {
@@ -88,7 +96,7 @@ pub fn load(beatmap: i64, revision: &str) -> Option<Details> {
         if !response.status().is_success() { continue; }
         let mut text = String::new();
         if response.take(FILE_LIMIT + 1).read_to_string(&mut text).is_err() { continue; }
-        let Some(found) = read(&text, beatmap, revision) else { continue };
+        let Some(found) = valid(&text, beatmap, revision) else { continue };
         if std::fs::create_dir_all(&folder).is_ok() { let _ = std::fs::write(&path, text); }
         return Some(found);
     }

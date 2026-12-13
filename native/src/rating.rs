@@ -142,3 +142,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 }
+
+
+// A score's difficulty belongs to the map and the whole mod combination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StarKey(i64, u32);
+
+fn difficulty_bits(mods: &[String]) -> Option<u32> {
+    use dossier_replay::bits::*;
+    let mut bits = 0;
+    for name in mods {
+        bits |= match name.trim() {
+            "" | "NM" | "CL" | "NF" | "SO" | "PF" | "SD" | "V2" | "MR" => 0,
+            "HD" => HIDDEN,
+            "HR" => HARD_ROCK,
+            "DT" | "NC" => DOUBLE_TIME,
+            "HT" | "DC" => HALF_TIME,
+            "EZ" => EASY,
+            "FL" => FLASHLIGHT,
+            "TD" => TOUCH_DEVICE,
+            _ => return None,
+        };
+    }
+    Some(bits)
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct ScoreStars {
+    values: HashMap<StarKey, (Option<f32>, std::time::Instant)>,
+    pending: std::cell::RefCell<Vec<StarKey>>,
+    active: Option<StarKey>,
+}
+
+impl ScoreStars {
+    pub fn get(&self, map: i64, mods: &[String], nominal: Option<f32>) -> Option<f32> {
+        let bits = difficulty_bits(mods)?;
+        if bits == 0 && nominal.is_some_and(|sr| sr.is_finite() && sr > 0.) { return nominal; }
+        if map <= 0 { return None; }
+        let key = StarKey(map, bits);
+        if let Some(&(value, at)) = self.values.get(&key) {
+            if value.is_some() || at.elapsed().as_secs() < 60 { return value; }
+        }
+        let mut pending = self.pending.borrow_mut();
+        if self.active != Some(key) && pending.len() < 24 && !pending.contains(&key) {
+            pending.push(key);
+        }
+        None
+    }
+
+    pub fn next_job(&mut self) -> Option<StarKey> {
+        if self.active.is_some() { return None; }
+        self.active = self.pending.get_mut().pop();
+        self.active
+    }
+
+    pub fn finish(&mut self, key: StarKey, stars: Option<f32>) {
+        if self.active != Some(key) { return; }
+        self.active = None;
+        if self.values.len() >= 512 {
+            if let Some(old) = self.values.iter().min_by_key(|(_, (_, at))| *at).map(|(key, _)| *key) {
+                self.values.remove(&old);
+            }
+        }
+        self.values.insert(key, (stars, std::time::Instant::now()));
+    }
+}
+
+impl StarKey {
+    pub fn measure(self) -> Option<f32> {
+        let map = crate::desk::details::load_map(self.0, "")?;
+        self.on_map(&map)
+    }
+
+    fn on_map(self, map: &dossier_beatmap::Beatmap) -> Option<f32> {
+        let stars = dossier_assay::attributes(map, dossier_replay::Mods::new(self.1)).star_rating as f32;
+        (stars.is_finite() && stars > 0.).then_some(stars)
+    }
+}
+
+#[test]
+fn profile_stars_follow_the_combination_and_never_substitute_nomod() {
+    let map = dossier_beatmap::Beatmap::parse(include_str!("../../crates/dossier-assay/corpus/maps/1355247.osu")).unwrap();
+    let mut cache = ScoreStars::default();
+    let dt = ["HD".to_owned(), "DT".to_owned()];
+    let base = StarKey(1355247, 0).on_map(&map);
+    assert_eq!(cache.get(1355247, &[], base), base);
+    assert_eq!(cache.get(1355247, &dt, base), None);
+    let key = cache.next_job().unwrap();
+    let stars = key.on_map(&map);
+    assert!(stars > base);
+    cache.finish(key, stars);
+    assert_eq!(cache.get(1355247, &["NC".into(), "HD".into()], base), stars);
+    assert_eq!(cache.get(1355247, &["HR".into()], base), None);
+    assert_eq!(cache.get(1355247, &["DA".into()], base), None);
+    assert_ne!(cache.next_job().unwrap().on_map(&map), stars);
+}

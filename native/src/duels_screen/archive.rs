@@ -1,7 +1,7 @@
 use super::{bold, names, player_face, strong, words, Effect, Message as Parent, Running, FAINT, INK, LOST, MUTED, WON};
 use crate::button::button;
 use crate::duel_view::slot_tag;
-use crate::duels::{ArchivePage, ArchiveQuery, Client, Overview, Played, ResultSheet, Seat};
+use crate::duels::{ArchivePage, ArchiveQuery, Overview, Played, ResultSheet, Seat};
 use crate::glyphs::{glyph, Icon};
 use crate::lang::Words;
 use crate::{theme, ui};
@@ -32,7 +32,7 @@ pub struct State {
     overview: Option<Overview>,
     query: ArchiveQuery,
     tab: Tab,
-    expanded: Option<u32>,
+    first_visible: usize,
     covers: HashMap<i64, image::Handle>,
     fetching: HashSet<i64>,
     failed: HashSet<i64>,
@@ -49,9 +49,9 @@ pub enum Message {
     Loaded(ArchiveQuery, Result<ArchivePage, String>),
     Select(Running),
     Result(String, Result<ResultSheet, String>),
+    Scrolled(usize),
     Cover(i64, Option<image::Handle>),
     Tab(Tab),
-    Expand(u32),
 }
 
 impl State {
@@ -62,6 +62,7 @@ impl State {
         if self.query.before.is_none() {
             self.next = None;
             self.rows.clear();
+            self.first_visible = 0;
         }
         Some(Effect::ArchivePage(self.query.clone()))
     }
@@ -76,6 +77,7 @@ impl State {
                 return self.request(None);
             }
             Message::Back => {
+                self.first_visible = 0;
                 if self.from_home || self.selected.take().is_none() {
                     *self = Self::default();
                 }
@@ -89,6 +91,7 @@ impl State {
                 self.loading = true;
                 self.next = None;
                 self.rows.clear();
+                self.first_visible = 0;
                 self.error = None;
                 return Some(Effect::ArchiveSearch(self.query.name.clone()));
             }
@@ -119,7 +122,6 @@ impl State {
                     self.from_home = !self.browsing;
                 }
                 self.browsing = true;
-                self.expanded = None;
                 self.tab = Tab::Rounds;
                 let id = row.id.clone();
                 self.selected = Some((row, None));
@@ -133,7 +135,7 @@ impl State {
                     *result = Some(said);
                 }
             }
-            Message::Expand(n) => self.expanded = (self.expanded != Some(n)).then_some(n),
+            Message::Scrolled(first) => self.first_visible = first,
             Message::Tab(tab) => self.tab = tab,
             Message::Cover(id, handle) if self.fetching.remove(&id) => {
                 if let Some(handle) = handle {
@@ -156,8 +158,13 @@ impl State {
                     .flat_map(|r| r.pool.iter().filter_map(|e| e.beatmapset_id)),
             )
         });
+        // Keep the viewport warm across pagination, with a bounded look-ahead
+        // in both directions. The end of the last page may be far off screen.
+        let first = self.first_visible.min(self.rows.len());
+        let visible = self.rows[first..].iter().take(24)
+            .chain(self.rows[..first].iter().rev().take(12));
         let wanted: Vec<_> = detail
-            .chain(self.rows.iter().rev().take(30).filter_map(|r| r.cover_set))
+            .chain(visible.filter_map(|r| r.cover_set))
             .filter(|&id| id > 0)
             .collect();
         self.covers.retain(|id, _| wanted.contains(id));
@@ -204,6 +211,13 @@ struct Context<'a> {
     now: i64,
     viewer: Option<i64>,
     wide: f32,
+}
+
+pub(super) fn player_colour(p: &Seat) -> Color {
+    match p.side.as_deref() {
+        Some("A" | "B") => super::side_colour(p.side.as_deref()),
+        _ => INK,
+    }
 }
 
 fn label(p: &Seat) -> String {
@@ -289,22 +303,20 @@ impl Context<'_> {
 
     fn backdrop<'a>(&self, front: View<'a>, set: Option<i64>, radius: f32, hero: bool) -> View<'a> {
         let tone = iced::color!(0x181217);
-        match self.art(set) {
-            Some(pic) => ui::behind(
-                front,
-                ui::veiled_across(
-                    pic,
-                    radius,
-                    tone,
-                    if hero { (0.89, 0.993, 0.89) } else { (0.994, 0.92, 0.99) },
-                    true,
-                ),
-            ),
-            None => container(front).width(Length::Fill).style(plate(tone, radius)).into(),
+        let base = container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(plate(tone, radius));
+        // Cap the image itself so a clipped gradient can never expose a white banner.
+        if let Some(pic) = self.art(set) {
+            let cover = ui::inset_picture_seen(pic, radius, if hero { 0.16 } else { 0.115 });
+            ui::behind(front, iced::widget::stack![base, cover])
+        } else {
+            ui::behind(front, base)
         }
     }
 
-    fn player<'a>(&self, p: &Seat, hero: bool, right: bool) -> View<'a> {
+    fn player<'a>(&self, p: &Seat, hero: bool, right: bool, winner: Option<i64>) -> View<'a> {
         let compact = self.wide < 1130.;
         let name = label(p);
         let face = player_face(
@@ -334,16 +346,22 @@ impl Context<'_> {
                 16
             })
             .wrapping(text::Wrapping::None)
-            .color(ui::faded(INK))]
+            .color(ui::faded(player_colour(p)))]
         .spacing(3)
         .align_x(if right { Alignment::End } else { Alignment::Start });
+        if winner == Some(p.player) {
+            let gold = iced::color!(0xffd376);
+            let badge = row![glyph(Icon::Trophy, 15., gold), strong(self.w.t("archive-winner"), 13., gold)]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            info = info.push(container(badge).padding([3, 8]).style(plate(Color { a: 0.14, ..gold }, 7.)));
+        }
         if let Some(c) = &p.change {
             let diff = c.after - c.before;
-            let mut line = row![words(self.w.lang().group(c.before.max(0) as u64), 14., MUTED)].spacing(7);
-            if hero {
-                line = line
-                    .push(words(format!("→ {}", self.w.lang().group(c.after.max(0) as u64)), 14., MUTED))
-                    .push(strong(signed(diff), 14., tone(diff)));
+            let rating = self.w.lang().group(c.after.max(0) as u64);
+            let mut line = row![words(rating, 14., MUTED)].spacing(8).align_y(Alignment::Center);
+            if hero && diff != 0 {
+                line = line.push(strong(signed(diff), 14., tone(diff)));
             }
             info = info.push(line);
         }
@@ -382,9 +400,9 @@ impl Context<'_> {
         };
         let line = row![
             container(Space::new()).width(3).height(52).style(plate(tint, 2.)),
-            self.player(a, false, false),
+            self.player(a, false, false, None),
             container(bold(format!("{x} : {y}"), 23., INK)).center_x(if self.wide < 1130. { 62 } else { 80 }),
-            self.player(b, false, false),
+            self.player(b, false, false, None),
             container(meta).align_x(Alignment::End).width(106),
             words(time, 14., MUTED),
             glyph(Icon::Right, 17., MUTED)
@@ -414,13 +432,17 @@ impl Context<'_> {
     fn history<'a>(&self) -> View<'a> {
         let s = &self.state.archive;
         let w = self.w;
-        let head = row![
-            glyph(Icon::Swords, 22., INK),
-            bold(w.t("duels-history"), 28., INK),
-            ui::grow(),
-            ui::small_button(w.t("back"), Parent::Archive(Message::Back))
+        let title = row![
+            container(glyph(Icon::Swords, 26., INK)).center(32).padding(Padding::ZERO.top(3.)),
+            bold(w.t("duels-history"), 28., INK)
         ]
         .spacing(12)
+        .align_y(Alignment::Center);
+        let head = row![
+            ui::grow(),
+            title,
+            container(ui::small_button(w.t("back"), Parent::Archive(Message::Back))).align_right(Length::Fill)
+        ]
         .align_y(Alignment::Center);
         let mut tabs = row![].spacing(6);
         for (key, mode) in [
@@ -455,6 +477,8 @@ impl Context<'_> {
             list = list.push(words(w.t("duels-history-limited"), 14., MUTED));
         }
         let mut last = None;
+        let mut offsets = Vec::with_capacity(s.rows.len());
+        let mut top = 0.;
         for d in &s.rows {
             if let Some(at) = when(d, self.now) {
                 let day = w.days_back(at, self.now);
@@ -469,9 +493,12 @@ impl Context<'_> {
                         line = line.push(words(w.day(at, at + 86400), 14., MUTED));
                     }
                     list = list.push(container(line).padding(Padding::ZERO.top(5).bottom(3)));
+                    top += 38.;
                     last = Some(day);
                 }
             }
+            offsets.push(top);
+            top += 93.;
             list = list.push(self.game(d));
         }
         if s.loading {
@@ -485,9 +512,13 @@ impl Context<'_> {
         } else if s.rows.is_empty() {
             list = list.push(words(w.t("duels-finished-none"), 14., MUTED));
         }
+        let tracking = move |v: iced::widget::scrollable::Viewport| {
+            let at = offsets.partition_point(|&y| y <= v.absolute_offset().y).saturating_sub(1);
+            Parent::Archive(Message::Scrolled(at))
+        };
         let sidebar = self.overview();
         let body: View = if self.wide >= 965. {
-            let left = container(column![tools, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(14))
+            let left = container(column![tools, scrollable(list).on_scroll(tracking).direction(ui::hidden_bar()).height(Length::Fill)].spacing(14))
                 .padding(20)
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -503,7 +534,7 @@ impl Context<'_> {
             .into()
         } else {
             let left = panel(column![tools, list].spacing(14));
-            scrollable(column![left, sidebar].spacing(12))
+            scrollable(column![left, sidebar].spacing(12)).on_scroll(tracking)
                 .direction(ui::hidden_bar())
                 .height(Length::Fill)
                 .into()
@@ -516,13 +547,7 @@ impl Context<'_> {
         let stats = self.state.archive.overview.as_ref();
         let rating = stats.map(|o| o.rating).unwrap_or_else(|| self.state.me.as_ref()?.rating.rating);
         let points = stats.map(|o| o.points.as_slice()).unwrap_or_default();
-        let mut info = column![row![
-            strong(w.t("duels-rating"), 19., INK),
-            ui::grow(),
-            words("Glicko-2".into(), 14., MUTED)
-        ]
-        .align_y(Alignment::Center)]
-        .spacing(12);
+        let mut info = column![strong(w.t("duels-rating"), 19., INK)].spacing(12);
         if let Some(value) = rating {
             let mut line = row![bold(w.lang().group(value.max(0) as u64), 38., INK)]
                 .spacing(12)
@@ -544,19 +569,15 @@ impl Context<'_> {
                         words(w.t("archive-periods"), 13., MUTED)
                     ]);
             }
-        } else if let Some(me) = self.state.me.as_ref().filter(|m| m.rating.calibrating) {
-            info = info.push(strong(w.t("duels-calibration"), 21., INK)).push(words(
-                w.with(
-                    "duels-calibration-of",
-                    &[("played", me.rating.played.to_string()), ("needed", me.rating.needed.to_string())],
-                ),
-                15.,
-                MUTED,
-            ));
         } else {
             info = info.push(words("—".into(), 18., MUTED));
         }
-        let mut side = column![panel(info)].spacing(16);
+        let card = if let Some(me) = self.state.me.as_ref().filter(|m| rating.is_none() && m.rating.calibrating) {
+            panel(super::standing(w, Some(me), Space::new().into()))
+        } else {
+            panel(info)
+        };
+        let mut side = column![card].spacing(16);
         if let Some(o) = stats {
             let total = o.total;
             let lost = total.saturating_sub(o.won);
@@ -614,47 +635,30 @@ impl Context<'_> {
             w.t(if self.state.archive.from_home { "back" } else { "duels-history" }),
             Parent::Archive(Message::Back),
         );
-        let client = match d.client {
-            Some(Client::Lazer) => "lazer",
-            Some(Client::Stable) => "stable",
-            None => "",
-        };
-        let mode = match d.mode.as_str() {
-            "rated" => w.t("duels-rated"),
-            "direct" => w.t("duels-friendly"),
-            _ => String::new(),
-        };
-        let date = when(d, self.now).map(|t| w.compact_date(t, self.now)).unwrap_or_default();
-        let meta = [date, mode, client.into(), "BO5".into()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("   ·   ");
-        let mut page = column![row![back, ui::grow(), glyph(Icon::Calendar, 17., MUTED), words(meta, 14., MUTED)]
-            .spacing(10)
-            .align_y(Alignment::Center)]
-        .spacing(16);
+        let mut meta = row![].spacing(10).align_y(Alignment::Center);
+        if let Some(at) = when(d, self.now) {
+            let date = w.with("replay-when", &[("day", w.day(at, self.now)), ("time", w.clock(at))]);
+            meta = meta.push(glyph(Icon::Calendar, 16., MUTED)).push(words(date, 14., MUTED));
+        }
+        let header = row![back, ui::grow(), meta].align_y(Alignment::Center);
+        let mut page = column![header].spacing(16);
         let Some((a, b, x, y)) = ordered(d, self.viewer) else {
             return page.push(words(w.t("duels-history-no-rounds"), 14., MUTED)).into();
         };
-        let mut score = column![bold(format!("{x} : {y}"), 46., INK)].align_x(Alignment::Center);
-        if let Some(p) = d.winner.and_then(|id| d.players.iter().find(|p| p.player == id)) {
-            let mine = self.viewer == Some(a.player);
-            let won = p.player == a.player;
-            score = score.push(if mine {
-                strong(
-                    w.t(if won { "duels-won-title" } else { "duels-lost-title" }),
-                    15.,
-                    if won { WON } else { LOST },
-                )
-            } else {
-                strong(w.with("duels-history-winner", &[("name", label(p))]), 14., WON)
-            });
+        let mut score = column![bold(format!("{x} : {y}"), 46., INK)].spacing(8).align_x(Alignment::Center);
+        if let Some(Ok(sheet)) = result {
+            let mut progress = row![].spacing(5);
+            for r in &sheet.rounds {
+                let colour = [a, b].into_iter().find(|p| Some(p.player) == r.round.winner)
+                    .map(player_colour).unwrap_or(FAINT);
+                progress = progress.push(container(Space::new()).width(20).height(5).style(plate(colour, 3.)));
+            }
+            if !sheet.rounds.is_empty() { score = score.push(progress); }
         }
         let hero = row![
-            self.player(a, true, false),
+            self.player(a, true, false, d.winner),
             container(score).center_x(if self.wide < 900. { 140 } else { 228 }),
-            self.player(b, true, true)
+            self.player(b, true, true, d.winner)
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -688,10 +692,6 @@ impl Context<'_> {
                 ] {
                     tabs = tabs.push(chip(w.t(key), self.state.archive.tab == tab, Message::Tab(tab)));
                 }
-                let count = sheet.rounds.iter().filter(|r| !r.round.scores.is_empty()).count();
-                tabs = tabs
-                    .push(ui::grow())
-                    .push(words(w.with("archive-played", &[("count", count.to_string())]), 14., MUTED));
                 let body = match self.state.archive.tab {
                     Tab::Rounds => self.rounds(sheet, a, b),
                     Tab::Pool => self.pool(sheet, d),
@@ -712,14 +712,13 @@ impl Context<'_> {
             return panel(words(w.t("duels-history-no-rounds"), 15., MUTED));
         }
         let compact = self.wide < 920.;
-        let layout = |n: View<'a>, map: View<'a>, left: View<'a>, right: View<'a>, score: View<'a>, arrow: View<'a>| -> View<'a> {
+        let layout = |n: View<'a>, map: View<'a>, left: View<'a>, right: View<'a>, score: View<'a>| -> View<'a> {
             row![
-                container(n).width(24),
+                container(n).center_x(28),
                 container(map).width(Length::FillPortion(3)),
                 container(left).width(Length::FillPortion(2)),
                 container(right).width(Length::FillPortion(2)),
-                container(score).center_x(56),
-                container(arrow).width(18)
+                container(score).center_x(56)
             ]
             .spacing(if compact { 7 } else { 14 })
             .align_y(Alignment::Center)
@@ -729,10 +728,9 @@ impl Context<'_> {
         let mut lines = column![layout(
             words("№".into(), 14., MUTED),
             words(w.t("archive-map"), 14., MUTED),
-            clipped(label(a), 14., MUTED),
-            clipped(label(b), 14., MUTED),
-            words(w.t("archive-score"), 14., MUTED),
-            Space::new().into()
+            clipped(label(a), 14., player_colour(a)),
+            clipped(label(b), 14., player_colour(b)),
+            words(w.t("archive-score"), 14., MUTED)
         )]
         .spacing(8);
         let (mut x, mut y) = (0, 0);
@@ -748,7 +746,7 @@ impl Context<'_> {
             if let Some(pic) = self.art(entry.and_then(|e| e.beatmapset_id)).filter(|_| !compact) {
                 map = map.push(ui::behind(
                     container(badge).padding(4).width(92).height(55).align_y(Alignment::End),
-                    image(pic)
+                    crate::media::picture(pic)
                         .content_fit(iced::ContentFit::Cover)
                         .width(Length::Fill)
                         .height(Length::Fill)
@@ -758,7 +756,12 @@ impl Context<'_> {
             } else {
                 map = map.push(badge);
             }
-            let mut song = column![clipped(title, 15., INK)].spacing(4);
+            let tint = [a, b]
+                .into_iter()
+                .find(|p| Some(p.player) == round.picked_by)
+                .map(player_colour)
+                .unwrap_or(INK);
+            let mut song = column![clipped(title, 15., tint)].spacing(4);
             if let Some(artist) = entry.and_then(|e| e.artist.clone()) {
                 song = song.push(clipped(artist, 13., MUTED));
             }
@@ -775,69 +778,53 @@ impl Context<'_> {
                 if let Some(combo) = v.combo {
                     parts.push(format!("{}×", w.lang().group(combo.max(0) as u64)));
                 }
-                column![
-                    strong(
-                        w.lang().group(v.score.max(0) as u64),
-                        17.,
-                        if round.winner == Some(p.player) { WON } else { INK }
-                    ),
-                    words(parts.join("  ·  "), 13., MUTED)
-                ]
-                .spacing(4)
-                .into()
+                if let Some(misses) = v.misses {
+                    parts.push(format!("×{misses}"));
+                }
+                let won = round.winner == Some(p.player);
+                let tint = player_colour(p);
+                let mut head = row![strong(w.lang().group(v.score.max(0) as u64), 17., if won { tint } else { INK })]
+                    .spacing(6).align_y(Alignment::Center);
+                if won { head = head.push(glyph(Icon::Trophy, 14., tint)); }
+                let mut block = column![head, clipped(parts.join("   "), 13., MUTED)].spacing(4);
+                if let Some(map) = entry {
+                    let mods = if v.mods.is_empty() { &map.mods } else { &v.mods };
+                    let mut extra = row![].spacing(5).align_y(Alignment::Center);
+                    let codes = mods.iter().filter(|m| !matches!(m.as_str(), "NM" | "CL")).cloned().collect::<Vec<_>>().join("");
+                    if !codes.is_empty() { extra = extra.push(strong(codes, 12., tint)); }
+                    // The archive stores the difficulty of the pool combination.
+                    // A player's different free-mod choice needs a fresh calculation.
+                    let stars = if mods == &map.mods && map.stars.is_some() {
+                        map.stars
+                    } else {
+                        self.state.score_stars.get(map.beatmap_id, mods, None)
+                    };
+                    if let Some(sr) = stars.filter(|v| *v > 0.) {
+                        extra = extra.push(crate::dossier::star_pill(w.decimal(sr.into(), 2), sr, 11.));
+                    }
+                    block = block.push(extra);
+                }
+                block.into()
             };
             x += u32::from(round.winner == Some(a.player));
             y += u32::from(round.winner == Some(b.player));
-            let open = self.state.archive.expanded == Some(round.ordinal);
             let line = layout(
                 words(round.ordinal.to_string(), 14., MUTED),
                 map.into(),
                 value(a),
                 value(b),
                 bold(format!("{x} : {y}"), 19., INK),
-                glyph(if open { Icon::Chevron } else { Icon::Right }, 17., MUTED),
             );
-            lines = lines.push(
-                button(container(line).center_y(82).width(Length::Fill))
-                    .width(Length::Fill)
-                    .padding(0)
-                    .style(ui::button_faded(theme::quiet))
-                    .on_press(Parent::Archive(Message::Expand(round.ordinal))),
-            );
-            if open {
-                let picker = [a, b]
-                    .into_iter()
-                    .find(|p| Some(p.player) == round.picked_by)
-                    .map(label)
-                    .unwrap_or_else(|| "—".into());
-                let more = |p: &Seat| {
-                    let misses = played(p)
-                        .and_then(|v| v.misses)
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "—".into());
-                    let mods = played(p)
-                        .map(|v| &v.mods)
-                        .filter(|v| !v.is_empty())
-                        .or_else(|| entry.map(|e| &e.mods))
-                        .map(|m| m.join(" "))
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "—".into());
-                    clipped(format!("{}  {}  ·  {}", w.t("archive-misses"), misses, mods), 13., INK)
-                };
-                let head = format!("{}   {}", w.t("archive-picker"), picker);
-                let mut extra = column![clipped(head, 14., MUTED)].spacing(4);
-                if let Some(v) = entry.and_then(|e| e.version.as_ref()) {
-                    extra = extra.push(clipped(v.clone(), 13., MUTED));
+            let mut card = column![line].spacing(2);
+            if let (Some(left), Some(right)) = (played(a), played(b)) {
+                let total = left.score.max(0) as f64 + right.score.max(0) as f64;
+                if total > 0. {
+                    let share = (1000. * left.score.max(0) as f64 / total).round() as u32;
+                    card = card.push(container(bar(share, 1000, player_colour(a), player_colour(b)))
+                        .padding(Padding::ZERO.left(14).right(14).bottom(10)));
                 }
-                lines = lines.push(layout(
-                    Space::new().into(),
-                    extra.into(),
-                    more(a),
-                    more(b),
-                    Space::new().into(),
-                    Space::new().into(),
-                ));
             }
+            lines = lines.push(container(card).width(Length::Fill).style(plate(super::ROW, 10.)));
         }
         panel(lines)
     }
@@ -851,47 +838,58 @@ impl Context<'_> {
         for chunk in sheet.pool.chunks(cols) {
             let mut line = row![].spacing(12);
             for e in chunk {
-                let status = if let Some(id) = e.banned_by {
-                    let who = d.players.iter().find(|p| p.player == id).map(label).unwrap_or_default();
-                    format!("{} · {who}", self.w.t("duels-ban"))
-                } else if let Some(r) = sheet.rounds.iter().find(|r| r.round.slot == e.slot) {
-                    self.w.with("duels-caption-round", &[("round", r.round.ordinal.to_string())])
+                let round = sheet.rounds.iter().map(|r| &r.round).find(|r| r.slot == e.slot);
+                let actor = e
+                    .banned_by
+                    .or_else(|| round?.picked_by)
+                    .and_then(|id| d.players.iter().find(|p| p.player == id));
+                let tint = actor.map(player_colour).unwrap_or(MUTED);
+                let (icon, action) = if e.banned_by.is_some() {
+                    (Icon::Ban, self.w.t("duels-ban"))
+                } else if actor.is_some() {
+                    (Icon::Check, self.w.t("duels-pick"))
+                } else if let Some(r) = round {
+                    (
+                        Icon::Swords,
+                        self.w.with("duels-caption-round", &[("round", r.ordinal.to_string())]),
+                    )
                 } else {
-                    self.w.t("archive-unused")
+                    (Icon::Clock, self.w.t("archive-unused"))
                 };
-                let stars = e
+                let mut status = row![glyph(icon, 15., tint), strong(action, 13., tint)]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                if let Some(player) = actor {
+                    status = status.push(clipped(label(player), 13., tint));
+                }
+                let stars: View = e
                     .stars
-                    .map(|v| format!("★ {}", self.w.decimal(f64::from(v), 2)))
-                    .unwrap_or_default();
+                    .filter(|v| *v > 0.)
+                    .map(|v| crate::dossier::star_pill(self.w.decimal(v.into(), 2), v, 13.))
+                    .unwrap_or_else(|| Space::new().into());
                 let content = column![
-                    row![slot_tag(&e.slot), ui::grow(), strong(stars, 14., INK)],
+                    row![slot_tag(&e.slot), ui::grow(), stars],
                     ui::grow_tall(),
-                    clipped(e.title.clone().unwrap_or_else(|| e.slot.clone()), 17., INK),
+                    clipped(
+                        e.title.clone().unwrap_or_else(|| e.slot.clone()),
+                        17.,
+                        if e.banned_by.is_none() && actor.is_some() { tint } else { INK }
+                    ),
                     clipped(
                         [e.artist.clone(), e.version.clone()]
                             .into_iter()
                             .flatten()
                             .collect::<Vec<_>>()
-                            .join(" · "),
+                            .join(" — "),
                         13.,
                         MUTED
                     ),
-                    words(
-                        status,
-                        14.,
-                        if e.banned_by.is_some() {
-                            LOST
-                        } else if e.used {
-                            WON
-                        } else {
-                            MUTED
-                        }
-                    )
+                    container(status).padding([4, 8]).style(plate(iced::color!(0x110e15), 7.))
                 ]
                 .spacing(4);
                 let tile = container(content).padding(15).height(158).width(Length::Fill);
                 line = line.push(if let Some(h) = self.art(e.beatmapset_id) {
-                    ui::behind(tile, ui::veiled(h, 13., theme::GROUND, 0.42, 0.69, 0.96))
+                    ui::behind(tile, ui::veiled(h, 13., theme::GROUND, 0.56, 0.87, 0.99))
                 } else {
                     tile.style(super::slab_faded()).into()
                 });
@@ -905,7 +903,9 @@ impl Context<'_> {
     }
 
     fn stats<'a>(&self, sheet: &ResultSheet, a: &Seat, b: &Seat, x: u32, y: u32) -> View<'a> {
-        let mut table = column![].spacing(8);
+        if sheet.rounds.is_empty() {
+            return panel(words(self.w.t("duels-history-no-rounds"), 15., MUTED));
+        }
         let values = |seat: &Seat, wins: u32| {
             let scores: Vec<_> = sheet
                 .rounds
@@ -916,47 +916,162 @@ impl Context<'_> {
             let missed: Option<u64> = scores.iter().map(|s| s.misses.map(u64::from)).sum();
             let complete = !scores.is_empty() && scores.len() == sheet.rounds.len();
             let fmt = |s: Option<String>| s.filter(|_| complete).unwrap_or_else(|| "—".into());
-            [
-                label(seat),
-                wins.to_string(),
-                fmt(acc
-                    .filter(|v| !v.is_empty())
-                    .map(|v| self.w.percent(v.iter().sum::<f64>() / v.len() as f64))),
-                fmt(scores
+            let picked = |own: bool| {
+                let picks: Vec<_> = sheet
+                    .rounds
                     .iter()
-                    .map(|s| s.combo)
-                    .collect::<Option<Vec<_>>>()
-                    .and_then(|v| v.into_iter().max())
-                    .map(|n| format!("{n}×"))),
-                fmt(missed.map(|n| n.to_string())),
-                fmt(Some(self.w.lang().group(scores.iter().map(|s| s.score.max(0) as u64).sum()))),
-            ]
+                    .map(|r| &r.round)
+                    .filter(|r| {
+                        r.picked_by
+                            == Some(if own {
+                                seat.player
+                            } else if seat.player == a.player {
+                                b.player
+                            } else {
+                                a.player
+                            })
+                            && r.winner.is_some()
+                    })
+                    .collect();
+                if picks.is_empty() {
+                    return "—".into();
+                }
+                format!(
+                    "{} / {}",
+                    picks.iter().filter(|r| r.winner == Some(seat.player)).count(),
+                    picks.len()
+                )
+            };
+            let sum: u64 = scores.iter().map(|s| s.score.max(0) as u64).sum();
+            let average = acc.as_ref().filter(|v| !v.is_empty()).map(|v| v.iter().sum::<f64>() / v.len() as f64);
+            let combo = scores.iter().map(|s| s.combo).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().max());
+            let peak = acc.as_ref().and_then(|v| v.iter().copied().reduce(f64::max));
+            let best = scores.iter().map(|s| s.score.max(0) as u64).max();
+            let mean = sum.checked_div(scores.len() as u64);
+            let total = fmt(Some(self.w.lang().group(sum)));
+            let metrics = [
+                (fmt(average.map(|v| self.w.percent(v))), average),
+                (fmt(peak.map(|v| self.w.percent(v))), peak),
+                (fmt(combo.map(|n| format!("{n}×"))), combo.map(|v| v as f64)),
+                (fmt(missed.map(|n| n.to_string())), missed.map(|v| v as f64)),
+                (fmt(mean.map(|v| self.w.lang().group(v))), mean.map(|v| v as f64)),
+                (fmt(best.map(|v| self.w.lang().group(v))), best.map(|v| v as f64)),
+                (wins.to_string(), Some(wins as f64)),
+                (picked(true), None),
+                (picked(false), None),
+            ];
+            (total, metrics)
         };
-        let left = values(a, x);
-        let right = values(b, y);
-        for (i, key) in [
-            "archive-stats",
-            "duels-won",
-            "archive-accuracy",
-            "archive-combo",
-            "archive-misses",
-            "archive-total",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let cell = |s: String, c| container(strong(s, 16., c)).center_x(Length::Fill);
-            table = table.push(
-                container(row![
-                    cell(left[i].clone(), INK),
-                    cell(self.w.t(key), MUTED),
-                    cell(right[i].clone(), INK)
-                ])
-                .padding(16)
-                .style(plate(super::ROW, 10.)),
-            );
+        let (left_total, left) = values(a, x);
+        let (right_total, right) = values(b, y);
+        let colours = [player_colour(a), player_colour(b)];
+        let heading = |icon, key| row![glyph(icon, 19., MUTED), strong(self.w.t(key), 18., INK)]
+            .spacing(10).align_y(Alignment::Center);
+        let summary = |seat: &Seat, total: String| {
+            let colour = player_colour(seat);
+            column![clipped(label(seat), 14., colour), strong(total, 25., INK)]
+                .spacing(4).width(Length::Fill)
+        };
+        let mut chart = column![
+            heading(Icon::Chart, "archive-by-round"),
+            row![summary(a, left_total), summary(b, right_total)].spacing(16)
+        ].spacing(16);
+        let scores = round_scores(sheet, [a.player, b.player]);
+        let max_cols = if self.wide < 520. { 4 } else { 6 };
+        for (points, rounds) in scores.chunks(max_cols).zip(sheet.rounds.chunks(max_cols)) {
+            let mut labels = row![];
+            for round in rounds {
+                labels = labels.push(container(slot_tag(&round.round.slot)).center_x(Length::Fill));
+            }
+            chart = chart.push(column![
+                canvas::Canvas::new(ScoreChart { points: points.to_vec(), colours, alpha: ui::fade() })
+                    .width(Length::Fill).height(198),
+                labels
+            ].spacing(8));
         }
-        panel(table)
+        let chart = panel(chart);
+        let mut table = column![heading(Icon::Compare, "archive-compare")].spacing(12);
+        for (i, key) in ["archive-accuracy", "archive-peak", "archive-combo", "archive-misses",
+            "archive-average", "archive-best", "duels-won", "archive-own", "archive-away"].iter().enumerate() {
+            let (l, r) = (&left[i], &right[i]);
+            let lead = l.1.zip(r.1).filter(|_| l.0 != r.0 && l.0 != "—" && r.0 != "—")
+                .and_then(|(l, r)| if l == r { None } else { Some(usize::from((l < r) != (*key == "archive-misses"))) });
+            let tint = |n| if lead == Some(n) { colours[n] } else { INK };
+            if i == 4 || i == 6 {
+                table = table.push(container(Space::new()).height(1).width(Length::Fill)
+                    .style(plate(Color { a: 0.08, ..INK }, 0.)));
+            }
+            table = table.push(row![
+                container(strong(l.0.clone(), 16., tint(0))).width(Length::Fill),
+                container(words(self.w.t(key), 14., MUTED)).center_x(Length::FillPortion(2)),
+                container(strong(r.0.clone(), 16., tint(1))).width(Length::Fill).align_x(Alignment::End)
+            ].align_y(Alignment::Center));
+        }
+        let table = panel(table);
+        if self.wide >= 930. {
+            row![container(chart).width(Length::FillPortion(11)), container(table).width(Length::FillPortion(10))]
+                .spacing(16).into()
+        } else {
+            column![chart, table].spacing(16).into()
+        }
+    }
+}
+
+fn round_scores(sheet: &ResultSheet, ids: [i64; 2]) -> Vec<[Option<i64>; 2]> {
+    let keys = ids.map(|id| id.to_string());
+    sheet.rounds.iter().map(|r| {
+        std::array::from_fn(|i| r.round.scores.get(&keys[i]).map(|s| s.score.max(0)))
+    }).collect()
+}
+
+struct ScoreChart {
+    points: Vec<[Option<i64>; 2]>,
+    colours: [Color; 2],
+    alpha: f32,
+}
+
+impl canvas::Program<Parent> for ScoreChart {
+    type State = ();
+    fn draw(&self, _: &(), renderer: &iced::Renderer, _: &iced::Theme, bounds: iced::Rectangle,
+        _: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let values = self.points.iter().flatten().flatten();
+        let Some(&min) = values.clone().min() else { return vec![] };
+        let max = *values.max().unwrap_or(&min);
+        let span = (max - min).max(10_000) as f32;
+        let step = bounds.width / self.points.len() as f32;
+        let y = |v: i64| bounds.height * 0.5 - ((v - min) as f32 - (max - min) as f32 * 0.5)
+            * (bounds.height - 60.) / span;
+        for i in 0..=4 {
+            let h = 8. + (bounds.height - 16.) * i as f32 / 4.;
+            frame.stroke(&canvas::Path::line(Point::new(0., h), Point::new(bounds.width, h)),
+                canvas::Stroke::default().with_color(Color { a: 0.07 * self.alpha, ..INK }));
+        }
+        for side in 0..2 {
+            let colour = Color { a: self.alpha, ..self.colours[side] };
+            let mut prev = None;
+            for (at, scores) in self.points.iter().enumerate() {
+                let Some(v) = scores[side] else { prev = None; continue };
+                let point = Point::new((at as f32 + 0.5) * step, y(v));
+                if let Some(start) = prev {
+                    frame.stroke(&canvas::Path::line(start, point),
+                        canvas::Stroke::default().with_color(colour).with_width(2.5));
+                }
+                prev = Some(point);
+                frame.fill(&canvas::Path::circle(point, 5.), Color { a: self.alpha, ..theme::GROUND });
+                frame.fill(&canvas::Path::circle(point, 3.5), colour);
+                let above = scores[1-side].map_or(side == 0, |other| v > other || (v == other && side == 0));
+                frame.fill_text(canvas::Text {
+                    content: if step < 78. && v >= 1000 { format!("{:.1}k", v as f64 / 1000.) } else { v.to_string() },
+                    position: Point::new(point.x, point.y + if above { -16. } else { 16. }),
+                    color: colour, size: 13.into(), font: theme::SANS_SEMI,
+                    align_x: iced::alignment::Horizontal::Center.into(),
+                    align_y: iced::alignment::Vertical::Center,
+                    ..Default::default()
+                });
+            }
+        }
+        vec![frame.into_geometry()]
     }
 }
 
@@ -1057,6 +1172,38 @@ pub(super) fn match_row<'a>(w: &Words, duel: &Running, when: String) -> Element<
 mod tests {
     use super::*;
     #[test]
+    fn chart_preserves_missing_scores_and_the_viewers_side() {
+        use crate::duels::RecordedRound;
+        let mut first = RecordedRound { round: Default::default(), title: None };
+        first.round.scores.insert("7".into(), Played { score: 0, ..Default::default() });
+        let mut second = RecordedRound { round: Default::default(), title: None };
+        second.round.scores.insert("8".into(), Played { score: 42, ..Default::default() });
+        second.round.scores.insert("7".into(), Played { score: 36, ..Default::default() });
+        let sheet = ResultSheet { rounds: vec![first, second], ..Default::default() };
+        assert_eq!(round_scores(&sheet, [8, 7]), [[None, Some(0)], [Some(42), Some(36)]]);
+    }
+
+    #[test]
+    fn covers_follow_the_viewport_across_pages_and_back() {
+        let mut state = State::default();
+        state.rows = (1..=90).map(|id| Running { cover_set: Some(id), ..Default::default() }).collect();
+        let mut effects = vec![];
+        state.fetch_covers(&HashMap::new(), &mut effects);
+        assert!(effects.contains(&Effect::ArchiveCover(1)));
+        assert_eq!(effects.len(), 4);
+        state.fetching.clear();
+        effects.clear();
+        state.update(Message::Scrolled(70));
+        state.fetch_covers(&HashMap::new(), &mut effects);
+        assert!(effects.contains(&Effect::ArchiveCover(71)));
+        state.fetching.clear();
+        effects.clear();
+        state.update(Message::Scrolled(0));
+        state.fetch_covers(&HashMap::new(), &mut effects);
+        assert!(effects.contains(&Effect::ArchiveCover(1)));
+    }
+
+    #[test]
     fn selecting_a_recent_duel_opens_a_browsable_history() {
         let mut state = State::default();
         let row = Running {
@@ -1137,6 +1284,29 @@ mod tests {
     }
 
     #[test]
+    fn archived_colours_follow_the_recorded_side_even_when_the_viewer_moves_left() {
+        let duel = Running {
+            players: vec![
+                Seat {
+                    player: 1,
+                    side: Some("A".into()),
+                    ..Default::default()
+                },
+                Seat {
+                    player: 2,
+                    side: Some("B".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (left, right, _, _) = ordered(&duel, Some(2)).unwrap();
+        assert_eq!(player_colour(left), super::super::SIDE_B);
+        assert_eq!(player_colour(right), super::super::SIDE_A);
+        assert_eq!(player_colour(&Seat::default()), INK);
+    }
+
+    #[test]
     fn viewer_on_side_b_keeps_their_own_score() {
         let mut duel = Running::default();
         duel.players = vec![
@@ -1156,15 +1326,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_rounds_can_be_expanded_without_pool_data() {
+    fn legacy_rounds_work_without_pool_data() {
         let sheet: ResultSheet = serde_json::from_str(r#"{"rounds":[{"ordinal":1,"slot":"NM1","scores":{"1":{"score":300}}}]}"#).unwrap();
         assert!(sheet.pool.is_empty() && sheet.duel.is_none());
         assert_eq!(sheet.rounds[0].round.scores["1"].misses, None);
         let mut state = State::default();
-        state.update(Message::Expand(1));
-        assert_eq!(state.expanded, Some(1));
-        state.update(Message::Expand(1));
-        assert_eq!(state.expanded, None);
         state.update(Message::Tab(Tab::Stats));
         state.update(Message::Select(Default::default()));
         assert_eq!(state.tab, Tab::Rounds);

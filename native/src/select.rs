@@ -1,5 +1,5 @@
 use crate::button::{self, button};
-use iced::widget::{canvas, column, container, image, mouse_area, row, stack, text, text_input, Space};
+use iced::widget::{canvas, column, container, mouse_area, row, stack, text, text_input, Space};
 use iced::{mouse, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
 
 use super::{Main, Message, Overlay};
@@ -764,7 +764,7 @@ impl Main {
         let shown = cover.map_or(1.0, |hash| self.cover_shown(hash));
         let picture: Element<'_, Message> = match (shaded, cover.and_then(|hash| self.thumbs.get(hash))) {
             (Some(frame), _) => crate::film::show_cover(&frame, ui::fade() * shown, 11.0, CARD, HEAD_FLOOR),
-            (None, Some(handle)) => image(handle.clone())
+            (None, Some(handle)) => crate::media::picture(handle.clone())
                 .content_fit(ContentFit::Cover)
                 .width(Length::Fill)
                 .height(height)
@@ -940,7 +940,7 @@ impl Main {
 
     fn player_face<'a>(&'a self, player: &str, side: f32) -> Element<'a, Message> {
         match self.shared_avatar(player).and_then(|avatar| self.news_pictures.get(avatar)) {
-            Some(picture) => image(crate::crops::circle(picture)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
+            Some(picture) => iced::widget::image(crate::crops::circle(picture)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
             None => {
                 let initial = player.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
                 ui::disc(&initial, false, side)
@@ -990,7 +990,7 @@ impl Main {
             }
             None if before.is_some() && self.live.as_ref().is_some_and(|live| live.for_path == entry.path) => behind(0.0),
             None => match self.scenes.get(&entry.map_hash) {
-                Some(handle) => image(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).border_radius(theme::CARD_RADIUS).opacity(ui::fade() * 0.35 * self.scene_shown(&entry.map_hash)).into(),
+                Some(handle) => crate::media::picture(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).border_radius(theme::CARD_RADIUS).opacity(ui::fade() * 0.35 * self.scene_shown(&entry.map_hash)).into(),
                 None => Space::new().width(Length::Fill).height(Length::Fill).into(),
             },
         };

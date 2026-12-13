@@ -165,7 +165,8 @@ fn board_table<'a>(ground: &Ground<'a>, board: &'a wire::MapBoard, chosen: i64) 
     for said in &board.rows {
         lines = lines.push(board_line(ground, said, board.by_score(), said.who == chosen));
     }
-    edged(scrollable(lines).direction(ui::hidden_bar()).height(board_high(board.rows.len())).width(Length::Fill))
+    let table = scrollable(lines).direction(ui::hidden_bar()).height(board_high(board.rows.len())).width(Length::Fill);
+    crate::glide::brim(table).on(theme::SLAB_SOLID).bottom().high(LINE / 3.0).into()
 }
 
 fn cover_back<'a>(ground: &Ground<'a>, scored: &Scored) -> Element<'a, Message> {
@@ -256,7 +257,11 @@ pub(crate) fn score<'a>(ground: &Ground<'a>, scored: &'a Scored) -> Element<'a, 
         titles = titles.push(text(artist).font(theme::SANS).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(SOFT_INK)));
     }
     let mut facts = row![].spacing(12).align_y(iced::Center);
-    if let Some(stars) = scored.map.stars.or(scored.play.stars) {
+    let (mods, nominal) = match picked {
+        Some(row) => (&row.play.mods, row.play.map.stars),
+        None => (&scored.play.mods, scored.play.stars.or(scored.map.stars)),
+    };
+    if let Some(stars) = ground.duels.score_stars.get(scored.map.beatmap.unwrap_or_default() as i64, mods, nominal) {
         facts = facts.push(crate::dossier::star_pill(screen::decimal(w, stars, 2), stars, 12.0));
     }
     if let Some(creator) = about.map(|about| about.map.creator.clone()).filter(|creator| !creator.is_empty()) {
@@ -335,6 +340,7 @@ pub(crate) fn score<'a>(ground: &Ground<'a>, scored: &'a Scored) -> Element<'a, 
         body = body.push(container(ui::primary(w.t("score-open-map"), Some(Message::Open(format!("https://osu.ppy.sh/b/{beatmap}"))))).padding(Padding::ZERO.top(6.0)));
     }
     let rolled = scrollable(container(body).padding(Padding { top: 0.0, right: SIDE, bottom: 22.0, left: SIDE })).direction(ui::hidden_bar()).height(Length::Shrink);
+    let rolled = crate::glide::brim(rolled).on(theme::SLAB_SOLID).high(EDGE);
     container(column![top, rolled]).width(Length::Fill).into()
 }
 

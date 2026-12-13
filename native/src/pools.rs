@@ -310,7 +310,7 @@ impl Backdrop {
     pub const MOST_BYTES: u64 = 8 * 1024 * 1024;
 
     pub fn of(from: BackdropFrom) -> Backdrop {
-        Backdrop { from, dim: 60, blur: true, on_card: true }
+        Backdrop { from, dim: 60, blur: false, on_card: true }
     }
 }
 

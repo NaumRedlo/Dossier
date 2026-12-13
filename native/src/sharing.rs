@@ -905,7 +905,7 @@ impl Main {
     fn face<'a>(&'a self, face: Option<&Face>, side: f32) -> Element<'a, Outer> {
         let name = face.map_or("", |face| face.name.as_str());
         match face.and_then(|face| self.news_pictures.get(&face.avatar)) {
-            Some(handle) => image(crate::crops::circle(handle)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
+            Some(handle) => iced::widget::image(crate::crops::circle(handle)).content_fit(ContentFit::Cover).width(side).height(side).opacity(ui::fade()).into(),
             None => ui::disc(&first_letter(name), false, side),
         }
     }
@@ -947,7 +947,7 @@ impl Main {
         let w = &self.words;
         let chosen = self.sharing.open == Some(got.id);
         let picture: Element<'_, Outer> = match self.received_still(got) {
-            Some(handle) => image(handle.clone())
+            Some(handle) => crate::media::picture(handle.clone())
                 .content_fit(ContentFit::Cover)
                 .width(VIDEO_THUMB.0 as f32)
                 .height(VIDEO_THUMB.1 as f32)
@@ -1047,7 +1047,7 @@ impl Main {
         let screen_h = (room_w * 9.0 / 16.0).min(room_h).floor();
         let screen_w = (screen_h * 16.0 / 9.0).min(room_w).floor();
         let picture: Element<'_, Outer> = match self.received_still(got) {
-            Some(handle) => image(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).opacity(0.35 * ui::fade()).border_radius(round).into(),
+            Some(handle) => crate::media::picture(handle.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).opacity(0.35 * ui::fade()).border_radius(round).into(),
             None => Space::new().width(Length::Fill).height(Length::Fill).into(),
         };
         let getting = self.sharing.getting.as_ref().filter(|getting| getting.id == got.id);

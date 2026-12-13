@@ -38,6 +38,7 @@ pub fn width_of<K: PartialEq>(lanes: &[Lane<K>], key: K) -> Option<f32> {
 
 pub struct Lanes<'a, Message, K> {
     pieces: Vec<(K, Element<'a, Message>)>,
+    inset: f32,
     plan: Box<dyn Fn(f32) -> Vec<Lane<K>> + 'a>,
     spacing: f32,
     top: f32,
@@ -45,10 +46,16 @@ pub struct Lanes<'a, Message, K> {
 }
 
 pub fn lanes<'a, Message: 'a, K: Copy + Eq + Hash + 'static>(pieces: Vec<(K, Element<'a, Message>)>, plan: impl Fn(f32) -> Vec<Lane<K>> + 'a) -> Lanes<'a, Message, K> {
-    Lanes { pieces, plan: Box::new(plan), spacing: 12.0, top: 0.0, bottom: 0.0 }
+    Lanes { pieces, inset: 0., plan: Box::new(plan), spacing: 12.0, top: 0.0, bottom: 0.0 }
 }
 
 impl<'a, Message, K> Lanes<'a, Message, K> {
+    /// Move tile centres with the parent frame without scaling their glyphs.
+    pub fn frame_scale(mut self, scale: f32) -> Self {
+        self.inset = 1.0 - scale;
+        self
+    }
+
     pub fn spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing;
         self
@@ -357,7 +364,12 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
                 let Some(shown) = state.shown(key) else {
                     continue;
                 };
-                let by = shown + origin - place.bounds().position();
+                let mut by = shown + origin - place.bounds().position();
+                if self.inset > 0. {
+                    let center = place.bounds().center() + by;
+                    let shift = (bounds.center() - center) * self.inset;
+                    by += Vector::new(shift.x.round(), shift.y.round());
+                }
                 let moved = Transformation::translate(by.x, by.y);
                 renderer.with_transformation(moved, |renderer| {
                     piece.as_widget().draw(&tree.children[index], renderer, theme, style, place, shifted(inside, by), &(clip * moved.inverse()));

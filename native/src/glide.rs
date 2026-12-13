@@ -518,7 +518,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Brim<'_, Message> {
         let state = tree.state.downcast_ref::<BrimState>();
         let high = self.high.min(bounds.height);
         if self.top {
-            draw_edge(renderer, Rectangle { height: high, ..bounds }, self.colour, brim_strength(state.under) * self.fade, false);
+            // Cover the rounding seam between the scroll clip and the gradient at fractional scales.
+            let edge = Rectangle { y: bounds.y - 1.0, height: high + 1.0, ..bounds };
+            draw_edge(renderer, edge, self.colour, brim_strength(state.under) * self.fade, false);
         }
         if self.foot {
             draw_edge(renderer, Rectangle { y: bounds.y + bounds.height - high, height: high + 1.0, ..bounds }, self.colour, brim_strength(state.ahead) * self.fade, true);

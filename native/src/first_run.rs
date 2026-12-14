@@ -449,10 +449,6 @@ impl FirstRun {
         self.checks.iter().filter(|(_, o)| o.is_some()).count() as u64
     }
 
-    fn checks_passed(&self) -> u64 {
-        self.checks.iter().filter(|(_, o)| matches!(o, Some(Outcome::Passed(_)))).count() as u64
-    }
-
     fn checks_failed(&self) -> Vec<Check> {
         self.checks
             .iter()
@@ -477,13 +473,12 @@ impl FirstRun {
 
     pub fn view(&self) -> Element<'_, Message> {
         let w = &self.words;
-        let breath = self.breath();
         let (head_sign, head_words, head_count) = match self.step {
             Step::Checks if self.all_checked() && self.checks_failed().is_empty() => {
-                (Sign::settled(Glyph::Tick), w.t("everything-works"), w.of(self.checks_passed(), CHECKS.len() as u64))
+                (Sign::settled(Glyph::Tick), w.t("everything-works"), String::new())
             }
-            Step::Checks => (Sign::breathing(breath), w.t("checking"), w.of(self.checks_done(), CHECKS.len() as u64)),
-            step => (Sign::settled(Glyph::Pending), w.t("setting-up"), w.of(step.number(), STEPS)),
+            Step::Checks => (Sign::settled(Glyph::None), w.t("checking"), w.of(self.checks_done(), CHECKS.len() as u64)),
+            step => (Sign::settled(Glyph::None), w.t("setting-up"), w.of(step.number(), STEPS)),
         };
         let k = self.reveal.interpolate(0.0, 1.0, self.now);
         let card = match self.step {
@@ -501,14 +496,21 @@ impl FirstRun {
             card,
         ]
         .width(theme::COLUMN);
-        scrollable(
-            container(column)
-                .width(Length::Fill)
-                .padding(iced::Padding::ZERO.top(24.0).bottom(24.0))
-                .center_x(Length::Fill),
+        container(
+            scrollable(
+                container(column)
+                    .width(Length::Fill)
+                    .padding(iced::Padding::ZERO.top(24.0).bottom(24.0))
+                    .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Shrink)
+            .direction(ui::hidden_bar())
+            .style(ui::thin_scroll),
         )
-        .height(Length::Fill)
         .width(Length::Fill)
+        .height(Length::Fill)
+        .center(Length::Fill)
         .into()
     }
 
@@ -621,7 +623,14 @@ impl FirstRun {
         }
         let mut body = column![].spacing(16);
         if self.analyzing_folder {
-            body = body.push(ui::headline(Sign::breathing(self.breath()), w.t("folder-analyzing"), String::new()));
+            body = body.push(
+                row![
+                    ui::turning(14.0),
+                    text(w.t("folder-analyzing")).font(theme::MONO_BOLD).size(theme::BODY).color(ui::faded(INK)),
+                ]
+                .spacing(12)
+                .align_y(iced::Center),
+            );
         }
         match self.sources.len() {
             0 => {
@@ -734,7 +743,7 @@ impl FirstRun {
             _ => body = body.push(ui::primary(w.t("sign-in-osu"), matches!(self.pairing, Pairing::Waiting { .. }).then_some(Message::OpenOsu))),
         }
         let mut actions = row![ui::quiet(w.t("back"), Some(Message::Back)), ui::grow()].spacing(8);
-        actions = actions.push(if linked { ui::primary(w.t("continue"), Some(Message::Continue)) } else { ui::quiet(w.t("later-word"), Some(Message::Later)) });
+        actions = actions.push(if linked { ui::primary(w.t("continue"), Some(Message::Continue)) } else { ui::quiet(w.t("later"), Some(Message::Later)) });
         body = body.push(actions);
         body.into()
     }

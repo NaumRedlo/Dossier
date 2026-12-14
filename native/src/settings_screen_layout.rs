@@ -26,9 +26,9 @@ impl Page {
         (Self::General, Icon::Sliders),
         (Self::Appearance, Icon::Eye),
         (Self::Account, Icon::Person),
-        (Self::Game, Icon::Target),
+        (Self::Game, Icon::Gamepad),
         (Self::Replays, Icon::Play),
-        (Self::Skins, Icon::Shapes),
+        (Self::Skins, Icon::Brush),
         (Self::Sound, Icon::Volume),
         (Self::Render, Icon::Film),
         (Self::Community, Icon::People),
@@ -632,11 +632,21 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
         118.,
         |i| Message::PickLang(if i == 0 { Lang::Ru } else { Lang::En }),
     );
+    let start_items = if s.token.is_empty() {
+        vec![w.t("replays"), w.t("videos")]
+    } else {
+        vec![w.t("replays"), w.t("videos"), w.t("community")]
+    };
+    let start_selected = if s.token.is_empty() {
+        usize::from(s.start_page == 1)
+    } else {
+        s.start_page.min(2) as usize
+    };
     let start = dropdown(
         g,
         "start",
-        vec![w.t("replays"), w.t("videos"), w.t("community")],
-        s.start_page.min(2) as usize,
+        start_items,
+        start_selected,
         190.,
         |i| Message::Startup(i as u8),
     );
@@ -728,18 +738,11 @@ fn appearance<'a>(g: &Ground<'a>) -> El<'a> {
             Some(Message::MapBackdrop(!s.map_backdrop)),
         )
     } else {
-        let row = setting(
+        setting(
             w.t("map-backdrop"),
             Some(w.t("map-backdrop-note")),
-            row![
-                accent_action(w.t("subscribe-now"), Message::Subscribe),
-                ui::fading(0.55, || switch(g, "map-backdrop", false, None)),
-            ]
-            .spacing(12)
-            .align_y(iced::Center)
-            .into(),
-        );
-        row
+            accent_action(w.t("subscribe-now"), Message::Subscribe),
+        )
     }];
     replay_rows.push(switch_setting(
         g,
@@ -1225,11 +1228,11 @@ fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
             ],
         ),
         block(
-            w.t("pref-in-watch"),
+            w.t("pref-watch-sound"),
             vec![
                 q_slider(
                     g,
-                    w.t("spectator-music"),
+                    w.t("music"),
                     None,
                     percent(s.spectator_music_level),
                     s.spectator_music_level,
@@ -1238,7 +1241,7 @@ fn sound_page<'a>(g: &Ground<'a>) -> El<'a> {
                 ),
                 q_slider(
                     g,
-                    w.t("spectator-hitsounds"),
+                    w.t("hitsounds"),
                     None,
                     percent(s.spectator_hitsound_level),
                     s.spectator_hitsound_level,
@@ -1445,6 +1448,120 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
     column(blocks).spacing(16).into()
 }
 
+fn integration_badge<'a>(service: ui::Service, connected: bool) -> El<'a> {
+    let (tone, ink) = match (service, connected) {
+        (ui::Service::Osu, true) => (
+            Color::from_rgba(1.0, 0.4, 0.667, 0.14),
+            Color::from_rgb(1.0, 0.46, 0.70),
+        ),
+        (ui::Service::Telegram, true) => (
+            Color::from_rgba(0.165, 0.671, 0.933, 0.14),
+            Color::from_rgb(0.26, 0.73, 0.96),
+        ),
+        (_, false) => (ITEM, SOFT),
+    };
+    container(ui::service_mark(service, 23.0, ink))
+        .center(36.0)
+        .style(ui::box_faded(move |_| surface(tone, 10.0)))
+        .into()
+}
+
+fn services_block<'a>(g: &Ground<'a>) -> El<'a> {
+    let w = g.words;
+    let s = g.settings;
+    let signed_in = !s.token.is_empty();
+
+    let osu_name = g
+        .account
+        .map(|me| me.name.clone())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| s.linked_as.trim_start_matches('@').to_owned());
+    let osu_sub = if signed_in {
+        if osu_name.is_empty() {
+            w.t("integration-connected")
+        } else {
+            w.with("integration-as", &[("who", osu_name)])
+        }
+    } else {
+        w.t("integration-osu-note")
+    };
+    let osu_action: El<'a> = if signed_in {
+        chip_button(w.t("account"), Message::Page(Page::Account), false)
+    } else {
+        accent_action(w.t("prefs-login"), Message::SignIn)
+    };
+    let osu_row: El<'a> = container(
+        row![
+            row![
+                integration_badge(ui::Service::Osu, signed_in),
+                column![label(w.t("integration-osu"), 15.0, INK), note(osu_sub)].spacing(2),
+            ]
+            .spacing(12)
+            .align_y(iced::Center)
+            .width(Length::Fill),
+            osu_action,
+        ]
+        .spacing(12)
+        .align_y(iced::Center)
+        .width(Length::Fill),
+    )
+    .padding([8, 0])
+    .into();
+
+    let tg_linked = signed_in && g.account.is_some_and(|me| me.telegram);
+    let tg_checking = signed_in && g.account.is_none();
+    let tg_sub = if !signed_in {
+        w.t("integration-telegram-sign-in")
+    } else if tg_checking {
+        w.t("integration-checking")
+    } else if let Some(me) = g.account.filter(|me| me.telegram) {
+        let who = if !me.username.is_empty() {
+            format!("@{}", me.username)
+        } else {
+            format!("ID {}", me.telegram_id)
+        };
+        let here = s.chat_id.or(Some(me.telegram_id));
+        if let Some(chat) = g.chats.iter().find(|c| Some(c.id) == here) {
+            w.with(
+                "integration-telegram-chat",
+                &[("who", who), ("chat", chat.title.clone())],
+            )
+        } else {
+            w.with("integration-as", &[("who", who)])
+        }
+    } else {
+        w.t("link-telegram-how")
+    };
+    let tg_action: El<'a> = if !signed_in {
+        label(w.t("integration-after-sign-in"), 13.5, SOFT)
+    } else if tg_checking {
+        ui::turning(16.0)
+    } else if tg_linked {
+        chip_button(w.t("integration-chats"), Message::Page(Page::Community), false)
+    } else {
+        accent_action(w.t("link-telegram"), Message::LinkTelegram)
+    };
+    let tg_row: El<'a> = container(
+        row![
+            row![
+                integration_badge(ui::Service::Telegram, tg_linked),
+                column![label(w.t("integration-telegram"), 15.0, INK), note(tg_sub)].spacing(2),
+            ]
+            .spacing(12)
+            .align_y(iced::Center)
+            .width(Length::Fill),
+            tg_action,
+        ]
+        .spacing(12)
+        .align_y(iced::Center)
+        .width(Length::Fill),
+    )
+    .padding([8, 0])
+    .into();
+
+    block(w.t("pref-services"), vec![osu_row, tg_row])
+}
+
 fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
     use crate::witness::Status;
     let w = g.words;
@@ -1600,6 +1717,7 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
         .collect();
 
     column![
+        services_block(g),
         block(w.t("prefs-witness-tile"), witness_rows),
         block(
             w.t("overlay-tile"),
@@ -2482,6 +2600,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
             Page::Sound => &[
                 "music",
                 "hitsounds",
+                "pref-watch-sound",
                 "spectator-music",
                 "spectator-hitsounds",
                 "player-sound",
@@ -2510,6 +2629,12 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
                 "group-chat",
             ],
             Page::Witness => &[
+                "pref-services",
+                "integration-osu",
+                "integration-telegram",
+                "link-telegram",
+                "telegram-linked",
+                "integration-chats",
                 "prefs-witness-tile",
                 "witness-run",
                 "witness-on",

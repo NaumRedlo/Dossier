@@ -1279,7 +1279,24 @@ fn best_plays<'a>(ground: &Ground<'a>, whose: &Whose<'a>, wide: f32, t: f32) -> 
     let posters = posters_of(ground, whose);
     let head = caption(w.t("best-plays"));
     if posters.is_empty() {
-        return slab(column![head, ui::mono_small(w.t("nothing-yet"), FAINT)].spacing(10), [14, 16]).into();
+        let k = ui::fade();
+        let inner = container(
+            row![
+                crate::glyphs::glyph(crate::glyphs::Icon::Star, 14.0, FAINT),
+                text(w.t("best-plays-empty")).font(theme::SANS).size(12.5).color(ui::faded(MUTED)),
+            ]
+            .spacing(8)
+            .align_y(iced::Center),
+        )
+        .width(Length::Fill)
+        .padding([18, 16])
+        .center_x(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.02 * k))),
+            border: Border { radius: 10.0.into(), ..Border::default() },
+            ..container::Style::default()
+        });
+        return slab(column![head, inner].spacing(10), [14, 16]).into();
     }
     let mut list = column![head].spacing(6);
     for (at, poster) in posters.iter().enumerate() {
@@ -1546,11 +1563,11 @@ pub fn columns<'a>(ground: &Ground<'a>, whose: &Whose<'a>, room: f32, t: f32, pr
 pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let w = ground.words;
     let Some(at) = ground.catalog.people.iter().position(|p| p.you) else {
-        return container(ui::mono_small(w.t("nothing-yet"), FAINT)).center(Length::Fill).into();
+        return screen::empty_panel(crate::glyphs::Icon::Person, w.t("profile-empty-title"), Some(w.t("profile-empty-note")));
     };
     let person = &ground.catalog.people[at];
     let Some(card) = ground.card.cloned().or_else(|| ground.catalog.card_of()) else {
-        return container(ui::mono_small(w.t("nothing-yet"), FAINT)).center(Length::Fill).into();
+        return screen::empty_panel(crate::glyphs::Icon::Person, w.t("profile-empty-title"), Some(w.t("profile-empty-note")));
     };
     let card = card.freshened(person);
     let whose = Whose { at, person, card, me: ground.catalog.me.as_ref() };

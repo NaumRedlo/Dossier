@@ -969,8 +969,50 @@ pub(crate) fn source_state<'a>(ground: &Ground<'a>, source: &str) -> Element<'a,
     ui::turning_if(ground.loading.contains(source), TURNING)
 }
 
+pub(crate) fn empty_panel<'a>(icon: Icon, title: String, note: Option<String>) -> Element<'a, Message> {
+    let k = ui::fade();
+    let badge = container(glyph(icon, 16.0, MUTED))
+        .center(38.0)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.045 * k))),
+            border: Border { radius: 19.0.into(), ..Border::default() },
+            ..container::Style::default()
+        });
+    let mut body = column![
+        badge,
+        text(title).font(theme::SANS_SEMI).size(14.5).color(ui::faded(INK)).align_x(iced::alignment::Horizontal::Center),
+    ]
+    .spacing(10)
+    .align_x(iced::Center);
+    if let Some(note) = note {
+        body = body.push(
+            text(note).font(theme::SANS).size(12.5).color(ui::faded(MUTED)).align_x(iced::alignment::Horizontal::Center),
+        );
+    }
+    let panel = container(body)
+        .padding([24, 28])
+        .max_width(360.0)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.028 * k))),
+            border: Border { radius: theme::CARD_RADIUS.into(), ..Border::default() },
+            ..container::Style::default()
+        });
+    container(panel).width(Length::Fill).height(Length::Fill).center(Length::Fill).into()
+}
+
 pub(crate) fn empty<'a>(words: String) -> Element<'a, Message> {
-    container(ui::mono_small(words, FAINT)).width(Length::Fill).height(Length::Fill).center(Length::Fill).into()
+    let k = ui::fade();
+    let panel = container(
+        text(words).font(theme::SANS).size(13.0).color(ui::faded(MUTED)).align_x(iced::alignment::Horizontal::Center),
+    )
+    .padding([16, 22])
+    .max_width(360.0)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.025 * k))),
+        border: Border { radius: theme::CARD_RADIUS.into(), ..Border::default() },
+        ..container::Style::default()
+    });
+    container(panel).width(Length::Fill).height(Length::Fill).center(Length::Fill).into()
 }
 
 pub(crate) fn ago(words: &Words, minutes: u32) -> String {
@@ -1017,7 +1059,9 @@ fn people_match(name: &str, query: &str) -> bool {
 pub(crate) fn friends_said<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
     let w = ground.words;
     match &ground.catalog.friends_state {
-        Friends::Staged | Friends::Ready if ground.catalog.friends.is_empty() => Some(empty(w.t("nothing-yet"))),
+        Friends::Staged | Friends::Ready if ground.catalog.friends.is_empty() => {
+            Some(empty_panel(Icon::People, w.t("friends-empty-title"), Some(w.t("friends-empty-note"))))
+        }
         Friends::Staged | Friends::Ready => None,
         Friends::Waiting => Some(container(ui::turning(TURNING_LARGE)).width(Length::Fill).height(Length::Fill).center(Length::Fill).into()),
         Friends::Need(need) => Some(empty(w.t(if need == "friends" { "friends-relink" } else { "friends-link" }))),
@@ -1955,7 +1999,12 @@ fn boards<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         return rolled(page.into());
     }
     if list.order.is_empty() {
-        page = page.push(container(empty(w.t(if adaptive { "board-no-gain" } else { "nothing-yet" }))).height(200.0));
+        let placeholder = if adaptive {
+            empty_panel(Icon::Chart, w.t("board-no-gain"), None)
+        } else {
+            empty_panel(Icon::Trophy, w.t("board-empty-title"), Some(w.t("board-empty-note")))
+        };
+        page = page.push(container(placeholder).height(240.0));
         return rolled(page.into());
     }
     let podium: Vec<(usize, usize, f64)> = list.order.iter().take(3).enumerate().map(|(at, (who, value))| (at + 1, *who, *value)).collect();
@@ -2062,7 +2111,7 @@ fn comparing<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
 
 fn faces<'a>(ground: &Ground<'a>, holders: &[usize]) -> Element<'a, Message> {
     if holders.is_empty() {
-        return ui::mono_small(ground.words.t("nobody-yet"), FAINT);
+        return Space::new().width(0.0).height(0.0).into();
     }
     let mut shown = row![].spacing(4).align_y(iced::Center);
     for at in holders.iter().take(5) {
@@ -2234,18 +2283,20 @@ fn title_card<'a>(ground: &Ground<'a>, title: &Title, holders: &[usize]) -> Elem
     let colour = if holders.is_empty() && !earned && progress_share <= 0.0 { FAINT } else { rarity_colour };
     let name = title.name(w.lang()).to_owned();
     let about = title.about(w.lang()).to_owned();
-    let mut foot = row![faces(ground, holders), ui::grow()].align_y(iced::Center);
-    if let Some(you) = ground.catalog.you() {
-        foot = foot.push(crate::dossier::wear_button(ground, you, title));
+    let can_wear = ground.section == Section::Titles && earned && ground.catalog.you().is_some();
+    let mut inner = column![
+        text(name).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(colour)),
+        text(about).font(theme::SANS).size(12.0).color(ui::faded(MUTED)),
+    ]
+    .spacing(7);
+    if !holders.is_empty() || can_wear {
+        let mut foot = row![faces(ground, holders), ui::grow()].align_y(iced::Center);
+        if let Some(you) = ground.catalog.you() {
+            foot = foot.push(crate::dossier::wear_button(ground, you, title));
+        }
+        inner = inner.push(foot);
     }
-    let content = container(
-        column![
-            text(name).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(colour)),
-            text(about).font(theme::SANS).size(12.0).color(ui::faded(MUTED)),
-            foot,
-        ]
-        .spacing(7),
-    )
+    let content = container(inner)
     .padding(Padding { top: 16.0, right: 18.0, bottom: 18.0, left: 18.0 })
     .width(Length::Fill);
 

@@ -1195,7 +1195,7 @@ impl Main {
     pub fn launched(&mut self) -> Task<Message> {
         let start = match self.settings.start_page {
             1 => Task::done(Message::Show(Overlay::Videos)),
-            2 => Task::done(Message::Show(Overlay::Community)),
+            2 if self.community_allowed() => Task::done(Message::Show(Overlay::Community)),
             _ => Task::none(),
         };
         crate::updates::touched();
@@ -4002,6 +4002,9 @@ impl Main {
             }
             Message::Paste => iced::clipboard::read().map(|text| Message::PoolClipboard(text.unwrap_or_default())),
             Message::PoolClipboard(text) => {
+                if !self.community_allowed() {
+                    return Task::none();
+                }
                 let in_pools = self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Pools;
                 if !in_pools && !crate::pools_screen::is_paste(&text) {
                     return Task::none();
@@ -4199,6 +4202,9 @@ impl Main {
                 Task::none()
             }
             Message::Show(overlay) => {
+                if overlay == Overlay::Community && !self.community_allowed() {
+                    return Task::none();
+                }
                 self.prefs_menu = None;
                 let now = Instant::now();
                 if overlay != self.overlay {
@@ -5537,6 +5543,9 @@ impl Main {
                 let chart = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("osu") || ext.eq_ignore_ascii_case("osz"));
                 let in_pools = self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Pools;
                 if pool || chart {
+                    if !self.community_allowed() {
+                        return Task::none();
+                    }
                     let mut tasks = Vec::new();
                     if !in_pools {
                         tasks.push(self.update(Message::Show(Overlay::Community)));
@@ -6230,6 +6239,10 @@ impl Main {
         ui::on_surface(surface, || self.select_body(k, s))
     }
 
+    fn community_allowed(&self) -> bool {
+        self.signed_in() || self.gallery
+    }
+
     fn chrome(&self) -> Element<'_, Message> {
         let w = &self.words;
         let space = 22;
@@ -6239,16 +6252,23 @@ impl Main {
                 .style(ui::button_faded(theme::word(on)))
                 .on_press(msg)
         };
-        let places = [Overlay::None, Overlay::Videos, Overlay::Community, Overlay::Settings];
+        let community_on = self.community_allowed();
+        let mut places = vec![Overlay::None, Overlay::Videos];
+        if community_on {
+            places.push(Overlay::Community);
+        }
+        places.push(Overlay::Settings);
         let chosen = places.iter().position(|place| *place == self.overlay).unwrap_or(usize::MAX);
-        let nav = row![
+        let mut nav = row![
             word("replays", self.overlay == Overlay::None, Message::Show(Overlay::None)),
             word("videos", self.overlay == Overlay::Videos, Message::Show(Overlay::Videos)),
-            word("community", self.overlay == Overlay::Community, Message::Show(Overlay::Community)),
-            word("settings", self.overlay == Overlay::Settings, Message::Show(Overlay::Settings)),
         ]
         .spacing(space)
         .align_y(iced::Center);
+        if community_on {
+            nav = nav.push(word("community", self.overlay == Overlay::Community, Message::Show(Overlay::Community)));
+        }
+        nav = nav.push(word("settings", self.overlay == Overlay::Settings, Message::Show(Overlay::Settings)));
         let nav = ui::sliding(nav, chosen, ui::Pill { fill: Color { a: 0.85, ..ACCENT }, edge: Color::TRANSPARENT, radius: 1.0, underline: Some(0.0) });
         let words = row![nav, self.bell_button()].spacing(space).align_y(iced::Center);
         let words = words.push(self.circle(CIRCLE_SIDE, true));

@@ -75,7 +75,7 @@ impl Main {
         }.spacing(4).align_y(iced::Center);
         let bottom = bottom
             .push(ui::grow())
-            .push(ui::quiet(w.t("later-word"), Some(Message::LaterSignIn)));
+            .push(ui::quiet(w.t(if linking { "later-word" } else { "later" }), Some(Message::LaterSignIn)));
         let card = ui::sheet(sides.into(), Some(bottom.into()));
         stack![
             mouse_area(ui::veil(theme::SCRIM)).on_press(Message::LaterSignIn),
@@ -359,9 +359,8 @@ impl Main {
                 self.community_person = None;
                 self.community_asked = None;
                 self.everyone.clear();
-                if self.overlay == Overlay::Community {
-                    self.community = Some(self.first_community());
-                    return self.community_task(true);
+                if self.overlay == Overlay::Community && !self.gallery {
+                    return self.update(Message::Show(Overlay::None));
                 }
                 Task::none()
             }

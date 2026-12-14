@@ -800,14 +800,15 @@ pub fn backdrop_handle() -> image::Handle {
 }
 
 pub fn headline<'a, Message: 'a>(which: Sign, words: String, count: String) -> Element<'a, Message> {
-    row![
-        sign(which),
-        text(words).font(theme::SANS_SEMI).size(theme::LEAD).color(INK),
-        text(count).font(theme::SANS).size(theme::LEAD).color(MUTED),
-    ]
-    .spacing(8)
-    .align_y(iced::Center)
-    .into()
+    let mut line = row![].spacing(8).align_y(iced::Center);
+    if which.glyph != Glyph::None {
+        line = line.push(sign(which));
+    }
+    line = line.push(text(words).font(theme::SANS_SEMI).size(theme::LEAD).color(INK));
+    if !count.is_empty() {
+        line = line.push(text(count).font(theme::SANS).size(theme::LEAD).color(MUTED));
+    }
+    line.into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -891,17 +892,17 @@ pub fn ledger_with<'a, Message: Clone + 'a>(
             Mood::Failed => ACCENT,
             _ => FAINT,
         });
-        let sign_now = if line.mood == Mood::Now && line.breath > 0.0 {
-            Sign::breathing(line.breath)
+        let mark: Element<'a, Message> = if line.mood == Mood::Now {
+            turning(GLYPH)
         } else {
-            Sign::growing(which, line.settled)
+            sign(Sign::growing(which, line.settled))
         };
         let mut words = row![text(line.name.clone()).font(face).size(theme::BODY).color(colour)].spacing(14);
         if !line.detail.is_empty() {
             words = words.push(text(line.detail.clone()).font(theme::MONO).size(theme::BODY).color(detail_colour));
         }
         rows = rows.push(
-            container(row![sign(sign_now), words].spacing(12).align_y(iced::Center)).height(24.0),
+            container(row![mark, words].spacing(12).align_y(iced::Center)).height(24.0),
         );
         if let Some((reason, link)) = &line.note {
             let mut note = row![text(reason.clone()).font(theme::SANS).size(theme::CAPTION).color(faded(MUTED))].spacing(6);
@@ -2696,6 +2697,7 @@ pub struct Ring {
     pub alpha: f32,
 }
 
+#[allow(dead_code)]
 pub fn ring<'a, Message: 'a>(k: f32, side: f32) -> Element<'a, Message> {
     Canvas::new(Ring { alpha: k * fade() }).width(side).height(side).into()
 }
@@ -3387,6 +3389,31 @@ impl Lang {
             Lang::En => include_bytes!("../assets/marks/flag-gb.svg"),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    Osu,
+    Telegram,
+}
+
+impl Service {
+    fn drawing(self) -> &'static [u8] {
+        match self {
+            Service::Osu => include_bytes!("../assets/marks/osu.svg"),
+            Service::Telegram => include_bytes!("../assets/marks/telegram.svg"),
+        }
+    }
+}
+
+pub fn service_mark<'a, Message: 'a>(kind: Service, side: f32, colour: Color) -> Element<'a, Message> {
+    let alpha = fade();
+    iced::widget::svg(drawn(kind.drawing()))
+        .width(side)
+        .height(side)
+        .opacity(colour.a * alpha)
+        .style(move |_: &Theme, _| iced::widget::svg::Style { color: Some(Color { a: 1.0, ..colour }) })
+        .into()
 }
 
 fn drawn(bytes: &'static [u8]) -> iced::widget::svg::Handle {

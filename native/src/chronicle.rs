@@ -1220,7 +1220,17 @@ const STRIP_RADIUS: f32 = 14.0;
 fn me_card<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
     let w = ground.words;
     let Some(you) = ground.catalog.you() else {
-        return card(ui::mono_small(w.t("nothing-yet"), FAINT), 16).into();
+        let placeholder = row![
+            ui::disc("", true, ME_FACE),
+            column![
+                text(w.t("profile-empty-title")).font(theme::SANS_SEMI).size(14.5).color(ui::faded(INK)),
+                text(w.t("profile-empty-note")).font(theme::SANS).size(12.0).color(ui::faded(MUTED)),
+            ]
+            .spacing(3),
+        ]
+        .spacing(12)
+        .align_y(iced::Center);
+        return card(placeholder, 16).into();
     };
     let card_data = ground.card.cloned().or_else(|| ground.catalog.card_of());
     let share = card_data.as_ref().map_or(0.0, |c| (c.level_progress / 100.0) as f32);

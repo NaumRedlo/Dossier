@@ -383,13 +383,13 @@ fn first_letter(name: &str) -> String {
     name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()
 }
 
-fn chat_photo<'a>(handle: &iced::widget::image::Handle, selected: f32) -> Element<'a, Message> {
-    let picture = iced::widget::image(crate::crops::circle(handle))
+fn chat_photo<'a>(handle: &iced::widget::image::Handle, _selected: f32) -> Element<'a, Message> {
+    iced::widget::image(crate::crops::circle(handle))
         .content_fit(iced::ContentFit::Fill)
         .width(28.)
         .height(28.)
-        .opacity(ui::fade());
-    iced::widget::stack![picture, ui::ring(selected, 28.)].width(28.).height(28.).into()
+        .opacity(ui::fade())
+        .into()
 }
 
 fn chat_line<'a>(

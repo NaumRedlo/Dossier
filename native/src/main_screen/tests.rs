@@ -2692,3 +2692,28 @@ fn oversized_images_are_rejected_at_decode() {
     assert!(super::decoded_bytes(png.get_ref(), 64).is_none());
     assert!(super::decoded_from(png.get_ref(), 176, None).is_none());
 }
+
+#[test]
+fn community_requires_sign_in_and_leaves_on_sign_out() {
+    let mut main = super::Main::staged(crate::lang::Words::new(crate::lang::Lang::Ru), Default::default(), Default::default(), None);
+    main.gallery = false;
+    assert!(!main.signed_in());
+    assert!(!main.community_allowed());
+
+    let _ = main.update(super::Message::Show(super::Overlay::Community));
+    assert_eq!(main.overlay, super::Overlay::None, "guest cannot open Community");
+
+    let _ = main.update(super::Message::PoolClipboard("https://osu.ppy.sh/beatmaps/123".into()));
+    assert_eq!(main.overlay, super::Overlay::None, "guest clipboard paste does not open Community");
+
+    let _ = main.update(super::Message::Dropped(std::path::PathBuf::from("example.pool")));
+    assert_eq!(main.overlay, super::Overlay::None, "guest file drop does not open Community");
+
+    main.settings.token = "token".into();
+    assert!(main.community_allowed());
+    let _ = main.update(super::Message::Show(super::Overlay::Community));
+    assert_eq!(main.overlay, super::Overlay::Community);
+
+    let _ = main.update(super::Message::SignOut);
+    assert_eq!(main.overlay, super::Overlay::None, "signing out leaves Community");
+}

@@ -53,8 +53,13 @@ impl std::fmt::Debug for Frame {
 
 impl Frame {
     pub fn new(reel: u64, width: u32, height: u32, pixels: Vec<u8>) -> Self {
-        debug_assert_eq!(pixels.len(), (width * height * 4) as usize);
         Frame { reel, number: next(), width, height, pixels: Pixels::Owned(Arc::new(pixels)) }
+    }
+
+    fn uploadable(&self, limit: u32) -> bool {
+        let (w, h) = (self.width, self.height);
+        w > 0 && h > 0 && w <= limit && h <= limit && w <= u32::MAX / 4
+            && (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)) == Some(self.bytes())
     }
 
     pub fn bytes(&self) -> usize {
@@ -176,18 +181,23 @@ impl shader::Primitive for Shown {
     type Pipeline = Projector;
 
     fn prepare(&self, pipeline: &mut Projector, device: &wgpu::Device, queue: &wgpu::Queue, bounds: &Rectangle, viewport: &Viewport) {
+        if !self.frame.uploadable(device.limits().max_texture_dimension_2d)
+            || !(bounds.width > 0.0 && bounds.height > 0.0 && bounds.width.is_finite() && bounds.height.is_finite()) {
+            return;
+        }
         let (dest, uv) = placed(self.fit, (bounds.width, bounds.height), (self.frame.width as f32, self.frame.height as f32));
         let scale = viewport.scale_factor() as f32;
         let shape = [self.radius * scale, bounds.width * dest[2] * scale, bounds.height * dest[3] * scale];
-        pipeline.load(device, queue, &self.frame);
+        let key = pipeline.texture_key(&self.frame);
+        pipeline.load(device, queue, key, &self.frame);
         let linear = pipeline.texels.is_srgb();
         let channel = |c: f32| if linear { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } } else { c };
         let shade = self.shade.map_or([0.0; 4], |(c, floor)| [channel(c.r), channel(c.g), channel(c.b), floor.max(0.01)]);
-        pipeline.place(device, queue, self.frame.reel, self.turn, dest, uv, self.opacity, shape, shade, self.sheen);
+        pipeline.place(device, queue, key, self.turn, dest, uv, self.opacity, shape, shade, self.sheen);
     }
 
     fn draw(&self, pipeline: &Projector, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
-        let Some(reel) = pipeline.reels.get(&self.frame.reel) else {
+        let Some(reel) = pipeline.reels.get(&pipeline.texture_key(&self.frame)) else {
             return true;
         };
         render_pass.set_pipeline(&pipeline.pipeline);
@@ -212,12 +222,16 @@ struct Reel {
     seen: u64,
 }
 
+// Slot zero is reused during playback. Extra slots keep concurrent frames
+// of the same stream distinct until all draws in this pass have completed.
+type TextureKey = (u64, u64);
+
 pub struct Projector {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     texels: wgpu::TextureFormat,
-    reels: HashMap<u64, Reel>,
+    reels: HashMap<TextureKey, Reel>,
     tick: u64,
 }
 
@@ -376,7 +390,9 @@ impl shader::Pipeline for Projector {
         let shown = self.tick;
         self.tick += 1;
         let tick = self.tick;
-        self.reels.retain(|_, reel| tick.saturating_sub(reel.seen) < FORGOTTEN_AFTER);
+        self.reels.retain(|&(_, slot), reel| {
+            if slot == 0 { tick.saturating_sub(reel.seen) < FORGOTTEN_AFTER } else { reel.seen == shown }
+        });
         let mut cached_bytes: u64 = self.reels.values().map(|reel| {
             u64::from(reel.size.0).saturating_mul(u64::from(reel.size.1)).saturating_mul(4)
         }).sum();
@@ -392,9 +408,17 @@ impl shader::Pipeline for Projector {
 }
 
 impl Projector {
-    fn load(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
+    fn texture_key(&self, frame: &Frame) -> TextureKey {
+        let primary = (frame.reel, 0);
+        match self.reels.get(&primary) {
+            Some(active) if active.seen == self.tick && active.number != frame.number => (frame.reel, frame.number),
+            _ => primary,
+        }
+    }
+
+    fn load(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: TextureKey, frame: &Frame) {
         let size = (frame.width.max(1), frame.height.max(1));
-        let fits = self.reels.get(&frame.reel).is_some_and(|reel| reel.size == size);
+        let fits = self.reels.get(&key).is_some_and(|reel| reel.size == size);
         if !fits {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("dossier film"),
@@ -407,9 +431,9 @@ impl Projector {
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.reels.insert(frame.reel, Reel { texture, view, uses: Vec::new(), used: 0, used_at: self.tick, slots: HashMap::new(), size, number: 0, seen: self.tick });
+            self.reels.insert(key, Reel { texture, view, uses: Vec::new(), used: 0, used_at: self.tick, slots: HashMap::new(), size, number: 0, seen: self.tick });
         }
-        let Some(reel) = self.reels.get_mut(&frame.reel) else {
+        let Some(reel) = self.reels.get_mut(&key) else {
             return;
         };
         reel.seen = self.tick;
@@ -430,7 +454,7 @@ impl Projector {
         );
     }
 
-    fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, reel: u64, turn: u64, dest: [f32; 4], uv: [f32; 4], opacity: f32, shape: [f32; 3], shade: [f32; 4], sheen: [f32; 2]) {
+    fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, reel: TextureKey, turn: u64, dest: [f32; 4], uv: [f32; 4], opacity: f32, shape: [f32; 3], shade: [f32; 4], sheen: [f32; 2]) {
         let tick = self.tick;
         let Some(reel) = self.reels.get_mut(&reel) else {
             return;
@@ -459,7 +483,10 @@ impl Projector {
             reel.uses.push((place, bind_group));
         }
         let values = [dest, uv, [opacity, shape[0], shape[1], shape[2]], shade, [sheen[0], sheen[1], 0.0, 0.0]];
-        let bytes: Vec<u8> = values.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        let mut bytes = [0u8; 80];
+        for (dst, value) in bytes.chunks_exact_mut(4).zip(values.iter().flatten()) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
         queue.write_buffer(&reel.uses[reel.used].0, 0, &bytes);
         reel.slots.insert(turn, reel.used);
         reel.used += 1;
@@ -567,6 +594,22 @@ mod tests {
 
     #[cfg(feature = "gpu-tests")]
     #[test]
+    fn two_frames_of_one_reel_keep_their_own_pixels_during_transitions() {
+        let id = reel();
+        let before = Frame::new(id, 2, 2, vec![255; 16]);
+        let after = Frame::new(id, 2, 2, [0, 0, 0, 255].repeat(4));
+        let cell = |frame: &Frame| -> Element<'_, ()> {
+            iced::widget::container(show(frame, Fit::Cover, 1.0)).width(50).height(50).into()
+        };
+        let page = black(iced::widget::row![cell(&before), cell(&after), cell(&before)], 150.0, 50.0);
+        let picture = drawn(page, 150.0, 50.0, 2);
+        assert!(light(&picture, 150.0, 25.0, 25.0) > 600);
+        assert!(light(&picture, 150.0, 75.0, 25.0) < 60);
+        assert!(light(&picture, 150.0, 125.0, 25.0) > 600);
+    }
+
+    #[cfg(feature = "gpu-tests")]
+    #[test]
     fn more_reels_on_screen_than_the_cache_keeps_still_all_draw() {
         let count = MAX_REELS + 8;
         let frames: Vec<Frame> = (0..count).map(|_| Frame::new(reel(), 2, 2, vec![255; 16])).collect();
@@ -583,6 +626,17 @@ mod tests {
             let (x, y) = ((at % 12) as f32 * 20.0 + 10.0, (at / 12) as f32 * 20.0 + 10.0);
             assert!(light(&picture, 240.0, x, y) > 600, "reel {at} is drawn");
         }
+    }
+
+    #[test]
+    fn only_complete_rgba_frames_within_device_limits_can_be_uploaded() {
+        let valid = |w, h, len| Frame::new(reel(), w, h, vec![0; len]).uploadable(8);
+        assert!(valid(8, 2, 64));
+        assert!(!valid(0, 1, 0));
+        assert!(!valid(9, 1, 36));
+        assert!(!valid(1, 9, 36));
+        assert!(!valid(8, 2, 63));
+        assert!(!valid(u32::MAX, u32::MAX, 4));
     }
 
     #[test]

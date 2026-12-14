@@ -523,9 +523,26 @@ pub fn profile_transition(main: &mut crate::main_screen::Main, opening: bool) {
         .easing(crate::motion::CURVE).go(opening, main.now);
 }
 
+// The gallery repeatedly builds the same screens from immutable bundled artwork.
+fn fixture_image(path: &Path, width: u32, crop: Option<(u32, u32)>) -> Option<iced::widget::image::Handle> {
+    type Key = (PathBuf, u32, Option<(u32, u32)>);
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Key, iced::widget::image::Handle>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (path.to_owned(), width, crop);
+    if let Some(handle) = cache.get(&key) { return Some(handle.clone()); }
+    let handle = if width == 0 {
+        crate::main_screen::scene_picture(path)?
+    } else {
+        crate::main_screen::decoded(path, width, crop)?
+    };
+    cache.insert(key, handle.clone());
+    Some(handle)
+}
+
 pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
     crate::mapper_faces::quiet();
-    use crate::main_screen::{decoded, Main, Overlay};
+    use crate::main_screen::{Main, Overlay};
     let mut settings = crate::settings::Settings::default();
     settings.lang = lang;
     settings.device = "Dossier device".to_owned();
@@ -536,7 +553,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
         main.behind_fade = iced::Animation::new(true);
         for entry in &library.entries {
             if let Some(bg) = entry.map.as_ref().and_then(|m| m.background.as_deref()) {
-                if let Some(handle) = decoded(bg, 176, Some((176, 100))) {
+                if let Some(handle) = fixture_image(bg, 176, Some((176, 100))) {
                     main.thumbs.insert(entry.map_hash.clone(), handle);
                 }
             }
@@ -547,7 +564,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
         }
         if let Some(entry) = chosen.and_then(|c| library.entries.get(c)) {
             if let Some(bg) = entry.map.as_ref().and_then(|m| m.background.as_deref()) {
-                if let Some(handle) = crate::main_screen::scene_picture(bg) {
+                if let Some(handle) = fixture_image(bg, 0, None) {
                     main.scenes.insert(entry.map_hash.clone(), handle);
                 }
             }
@@ -657,7 +674,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
         toast.born = rendered.now - std::time::Duration::from_secs(2);
     }
     if let Some(bg) = library.entries[0].map.as_ref().and_then(|m| m.background.clone()) {
-        if let Some(handle) = crate::main_screen::scene_picture(&bg) {
+        if let Some(handle) = fixture_image(&bg, 0, None) {
             rendered.scenes.insert(library.entries[0].map_hash.clone(), handle);
         }
     }
@@ -804,7 +821,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
     }
     for entry in &library.entries {
         if let Some(bg) = entry.map.as_ref().and_then(|m| m.background.clone()) {
-            if let Some(handle) = crate::main_screen::scene_picture(&bg) {
+            if let Some(handle) = fixture_image(&bg, 0, None) {
                 menu_feed.scenes.insert(entry.map_hash.clone(), handle);
             }
         }
@@ -1020,7 +1037,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
         });
         if let Some((scored, board)) = staged {
             let scored_who = scored.who;
-            if let Some((cover, picture)) = scored.map.sharp_cover().zip(crate::main_screen::decoded(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main").join("bg-nevermind.jpg"), 1280, None)) {
+            if let Some((cover, picture)) = scored.map.sharp_cover().zip(fixture_image(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main").join("bg-nevermind.jpg"), 1280, None)) {
                 main.news_pictures.insert(crate::community_screen::wide(&cover), picture);
             }
             if let Some(face) = board.mapper_face().zip(std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main").join("bg-nevermind.jpg")).ok().and_then(|bytes| crate::main_screen::covered_bytes(&bytes, 128, 128))) {
@@ -1266,7 +1283,7 @@ fn community_states(
         ("main-community-people-covers".to_owned(), {
             let mut main = community(crate::community_screen::Section::People, None);
             let cover = "cover://staged".to_owned();
-            if let Some(handle) = crate::main_screen::decoded(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main").join("bg-freedom.jpg"), 720, None) {
+            if let Some(handle) = fixture_image(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main").join("bg-freedom.jpg"), 720, None) {
                 main.news_pictures.insert(cover.clone(), handle);
             }
             if let Some(catalog) = main.community.as_mut() {
@@ -1764,7 +1781,7 @@ fn staged_desk() -> crate::desk_screen::State {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main");
     let mut covers = std::collections::HashMap::new();
     for (set, name) in [(2612145, "bg-nevermind.jpg"), (2662331, "bg-astral.jpg"), (2440213, "bg-sink.jpg"), (2681134, "bg-zenith.jpg"), (571525, "bg-galactic.jpg"), (2448804, "bg-lucky.jpg")] {
-        if let Some(handle) = crate::main_screen::decoded(&folder.join(name), 640, None) {
+        if let Some(handle) = fixture_image(&folder.join(name), 640, None) {
             covers.insert(set, handle);
         }
     }
@@ -2798,8 +2815,8 @@ fn staged_duels(offer: bool) -> crate::duels_screen::State {
     };
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main");
     let pictures = ["bg-astral.jpg", "bg-freedom.jpg", "bg-galactic.jpg", "bg-lucky.jpg", "bg-nevermind.jpg", "bg-sink.jpg", "bg-zenith.jpg"];
-    let covers = (0..9).filter_map(|at| crate::main_screen::decoded(&folder.join(pictures[at % pictures.len()]), 640, None).map(|handle| (2000 + at as i64, handle))).collect();
-    let banners = crate::main_screen::decoded(&folder.join("bg-astral.jpg"), 1280, None)
+    let covers = (0..9).filter_map(|at| fixture_image(&folder.join(pictures[at % pictures.len()]), 640, None).map(|handle| (2000 + at as i64, handle))).collect();
+    let banners = fixture_image(&folder.join("bg-astral.jpg"), 1280, None)
         .map(|handle| ("staged:banner-a".to_owned(), handle))
         .into_iter()
         .collect();

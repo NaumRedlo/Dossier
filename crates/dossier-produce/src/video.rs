@@ -119,6 +119,7 @@ pub struct Settings {
     pub hitsounds: Option<std::path::PathBuf>,
 
     pub music_level: f32,
+    pub duck_music: bool,
     pub hitsound_level: f32,
 
     pub events: crate::events::Events,
@@ -718,6 +719,7 @@ fn spawn(
         music_warp,
         video_seconds,
         (settings.music_level, settings.hitsound_level),
+        settings.duck_music,
     );
     let picture = if over_video.is_some() { "[v]" } else { "0:v" };
     match (&over_video, &audio) {
@@ -923,6 +925,7 @@ mod tests {
             crf: 20,
             preset: "veryfast".to_owned(),
             music_level: 1.0,
+            duck_music: true,
             hitsound_level: 1.0,
             threads: None,
             encoder_threads: None,
@@ -1258,6 +1261,7 @@ fn audio_filter(
     music_warp: Option<&[MusicSlice]>,
     video_seconds: f64,
     levels: (f32, f32),
+    duck_music: bool,
 ) -> Option<String> {
     let (music_level, hitsound_level) = (levels.0.max(0.0), levels.1.max(0.0));
 
@@ -1322,7 +1326,7 @@ fn audio_filter(
 
     let mixed = match (music, hits) {
         (Some(m), Some(_)) => {
-            let mut graph = stretched(m, true);
+            let mut graph = stretched(m, duck_music);
             if let Some(stage) = &hit_stage {
                 graph.push(';');
                 graph.push_str(stage);
@@ -1385,7 +1389,7 @@ mod filter_tests {
 
     #[test]
     fn music_alone_is_stretched_and_passed_through() {
-        let filter = audio_filter(Some(1), None, &sync(1.5), None, None, 10.0, (1.0, 1.0)).unwrap();
+        let filter = audio_filter(Some(1), None, &sync(1.5), None, None, 10.0, (1.0, 1.0), true).unwrap();
 
         assert!(
             filter.contains("[1:a]atempo=1.500000,apad=whole_dur=10.000[m]"),
@@ -1397,7 +1401,7 @@ mod filter_tests {
     #[test]
     fn the_two_halves_of_the_mix_are_turned_down_apart_from_each_other() {
         let filter =
-            audio_filter(Some(1), Some(2), &sync(1.0), None, None, 10.0, (0.3, 1.0)).unwrap();
+            audio_filter(Some(1), Some(2), &sync(1.0), None, None, 10.0, (0.3, 1.0), true).unwrap();
 
         assert!(
             filter.contains(&format!("volume={}", MUSIC_DUCK * 0.3)),
@@ -1409,7 +1413,7 @@ mod filter_tests {
         );
 
         let other =
-            audio_filter(Some(1), Some(2), &sync(1.0), None, None, 10.0, (1.0, 0.4)).unwrap();
+            audio_filter(Some(1), Some(2), &sync(1.0), None, None, 10.0, (1.0, 0.4), true).unwrap();
         assert!(other.contains("[2:a]volume=0.4[h]"), "{other}");
         assert!(other.contains(&format!("volume={MUSIC_DUCK}")), "{other}");
     }
@@ -1417,7 +1421,7 @@ mod filter_tests {
     #[test]
     fn a_silenced_half_is_a_level_rather_than_a_missing_input() {
         let filter =
-            audio_filter(Some(1), Some(2), &sync(1.5), None, None, 10.0, (0.0, 1.0)).unwrap();
+            audio_filter(Some(1), Some(2), &sync(1.5), None, None, 10.0, (0.0, 1.0), true).unwrap();
         assert!(filter.contains("[1:a]atempo=1.500000,volume=0"), "{filter}");
         assert!(filter.contains("apad=whole_dur=10.000[m]"), "{filter}");
         assert!(
@@ -1427,9 +1431,21 @@ mod filter_tests {
     }
 
     #[test]
+    fn direct_mix_keeps_the_requested_music_gain_with_or_without_hits() {
+        for hits in [None, Some(2)] {
+            let filter = audio_filter(Some(1), hits, &sync(1.0), None, None, 10.0, (0.8, 0.2), false).unwrap();
+            assert!(filter.contains("[1:a]volume=0.8,"), "{filter}");
+            if hits.is_some() {
+                assert!(filter.contains("[2:a]volume=0.2[h]"), "{filter}");
+                assert!(filter.contains("normalize=0"), "{filter}");
+            }
+        }
+    }
+
+    #[test]
     fn the_natural_levels_leave_the_graph_as_it_was() {
         let filter =
-            audio_filter(Some(1), Some(2), &sync(1.0), None, None, 10.0, (1.0, 1.0)).unwrap();
+            audio_filter(Some(1), Some(2), &sync(1.0), None, None, 10.0, (1.0, 1.0), true).unwrap();
         assert!(filter.contains(&format!("volume={MUSIC_DUCK}")), "{filter}");
         assert_eq!(filter.matches("volume=").count(), 1, "{filter}");
     }
@@ -1437,7 +1453,7 @@ mod filter_tests {
     #[test]
     fn a_short_audio_file_does_not_cut_the_hit_sounds_off_with_it() {
         let filter =
-            audio_filter(Some(1), Some(2), &sync(1.5), None, None, 60.0, (1.0, 1.0)).unwrap();
+            audio_filter(Some(1), Some(2), &sync(1.5), None, None, 60.0, (1.0, 1.0), true).unwrap();
         assert!(filter.contains("duration=longest"), "{filter}");
         assert!(!filter.contains("duration=first"), "{filter}");
 
@@ -1447,7 +1463,7 @@ mod filter_tests {
     #[test]
     fn the_two_streams_are_mixed_without_being_quietened() {
         let filter =
-            audio_filter(Some(1), Some(2), &sync(1.0), None, None, 10.0, (1.0, 1.0)).unwrap();
+            audio_filter(Some(1), Some(2), &sync(1.0), None, None, 10.0, (1.0, 1.0), true).unwrap();
         assert!(filter.contains("normalize=0"), "{filter}");
         assert!(filter.contains("amix=inputs=2"), "{filter}");
     }
@@ -1455,19 +1471,19 @@ mod filter_tests {
     #[test]
     fn hit_sounds_are_never_stretched() {
         let filter =
-            audio_filter(Some(1), Some(2), &sync(1.5), None, None, 10.0, (1.0, 1.0)).unwrap();
+            audio_filter(Some(1), Some(2), &sync(1.5), None, None, 10.0, (1.0, 1.0), true).unwrap();
         assert!(filter.contains("[1:a]atempo"), "{filter}");
         assert!(!filter.contains("[2:a]atempo"), "{filter}");
     }
 
     #[test]
     fn a_map_with_no_audio_at_all_emits_no_graph() {
-        assert!(audio_filter(None, None, &sync(1.0), None, None, 10.0, (1.0, 1.0)).is_none());
+        assert!(audio_filter(None, None, &sync(1.0), None, None, 10.0, (1.0, 1.0), true).is_none());
     }
 
     #[test]
     fn hit_sounds_can_stand_alone() {
-        let filter = audio_filter(None, Some(1), &sync(1.0), None, None, 10.0, (1.0, 1.0)).unwrap();
+        let filter = audio_filter(None, Some(1), &sync(1.0), None, None, 10.0, (1.0, 1.0), true).unwrap();
         assert_eq!(filter, "[1:a]anull[mix];[mix]apad=whole_dur=10.000[a]");
     }
 
@@ -1475,7 +1491,7 @@ mod filter_tests {
     fn every_graph_ends_in_silence_measured_to_the_videos_length() {
         for stall in [None, Some(30.0)] {
             let filter =
-                audio_filter(Some(1), Some(2), &sync(1.0), stall, None, 10.0, (1.0, 1.0)).unwrap();
+                audio_filter(Some(1), Some(2), &sync(1.0), stall, None, 10.0, (1.0, 1.0), true).unwrap();
             assert!(
                 filter.ends_with("apad=whole_dur=10.000[a]"),
                 "stall {stall:?}: {filter}"
@@ -1494,6 +1510,7 @@ mod filter_tests {
             None,
             10.0,
             (1.0, 1.0),
+            true,
         )
         .unwrap();
         assert!(filter.contains("atrim=0:12.500"), "{filter}");
@@ -1510,7 +1527,7 @@ mod filter_tests {
 
     #[test]
     fn a_play_that_did_not_fail_keeps_its_audio_straight() {
-        let filter = audio_filter(Some(1), None, &sync(1.0), None, None, 10.0, (1.0, 1.0)).unwrap();
+        let filter = audio_filter(Some(1), None, &sync(1.0), None, None, 10.0, (1.0, 1.0), true).unwrap();
         assert!(!filter.contains("asetrate"), "{filter}");
     }
 
@@ -1574,6 +1591,7 @@ mod fail_timing {
             crf: 20,
             preset: "veryfast".into(),
             music_level: 1.0,
+            duck_music: true,
             hitsound_level: 1.0,
             threads: Some(1),
             encoder_threads: Some(1),

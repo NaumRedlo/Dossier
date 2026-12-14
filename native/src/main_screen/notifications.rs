@@ -207,7 +207,7 @@ impl Main {
             }
             bottom = bottom.push(crate::billing::outlined(w.t("close"), Some(Message::HideError)));
             let card = ui::glass_warm(container(lines.push(bottom)).padding(26), self.glass_picture(), iced::Size::new(self.width, self.height));
-            let card = ui::grown(iced::widget::opaque(card), Point::new(0.5, 0.5), 0.0, 0.92 + 0.08 * k);
+            let card = ui::grown(iced::widget::opaque(card), Point::new(0.5, 0.0), 0.0, 0.96 + 0.04 * k);
             stack![
                 iced::widget::opaque(mouse_area(ui::veil(theme::SCRIM)).on_press(Message::HideError)),
                 container(container(card).width(theme::COLUMN).padding(Padding::ZERO.top(180.0)))

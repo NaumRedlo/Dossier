@@ -2619,7 +2619,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
         .center_x(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
-            top: 24.,
+            top: 4.,
             right: 20.,
             bottom: 8.,
             left: 20.,

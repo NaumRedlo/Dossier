@@ -77,6 +77,7 @@ fn main() -> iced::Result {
             crf: 20,
             skin: said.skin.clone(),
             music_level: said.music_level,
+            duck_music: true,
             hitsound_level: said.hitsound_level,
             play: dossier_native::render::Play::of(&said),
             rivals: Vec::new(),

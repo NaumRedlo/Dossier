@@ -16,7 +16,7 @@ pub enum Toggle {
     Clean,
 }
 
-pub const TOP: f32 = 76.0;
+pub const TOP: f32 = theme::HEADER_HEIGHT;
 pub const SEARCH_H: f32 = 40.0;
 pub const SEARCH_GAP: f32 = 12.0;
 pub const BAR_H: f32 = 28.0;

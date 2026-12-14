@@ -197,6 +197,7 @@ fn clone_settings(settings: &video::Settings) -> video::Settings {
         crf: settings.crf,
         preset: settings.preset.clone(),
         music_level: settings.music_level,
+        duck_music: settings.duck_music,
         hitsound_level: settings.hitsound_level,
         threads: settings.threads,
         encoder_threads: settings.encoder_threads,

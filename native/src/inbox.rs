@@ -238,6 +238,7 @@ mod tests {
             crf: 20,
             skin: None,
             music_level: 0.5,
+            duck_music: true,
             hitsound_level: 0.5,
             play: crate::render::Play::default(),
             rivals: Vec::new(),

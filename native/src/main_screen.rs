@@ -4,6 +4,7 @@ mod pictures;
 mod billing;
 mod video_control;
 mod settings_preview;
+use pictures::{cover_pixels, picture_limits, read_picture};
 
 mod video_view;
 const VIDEO_THUMB: (u32, u32) = (96, 54);
@@ -1029,7 +1030,11 @@ impl Main {
             looking: None,
             live: None,
             live_before: None,
-            hatch: ui::hatched_picture(live::SIZE.0, live::SIZE.1, |_| 0.0),
+            hatch: {
+                static HATCH: std::sync::LazyLock<image::Handle> =
+                    std::sync::LazyLock::new(|| ui::hatched_picture(live::SIZE.0, live::SIZE.1, |_| 0.0));
+                HATCH.clone()
+            },
             trail: None,
             strip_view: None,
             progress_shown: 0.0,
@@ -2024,7 +2029,7 @@ impl Main {
                         .then(|| crate::maps::known(&hash))
                         .flatten()
                         .and_then(|known| crate::news::picture(&known.cover()))
-                        .and_then(|bytes| scene_pixels(::image::load_from_memory(&bytes).ok()?))
+                        .and_then(|bytes| scene_pixels(read_picture(std::io::Cursor::new(&bytes))?))
                 });
                 Message::Scene(hash, scene)
             }));
@@ -2488,10 +2493,18 @@ impl Main {
                     crate::tokio_sleep(std::time::Duration::from_millis(250)).await;
                     name
                 }, |name| D::Archive(crate::duels_screen::archive::Message::Search(name))).map(wrap),
-                Effect::ArchiveCover(_) if offline => Task::none(),
+                Effect::ArchiveCover(set) if offline => Task::done(wrap(D::Archive(crate::duels_screen::archive::Message::Cover(set, None)))),
                 Effect::ArchiveCover(set) => ui::in_thread(move || {
-                    let url = format!("https://assets.ppy.sh/beatmaps/{set}/covers/cover.jpg");
-                    let handle = crate::news::picture(&url).and_then(|bytes| decoded_from(&bytes, 600, None));
+                    let urls = [
+                        format!("https://assets.ppy.sh/beatmaps/{set}/covers/cover@2x.jpg"),
+                        format!("https://assets.ppy.sh/beatmaps/{set}/covers/cover.jpg"),
+                        format!("https://assets.ppy.sh/beatmaps/{set}/covers/card@2x.jpg"),
+                        format!("https://assets.ppy.sh/beatmaps/{set}/covers/card.jpg"),
+                    ];
+                    let handle = urls
+                        .iter()
+                        .find_map(|url| crate::news::picture(url))
+                        .and_then(|bytes| decoded_bounded(&bytes, 1280, 480_000));
                     D::Archive(crate::duels_screen::archive::Message::Cover(set, handle))
                 }).map(wrap),
                 Effect::ArchivePage(before) => ui::in_thread(move || {
@@ -3729,6 +3742,15 @@ impl Main {
                     return iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus::<Message>());
                 } else if self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels && self.duels.watching.is_some() {
                     let effects = self.duels.update(crate::duels_screen::Message::Unwatch, self.now_unix);
+                    return self.duels_work(effects);
+                } else if self.overlay == Overlay::Community
+                    && self.community_section == crate::community_screen::Section::Duels
+                    && self.duels.archive.is_browsing()
+                {
+                    let effects = self.duels.update(
+                        crate::duels_screen::Message::Archive(crate::duels_screen::archive::Message::Back),
+                        self.now_unix,
+                    );
                     return self.duels_work(effects);
                 } else if self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Pools && self.pools.cancel_next().is_some() {
                     return self.update(Message::PoolHot(crate::pools_screen::Hot::Cancel));
@@ -6110,7 +6132,11 @@ impl Main {
         let duel_strip: Element<'_, Message> = if in_duels { Space::new().into() } else {
             crate::duel_view::away_strip(&self.duels, &self.words, self.now_unix).map(|strip| strip.map(wrap)).unwrap_or_else(|| Space::new().into())
         };
-        let duel_glow: Element<'_, Message> = if in_duels { crate::duel_view::draft_glow(&self.duels).map(|glow| glow.map(wrap)).unwrap_or_else(blank) } else { blank() };
+        let draft_alpha = sheet * awake * self.overlay_share(Overlay::Community).unwrap_or_default();
+        let duel_glow: Element<'_, Message> = if in_duels && draft_alpha > 0.001 {
+            ui::fading(draft_alpha, || crate::duel_view::draft_glow(&self.duels))
+                .map(|glow| glow.map(wrap)).unwrap_or_else(blank)
+        } else { blank() };
         let duel_leaving: Element<'_, Message> = if self.duel_leaving { crate::duel_view::leaving(&self.words).map(wrap) } else { Space::new().into() };
         let menu = self.menu_layer();
         let signing = self.sign_in_layer();
@@ -6193,7 +6219,7 @@ impl Main {
         }
         if self.entries().is_empty() {
             return column![
-                Space::new().height(theme::CONTROL_HEIGHT + 4.0 + 22.0),
+                Space::new().height(theme::HEADER_HEIGHT),
                 Space::new().height(Length::Fill),
                 ui::on_surface(surface, || self.viewer(s)),
             ]
@@ -6228,8 +6254,9 @@ impl Main {
         let words = words.push(self.circle(CIRCLE_SIDE, true));
         let top = row![Space::new().width(BRAND_WIDTH)].align_y(iced::Center).height(theme::CONTROL_HEIGHT + 4.0);
         container(top.push(ui::grow()).push(words))
-        .padding(Padding { top: 22., right: 40., bottom: 0.0, left: 40.0 })
+        .padding(Padding { top: 22., right: 40., bottom: 18.0, left: 40.0 })
         .width(Length::Fill)
+        .height(theme::HEADER_HEIGHT)
         .into()
     }
 
@@ -7189,7 +7216,7 @@ impl Main {
         let player = person.player.filter(|_| person.outside || chat.is_none());
         match (staged || self.settings.token.is_empty(), player, chat) {
             (false, Some(_), _) | (false, _, Some(_)) => {
-                let Some(request) = self.dossier_cache.request(person.id, Instant::now(), unix_now()) else {
+                let Some(request) = self.dossier_cache.request_for(person.id, player, Instant::now(), unix_now()) else {
                     return self.scrape_task(at);
                 };
                 let (server, token, device, id) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone(), person.id);
@@ -7331,7 +7358,7 @@ impl Main {
     }
 
     fn sided_unless<'a>(&'a self, entries: Vec<crate::sidebar::Entry<Message>>, body: Element<'a, Message>, scale: f32, tucked: bool) -> Element<'a, Message> {
-        let top = theme::CONTROL_HEIGHT + 4.0 + 22.0;
+        let top = theme::HEADER_HEIGHT;
         let page = column![Space::new().height(top), ui::clipped(ui::scaled(body, scale))].width(Length::Fill).height(Length::Fill);
         if tucked {
             return page.into();
@@ -7350,7 +7377,7 @@ impl Main {
         if self.community_section == crate::community_screen::Section::Pools {
             ground.pools_clocks = self.pools_marks.clocks(self.now);
             ground.pools_clocks.today = self.now_unix;
-            ground.pools_clocks.high = (self.height - 62.0) / COMMUNITY_SCALE;
+            ground.pools_clocks.high = (self.height - theme::HEADER_HEIGHT) / COMMUNITY_SCALE;
             if !self.gallery {
                 ground.pools_clocks.covers = self.thumb_pictures.shown(self.now);
             }
@@ -7470,7 +7497,7 @@ impl Main {
                 let panel: Element<'_, Message> = ui::scaled(panel, COMMUNITY_SCALE).into();
                 let shield = iced::widget::opaque(mouse_area(ui::veil(Color::from_rgba(0.027, 0.012, 0.016, 0.88 * ground.person_k)))
                     .on_press(Message::Community(crate::community_screen::Message::Person(None))).interaction(iced::mouse::Interaction::Idle));
-                let page = column![Space::new().height(theme::CONTROL_HEIGHT + 26.0), panel].width(Length::Fill).height(Length::Fill);
+                let page = column![Space::new().height(theme::HEADER_HEIGHT), panel].width(Length::Fill).height(Length::Fill);
                 layers.push(shield.into());
                 layers.push(page.into());
             }
@@ -7478,7 +7505,7 @@ impl Main {
                 let veil = iced::widget::opaque(mouse_area(ui::veil(Color::from_rgba(0.027, 0.012, 0.016, 0.88 * ground.read_k)))
                     .on_press(Message::Community(crate::community_screen::Message::Unread)).interaction(iced::mouse::Interaction::Idle));
                 let sheet: Element<'_, Message> = ui::scaled(sheet.map(Message::Community), COMMUNITY_SCALE).into();
-                let page = column![Space::new().height(theme::CONTROL_HEIGHT + 26.0), sheet].width(Length::Fill).height(Length::Fill);
+                let page = column![Space::new().height(theme::HEADER_HEIGHT), sheet].width(Length::Fill).height(Length::Fill);
                 layers.push(veil.into());
                 layers.push(page.into());
             }
@@ -8501,7 +8528,8 @@ impl Main {
         };
         let whole = ui::fading((open * 2.5).min(1.0), || {
             let framed = iced::widget::opaque(ui::glass(container(panel).width(wide), self.glass_picture(), window));
-            ui::grown(framed, Point::new(0.5, 0.5), 0.0, 0.92 + 0.08 * open)
+            let icon = 22.0 + (theme::CONTROL_HEIGHT + 4.0) / 2.0;
+            ui::grown(framed, Point::new(1.0 - (CIRCLE_SIDE / 2.0) / wide, 0.0), (1.0 - open) * (MENU_TOP - icon), 0.02 + 0.98 * open)
         });
         let x = (self.width - right - wide).max(16.0);
         let backdrop: Element<'_, Message> = if self.menu_open.value() {
@@ -8647,14 +8675,14 @@ impl Main {
 }
 
 pub fn fitted_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
-    let picture = ::image::load_from_memory(bytes).ok()?;
-    let picture = if picture.width() > widest { picture.resize(widest, u32::MAX, ::image::imageops::FilterType::Lanczos3) } else { picture };
+    let picture = read_picture(std::io::Cursor::new(bytes))?;
+    let picture = if picture.width() > widest || picture.height() > 4096 { picture.resize(widest, 4096, ::image::imageops::FilterType::Lanczos3) } else { picture };
     let (width, height) = (picture.width(), picture.height());
     Some(image::Handle::from_rgba(width, height, picture.to_rgba8().into_raw()))
 }
 
 pub fn poster_bytes(bytes: &[u8]) -> Option<image::Handle> {
-    let picture = ::image::load_from_memory(bytes).ok()?;
+    let picture = read_picture(std::io::Cursor::new(bytes))?;
     let high = picture.height().min(300).max(1);
     let picture = picture.resize(u32::MAX, high, ::image::imageops::FilterType::Lanczos3);
     let (width, height) = (picture.width(), picture.height());
@@ -8668,8 +8696,8 @@ pub fn poster_bytes(bytes: &[u8]) -> Option<image::Handle> {
 }
 
 pub fn backdrop_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
-    let picture = ::image::load_from_memory(bytes).ok()?;
-    let picture = if picture.width() > widest { picture.resize(widest, u32::MAX, ::image::imageops::FilterType::Triangle) } else { picture };
+    let picture = read_picture(std::io::Cursor::new(bytes))?;
+    let picture = if picture.width() > widest || picture.height() > 4096 { picture.resize(widest, 4096, ::image::imageops::FilterType::Triangle) } else { picture };
     let mut soft = picture.to_rgba8();
     for pixel in soft.pixels_mut() {
         for channel in 0..3 {
@@ -8726,8 +8754,8 @@ pub fn flag_shape(bytes: Vec<u8>) -> Vec<u8> {
 }
 
 pub fn covered_bytes(bytes: &[u8], width: u32, height: u32) -> Option<image::Handle> {
-    let picture = ::image::load_from_memory(bytes).ok()?;
-    let picture = picture.resize_to_fill(width, height, ::image::imageops::FilterType::Lanczos3).to_rgba8();
+    let picture = read_picture(std::io::Cursor::new(bytes))?;
+    let picture = cover_pixels(picture, width, height, ::image::imageops::FilterType::Lanczos3)?.into_rgba8();
     Some(image::Handle::from_rgba(width, height, picture.into_raw()))
 }
 
@@ -8768,7 +8796,13 @@ pub fn moving_bytes(bytes: &[u8], side: u32) -> Option<Moving> {
     if !bytes.starts_with(b"GIF8") {
         return None;
     }
-    let decoder = ::image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    use ::image::ImageDecoder;
+    let mut decoder = ::image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    decoder.set_limits(picture_limits()).ok()?;
+    let (width, height) = decoder.dimensions();
+    // Large animations fall back to the static avatar instead of repeatedly
+    // compositing a multi-megapixel canvas for a small tile.
+    if u64::from(width) * u64::from(height) > 4_194_304 { return None; }
     let mut moving = Moving { frames: Vec::new(), ends_ms: Vec::new(), shown: 0 };
     let mut stride = 1usize;
     let mut elapsed = 0u32;
@@ -8796,9 +8830,9 @@ pub fn moving_bytes(bytes: &[u8], side: u32) -> Option<Moving> {
                 continue;
             }
         }
-        let picture = ::image::DynamicImage::ImageRgba8(frame.into_buffer())
-            .resize_to_fill(side, side, ::image::imageops::FilterType::Triangle)
-            .to_rgba8();
+        let picture = cover_pixels(
+            ::image::DynamicImage::ImageRgba8(frame.into_buffer()), side, side, ::image::imageops::FilterType::Triangle,
+        )?.into_rgba8();
         moving.frames.push(image::Handle::from_rgba(side, side, picture.into_raw()));
         moving.ends_ms.push(elapsed);
     }
@@ -8806,9 +8840,7 @@ pub fn moving_bytes(bytes: &[u8], side: u32) -> Option<Moving> {
 }
 
 pub fn decoded_bytes(bytes: &[u8], side: u32) -> Option<image::Handle> {
-    let picture = ::image::load_from_memory(bytes).ok()?;
-    let picture = picture.resize_to_fill(side, side, ::image::imageops::FilterType::Lanczos3).to_rgba8();
-    Some(image::Handle::from_rgba(side, side, picture.into_raw()))
+    covered_bytes(bytes, side, side)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -8949,45 +8981,56 @@ pub fn mod_badge_sized<'a, Message: 'a>(acronym: &str, size: f32) -> Element<'a,
 }
 
 pub(crate) fn scene_picture(path: &Path) -> Option<image::Handle> {
-    scene_pixels(::image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?)
+    scene_pixels(read_picture(std::io::BufReader::new(std::fs::File::open(path).ok()?))?)
 }
 
 fn scene_pixels(picture: ::image::DynamicImage) -> Option<image::Handle> {
-    let scaled = if picture.width() > SCENE_WIDTH {
-        picture.resize(SCENE_WIDTH, u32::MAX, ::image::imageops::FilterType::Triangle)
+    let scaled = if picture.width() > SCENE_WIDTH || picture.height() > SCENE_WIDTH * 2 {
+        picture.resize(SCENE_WIDTH, SCENE_WIDTH * 2, ::image::imageops::FilterType::Triangle)
     } else { picture };
     let rgba = scaled.fast_blur(3.0).into_rgba8();
     Some(image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
 pub fn decoded(path: &Path, max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
-    let picture = ::image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let picture = read_picture(std::io::BufReader::new(std::fs::File::open(path).ok()?))?;
     shaped(picture, max_width, cover)
 }
 
 pub fn decoded_from(bytes: &[u8], max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
-    shaped(::image::load_from_memory(bytes).ok()?, max_width, cover)
+    shaped(read_picture(std::io::Cursor::new(bytes))?, max_width, cover)
+}
+
+pub fn decoded_bounded(bytes: &[u8], max_width: u32, max_pixels: u32) -> Option<image::Handle> {
+    let mut picture = read_picture(std::io::Cursor::new(bytes))?;
+    if max_width == 0 || max_pixels == 0 {
+        return None;
+    }
+    let (w, h) = (picture.width().max(1), picture.height().max(1));
+    let mut scale = if w > max_width { max_width as f64 / w as f64 } else { 1.0 };
+    let scaled_pixels = (w as f64 * scale) * (h as f64 * scale);
+    if scaled_pixels > f64::from(max_pixels) {
+        scale *= (f64::from(max_pixels) / scaled_pixels).sqrt();
+    }
+    if scale < 0.999 {
+        let nw = ((w as f64 * scale).floor() as u32).max(1);
+        let nh = ((h as f64 * scale).floor() as u32).max(1);
+        picture = picture.resize_exact(nw, nh, ::image::imageops::FilterType::Triangle);
+    }
+    let rgba = picture.into_rgba8();
+    Some(image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
 fn shaped(picture: ::image::DynamicImage, max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
     let picture = match cover {
-        Some((w, h)) => {
-            let scale = (w as f64 / picture.width() as f64).max(h as f64 / picture.height() as f64);
-            let (sw, sh) = ((picture.width() as f64 * scale).ceil() as u32, (picture.height() as f64 * scale).ceil() as u32);
-            let resized = picture.resize_exact(sw.max(w), sh.max(h), ::image::imageops::FilterType::Triangle);
-            resized.crop_imm((resized.width() - w) / 2, (resized.height() - h) / 2, w, h)
+        Some((w, h)) => cover_pixels(picture, w, h, ::image::imageops::FilterType::Triangle)?,
+        None if max_width == 0 => return None,
+        None if picture.width() > max_width || picture.height() > 4096 => {
+            picture.resize(max_width, 4096, ::image::imageops::FilterType::Triangle)
         }
-        None => {
-            let scaled = if picture.width() > max_width {
-                let h = (picture.height() as f64 * max_width as f64 / picture.width() as f64).round() as u32;
-                picture.resize_exact(max_width, h.max(1), ::image::imageops::FilterType::Triangle)
-            } else {
-                picture
-            };
-            scaled
-        }
+        None => picture,
     };
-    let rgba = picture.to_rgba8();
+    let rgba = picture.into_rgba8();
     Some(image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 

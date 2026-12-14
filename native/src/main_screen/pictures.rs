@@ -229,3 +229,44 @@ impl Main {
         })
     }
 }
+
+pub(super) fn picture_limits() -> ::image::Limits {
+    let mut limits = ::image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits
+}
+
+pub(super) fn read_picture(
+    input: impl std::io::BufRead + std::io::Seek,
+) -> Option<::image::DynamicImage> {
+    let mut reader = ::image::ImageReader::new(input)
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(picture_limits());
+    reader.decode().ok()
+}
+
+// Crop in source coordinates. Scaling a panorama to the target height first
+// can allocate a huge intermediate image even for a tiny avatar.
+pub(super) fn cover_pixels(
+    picture: ::image::DynamicImage,
+    w: u32,
+    h: u32,
+    filter: ::image::imageops::FilterType,
+) -> Option<::image::DynamicImage> {
+    let (sw, sh) = (picture.width(), picture.height());
+    if sw == 0 || sh == 0 || w == 0 || h == 0 {
+        return None;
+    }
+    let scale = (sw as f64 / w as f64).min(sh as f64 / h as f64);
+    let cw = ((w as f64 * scale).round() as u32).clamp(1, sw);
+    let ch = ((h as f64 * scale).round() as u32).clamp(1, sh);
+    let cropped = if (cw, ch) == (sw, sh) {
+        picture
+    } else {
+        picture.crop_imm((sw - cw) / 2, (sh - ch) / 2, cw, ch)
+    };
+    Some(cropped.resize_exact(w, h, filter))
+}

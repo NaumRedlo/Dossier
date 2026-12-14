@@ -10,6 +10,7 @@ const RETRY: Duration = Duration::from_secs(15);
 pub struct Request {
     pub scope: String,
     pub id: i64,
+    pub player: Option<i64>,
     serial: u64,
 }
 
@@ -53,13 +54,17 @@ impl Cache {
     pub fn loading(&self, id: i64) -> bool { self.pending.contains_key(&id) }
 
     pub fn request(&mut self, id: i64, now: Instant, unix: i64) -> Option<Request> {
+        self.request_for(id, None, now, unix)
+    }
+
+    pub fn request_for(&mut self, id: i64, player: Option<i64>, now: Instant, unix: i64) -> Option<Request> {
         if self.scope.is_empty() || self.loading(id)
             || self.entries.get(&id).is_some_and(|entry| (0..FRESH).contains(&(unix - entry.saved_at)))
             || self.attempted.get(&id).is_some_and(|at| now.saturating_duration_since(*at) < RETRY) {
             return None;
         }
         self.serial += 1;
-        let request = Request { scope: self.scope.clone(), id, serial: self.serial };
+        let request = Request { scope: self.scope.clone(), id, player, serial: self.serial };
         self.pending.insert(id, request.clone());
         self.attempted.insert(id, now);
         Some(request)
@@ -69,8 +74,12 @@ impl Cache {
         self.scope == request.scope && self.pending.get(&request.id) == Some(request)
     }
 
+    fn belongs(request: &Request, dossier: &Me) -> bool {
+        dossier.person.id == request.id || request.player.is_some_and(|player| dossier.person.player == Some(player))
+    }
+
     pub fn cached(&mut self, request: &Request, entry: Entry, unix: i64) -> bool {
-        if !self.matches(request) || entry.dossier.person.id != request.id
+        if !self.matches(request) || !Self::belongs(request, &entry.dossier)
             || entry.saved_at <= 0 || entry.saved_at > unix
             || self.entries.get(&request.id).is_some_and(|old| old.saved_at >= entry.saved_at) {
             return false;
@@ -82,7 +91,7 @@ impl Cache {
     pub fn finish(&mut self, request: &Request, said: Result<Me, String>, unix: i64) -> Option<Entry> {
         if !self.matches(request) { return None; }
         self.pending.remove(&request.id);
-        let dossier = said.ok().filter(|me| me.person.id == request.id)?;
+        let dossier = said.ok().filter(|me| Self::belongs(request, me))?;
         let entry = Entry { saved_at: unix, dossier };
         self.entries.insert(request.id, entry.clone());
         Some(entry)
@@ -185,5 +194,23 @@ mod tests {
         std::fs::write(path(&root, &request), "broken").unwrap();
         assert!(load(&root, &request).is_none());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn player_dossiers_accept_matching_player_id_even_when_row_id_differs() {
+        let mut cache = Cache::default();
+        cache.configure(scope("server", "token", "device", 0));
+        let request = cache.request_for(-42, Some(42), Instant::now(), 1000).unwrap();
+        let mut wrong = me(0, 5);
+        wrong.person.player = Some(99);
+        assert!(cache.finish(&request, Ok(wrong), 1000).is_none());
+        assert!(cache.get(-42).is_none());
+
+        let retry = cache.request_for(-42, Some(42), Instant::now() + RETRY, 1020).unwrap();
+        let mut right = me(0, 77);
+        right.person.player = Some(42);
+        let entry = cache.finish(&retry, Ok(right), 1020).unwrap();
+        assert_eq!(entry.dossier.points, 77);
+        assert_eq!(cache.get(-42).unwrap().dossier.points, 77);
     }
 }

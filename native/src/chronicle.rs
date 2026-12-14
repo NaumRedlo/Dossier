@@ -1431,7 +1431,7 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             pieces.push((*part, card));
         }
     }
-    container(lanes::lanes(pieces, plan).spacing(12.0).room(2.0, 28.0)).padding(Padding { top: 12.0, right: 40.0, bottom: 0.0, left: 40.0 }).width(Length::Fill).height(Length::Fill).into()
+    container(lanes::lanes(pieces, plan).spacing(12.0).room(2.0, 28.0)).padding(Padding { top: 4.0, right: 40.0, bottom: 0.0, left: 40.0 }).width(Length::Fill).height(Length::Fill).into()
 }
 
 #[cfg(test)]

@@ -47,7 +47,7 @@ impl Main {
 
     pub(super) fn videos_lone<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
         match self.signed_in() {
-            true => stack![content, container(self.videos_switch()).padding(Padding { top: 34.0, right: 0.0, bottom: 0.0, left: 40.0 })].width(Length::Fill).height(Length::Fill).into(),
+            true => stack![content, container(self.videos_switch()).padding(Padding { top: 4.0, right: 0.0, bottom: 0.0, left: 40.0 })].width(Length::Fill).height(Length::Fill).into(),
             false => content,
         }
     }
@@ -61,7 +61,7 @@ impl Main {
         for line in lines {
             rows = rows.push(line);
         }
-        scrollable(container(rows).padding(Padding { top: 34.0, right: 28.0, bottom: 24.0, left: 28.0 })).direction(ui::hidden_bar()).width(Length::Fill).height(Length::Fill).into()
+        scrollable(container(rows).padding(Padding { top: 4.0, right: 28.0, bottom: 24.0, left: 28.0 })).direction(ui::hidden_bar()).width(Length::Fill).height(Length::Fill).into()
     }
 
     pub(super) fn videos_view(&self) -> Element<'_, Message> {
@@ -82,7 +82,7 @@ impl Main {
             }
             (false, _, false) => self.videos_listed(self.video_head(), self.store.videos.iter().enumerate().map(|(at, video)| self.video_row(at, video)).collect()),
         };
-        let sheet = column![Space::new().height(theme::CONTROL_HEIGHT + 4.0 + 22.0), page].width(Length::Fill).height(Length::Fill);
+        let sheet = column![Space::new().height(theme::HEADER_HEIGHT), ui::clipped(page)].width(Length::Fill).height(Length::Fill);
         let opened = self.stage_open.interpolate(0.0, 1.0, self.now);
         let shown = !self.mini_player && opened > 0.001;
         let stage: Element<'_, Message> = match (&self.player, self.open_video.and_then(|at| self.store.videos.get(at)), self.sharing.opened()) {

@@ -445,7 +445,7 @@ const READ_WIDE: f32 = 760.0;
 const TURNING: f32 = 16.0;
 const TURNING_LARGE: f32 = 26.0;
 const GRID_GAP: f32 = 10.0;
-const STAGE_ROOM: Padding = Padding { top: 8.0, right: 40.0, bottom: 28.0, left: 40.0 };
+const STAGE_ROOM: Padding = Padding { top: 6.0, right: 40.0, bottom: 28.0, left: 40.0 };
 
 pub(crate) fn sheet_seen(k: f32) -> f32 {
     k.clamp(0.0, 1.0)
@@ -546,7 +546,7 @@ fn notice_banner<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
     }));
     let k = ground.notice_k.clamp(0.0, 1.0);
     let shown: Element<'a, Message> = ui::fading(k, || line.into());
-    let held = container(shown).padding(Padding { top: 10.0, right: 40.0, bottom: 4.0, left: 40.0 });
+    let held = container(shown).padding(Padding { top: 6.0, right: 40.0, bottom: 4.0, left: 40.0 });
     Some(ui::collapsing(held, k))
 }
 
@@ -555,7 +555,7 @@ pub(crate) fn reading_above<'a>(ground: &Ground<'a>) -> Option<Element<'a, Messa
 }
 
 fn rolled<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
-    let rolled = scrollable(container(inside).center_x(Length::Fill).padding(Padding { top: 12.0, right: 40.0, bottom: 28.0, left: 40.0 }))
+    let rolled = scrollable(container(inside).center_x(Length::Fill).padding(Padding { top: 6.0, right: 40.0, bottom: 28.0, left: 40.0 }))
         .style(ui::thin_scroll).direction(ui::hidden_bar())
         .width(Length::Fill)
         .height(Length::Fill);
@@ -751,7 +751,7 @@ pub(crate) fn moved<'a>(by: i32) -> Element<'a, Message> {
         .into()
 }
 
-pub(crate) fn country_name(code: &str, lang: crate::lang::Lang) -> String {
+fn country_lookup(code: &str, lang: crate::lang::Lang) -> Option<&'static str> {
     let up = code.trim().to_ascii_uppercase();
     let ru = matches!(lang, crate::lang::Lang::Ru);
     let found = match up.as_str() {
@@ -794,6 +794,14 @@ pub(crate) fn country_name(code: &str, lang: crate::lang::Lang) -> String {
         "IL" => if ru { "Израиль" } else { "Israel" },
         "AE" => if ru { "ОАЭ" } else { "United Arab Emirates" },
         "SA" => if ru { "Саудовская Аравия" } else { "Saudi Arabia" },
+        "QA" => if ru { "Катар" } else { "Qatar" },
+        "KW" => if ru { "Кувейт" } else { "Kuwait" },
+        "BH" => if ru { "Бахрейн" } else { "Bahrain" },
+        "OM" => if ru { "Оман" } else { "Oman" },
+        "JO" => if ru { "Иордания" } else { "Jordan" },
+        "LB" => if ru { "Ливан" } else { "Lebanon" },
+        "IQ" => if ru { "Ирак" } else { "Iraq" },
+        "IR" => if ru { "Иран" } else { "Iran" },
         "FI" => if ru { "Финляндия" } else { "Finland" },
         "SE" => if ru { "Швеция" } else { "Sweden" },
         "NO" => if ru { "Норвегия" } else { "Norway" },
@@ -818,10 +826,15 @@ pub(crate) fn country_name(code: &str, lang: crate::lang::Lang) -> String {
         "AL" => if ru { "Албания" } else { "Albania" },
         "GR" => if ru { "Греция" } else { "Greece" },
         "CY" => if ru { "Кипр" } else { "Cyprus" },
+        "MT" => if ru { "Мальта" } else { "Malta" },
         "IT" => if ru { "Италия" } else { "Italy" },
         "ES" => if ru { "Испания" } else { "Spain" },
         "PT" => if ru { "Португалия" } else { "Portugal" },
         "IE" => if ru { "Ирландия" } else { "Ireland" },
+        "AD" => if ru { "Андорра" } else { "Andorra" },
+        "MC" => if ru { "Монако" } else { "Monaco" },
+        "LI" => if ru { "Лихтенштейн" } else { "Liechtenstein" },
+        "SM" => if ru { "Сан-Марино" } else { "San Marino" },
         "BR" => if ru { "Бразилия" } else { "Brazil" },
         "AR" => if ru { "Аргентина" } else { "Argentina" },
         "CL" => if ru { "Чили" } else { "Chile" },
@@ -829,18 +842,57 @@ pub(crate) fn country_name(code: &str, lang: crate::lang::Lang) -> String {
         "PE" => if ru { "Перу" } else { "Peru" },
         "MX" => if ru { "Мексика" } else { "Mexico" },
         "UY" => if ru { "Уругвай" } else { "Uruguay" },
+        "PY" => if ru { "Парагвай" } else { "Paraguay" },
+        "BO" => if ru { "Боливия" } else { "Bolivia" },
         "VE" => if ru { "Венесуэла" } else { "Venezuela" },
         "EC" => if ru { "Эквадор" } else { "Ecuador" },
+        "CR" => if ru { "Коста-Рика" } else { "Costa Rica" },
+        "PA" => if ru { "Панама" } else { "Panama" },
+        "DO" => if ru { "Доминикана" } else { "Dominican Republic" },
+        "PR" => if ru { "Пуэрто-Рико" } else { "Puerto Rico" },
+        "GT" => if ru { "Гватемала" } else { "Guatemala" },
+        "HN" => if ru { "Гондурас" } else { "Honduras" },
+        "SV" => if ru { "Сальвадор" } else { "El Salvador" },
+        "NI" => if ru { "Никарагуа" } else { "Nicaragua" },
+        "CU" => if ru { "Куба" } else { "Cuba" },
+        "JM" => if ru { "Ямайка" } else { "Jamaica" },
+        "TT" => if ru { "Тринидад и Тобаго" } else { "Trinidad and Tobago" },
         "ZA" => if ru { "ЮАР" } else { "South Africa" },
         "EG" => if ru { "Египет" } else { "Egypt" },
         "MA" => if ru { "Марокко" } else { "Morocco" },
+        "DZ" => if ru { "Алжир" } else { "Algeria" },
+        "TN" => if ru { "Тунис" } else { "Tunisia" },
+        "NG" => if ru { "Нигерия" } else { "Nigeria" },
+        "KE" => if ru { "Кения" } else { "Kenya" },
         "MN" => if ru { "Монголия" } else { "Mongolia" },
         "PK" => if ru { "Пакистан" } else { "Pakistan" },
         "BD" => if ru { "Бангладеш" } else { "Bangladesh" },
+        "LK" => if ru { "Шри-Ланка" } else { "Sri Lanka" },
+        "NP" => if ru { "Непал" } else { "Nepal" },
+        "MM" => if ru { "Мьянма" } else { "Myanmar" },
+        "KH" => if ru { "Камбоджа" } else { "Cambodia" },
+        "LA" => if ru { "Лаос" } else { "Laos" },
+        "BN" => if ru { "Бруней" } else { "Brunei" },
+        "MV" => if ru { "Мальдивы" } else { "Maldives" },
         "MO" => if ru { "Макао" } else { "Macao" },
-        _ => return up,
+        _ => return None,
     };
-    found.to_owned()
+    Some(found)
+}
+
+pub(crate) fn country_name(code: &str, lang: crate::lang::Lang) -> String {
+    country_lookup(code, lang).map(str::to_owned).unwrap_or_else(|| code.trim().to_ascii_uppercase())
+}
+
+pub(crate) fn country_label(code: &str, fallback_name: &str, lang: crate::lang::Lang) -> String {
+    if let Some(found) = country_lookup(code, lang) {
+        return found.to_owned();
+    }
+    let fallback = fallback_name.trim();
+    if !fallback.is_empty() {
+        return fallback.to_owned();
+    }
+    code.trim().to_ascii_uppercase()
 }
 
 pub(crate) fn flag<'a>(ground: &Ground<'a>, code: &str, high: f32) -> Element<'a, Message> {
@@ -1334,7 +1386,7 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             band.into()
         }
     };
-    let page = scrollable(container(column![head, body].spacing(20)).width(Length::Fill).padding(Padding { top: 12.0, right: 40.0, bottom: 28.0, left: 40.0 }))
+    let page = scrollable(container(column![head, body].spacing(20)).width(Length::Fill).padding(Padding { top: 6.0, right: 40.0, bottom: 28.0, left: 40.0 }))
         .id(iced::widget::Id::new("community-people"))
         .on_scroll(|viewport| Message::PeopleScrolled(viewport.absolute_offset().y))
         .style(ui::thin_scroll)
@@ -1473,7 +1525,7 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
 }
 
 fn spread<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
-    let spread = scrollable(container(inside).width(Length::Fill).padding(Padding { top: 12.0, right: 40.0, bottom: 28.0, left: 40.0 }))
+    let spread = scrollable(container(inside).width(Length::Fill).padding(Padding { top: 6.0, right: 40.0, bottom: 28.0, left: 40.0 }))
         .style(ui::thin_scroll)
         .direction(ui::hidden_bar())
         .width(Length::Fill)

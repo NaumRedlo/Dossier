@@ -59,6 +59,19 @@ struct Series {
     lower_better: bool,
 }
 
+fn merge_country_rank_points(server: Vec<(i64, f64)>, samples: &[(i64, f64)], since: i64, now: i64) -> Vec<(i64, f64)> {
+    let mut by_day: std::collections::BTreeMap<i64, (i64, f64)> = samples
+        .iter()
+        .copied()
+        .filter(|(at, rank)| *at >= since && *at <= now && rank.is_finite() && *rank > 0.0)
+        .map(|(at, rank)| (at.div_euclid(DAY), (at, rank)))
+        .collect();
+    for (at, rank) in server {
+        by_day.insert(at.div_euclid(DAY), (at, rank));
+    }
+    by_day.into_values().collect()
+}
+
 fn series(ground: &Ground<'_>, whose: &Whose<'_>, metric: Metric, span: u32) -> Series {
     let card = &whose.card;
     let now = ground.now_unix;
@@ -67,7 +80,8 @@ fn series(ground: &Ground<'_>, whose: &Whose<'_>, metric: Metric, span: u32) -> 
         let history = if metric == Metric::Rank { &card.rank_history } else { &card.country_rank_history };
         let count = history.len() as i64;
         let mut points: Vec<_> = history.iter().enumerate().map(|(at, value)| (now - (count - 1 - at as i64) * DAY, *value)).filter(|(at, value)| *at >= since && value.is_finite() && *value > 0.0).collect();
-        if points.is_empty() {
+        let from_history = !points.is_empty();
+        if !from_history {
             let weeks = whose.me.map(|me| me.history.as_slice()).unwrap_or_default();
             points = weeks
                 .iter()
@@ -83,8 +97,8 @@ fn series(ground: &Ground<'_>, whose: &Whose<'_>, metric: Metric, span: u32) -> 
             }
         }
         if metric == Metric::CountryRank {
-            if points.is_empty() {
-                points = card.country_rank_samples.iter().copied().filter(|(at, rank)| *at >= since && *at <= now && rank.is_finite() && *rank > 0.0).collect();
+            if !from_history && !card.country_rank_samples.is_empty() {
+                points = merge_country_rank_points(points, &card.country_rank_samples, since, now);
             }
             if card.country_rank.is_finite() && card.country_rank > 0.0 {
                 if points.last().is_some_and(|(at, _)| at.div_euclid(DAY) == now.div_euclid(DAY)) { points.pop(); }
@@ -747,7 +761,7 @@ fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> 
     if card.level >= 1.0 {
         heading = heading.push(ui::mono_small(format!("{} {}", w.t("level-short"), card.level.floor() as u64), MUTED));
     }
-    let country = if card.country_name.is_empty() { card.country.to_ascii_uppercase() } else { card.country_name.clone() };
+    let country = screen::country_label(&card.country, &card.country_name, w.lang());
     let flag: Element<'a, Message> = match ground.flags.get(&card.country.to_ascii_lowercase()) {
         Some(handle) => iced::widget::svg(handle.clone()).width(16.0).height(11.0).opacity(ui::fade()).into(),
         None => Space::new().width(0.0).into(),
@@ -1540,7 +1554,7 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     };
     let card = card.freshened(person);
     let whose = Whose { at, person, card, me: ground.catalog.me.as_ref() };
-    container(columns(ground, &whose, ground.width - 80.0, ground.section_t, 1.0)).padding(Padding { top: 12.0, right: 40.0, bottom: 0.0, left: 40.0 }).width(Length::Fill).height(Length::Fill).into()
+    container(columns(ground, &whose, ground.width - 80.0, ground.section_t, 1.0)).padding(Padding { top: 4.0, right: 40.0, bottom: 0.0, left: 40.0 }).width(Length::Fill).height(Length::Fill).into()
 }
 
 #[cfg(test)]
@@ -1735,5 +1749,25 @@ mod age_tests {
         assert_eq!(super::years(&words, now - 364 * day, now), Some(words.n("months", 11)));
         assert_eq!(super::years(&words, now - 800 * day, now), Some(words.n("years", 2)));
         assert_eq!(words.n("months", 3), "3 месяца");
+    }
+
+    #[test]
+    fn country_rank_merges_earlier_local_samples_with_new_server_snapshots() {
+        let day = super::DAY;
+        let now = 20_000 * day + 43_200;
+        let since = now - 30 * day;
+        let samples = vec![
+            (now - 5 * day, 4_800.0),
+            (now - 2 * day, 4_650.0),
+            (now - 600, 4_600.0),
+        ];
+        // Server just started recording country_rank today (1 point)
+        let server = vec![(now - 1_200, 4_590.0)];
+        let merged = super::merge_country_rank_points(server, &samples, since, now);
+        assert_eq!(merged, vec![
+            (now - 5 * day, 4_800.0),
+            (now - 2 * day, 4_650.0),
+            (now - 1_200, 4_590.0),
+        ]);
     }
 }

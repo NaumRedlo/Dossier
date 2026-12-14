@@ -1,4 +1,4 @@
-use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
+use fluent_bundle::{concurrent::FluentBundle, FluentArgs, FluentResource, FluentValue};
 use unic_langid::{langid, LanguageIdentifier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -66,8 +66,8 @@ impl Lang {
 
 pub struct Words {
     lang: Lang,
-    bundle: FluentBundle<FluentResource>,
-    before: Option<(FluentBundle<FluentResource>, f32)>,
+    bundle: &'static FluentBundle<FluentResource>,
+    before: Option<(&'static FluentBundle<FluentResource>, f32)>,
     zone: Option<jiff::tz::Offset>,
 }
 
@@ -77,10 +77,22 @@ impl Clone for Words {
     }
 }
 
-fn bundle_for(lang: Lang) -> FluentBundle<FluentResource> {
+// Resources are embedded in the binary. Share parsed messages across screens,
+// while keeping the transition progress and time zone local to each view.
+fn bundle_for(lang: Lang) -> &'static FluentBundle<FluentResource> {
+    use std::sync::LazyLock;
+    static EN: LazyLock<FluentBundle<FluentResource>> = LazyLock::new(|| parse_bundle(Lang::En));
+    static RU: LazyLock<FluentBundle<FluentResource>> = LazyLock::new(|| parse_bundle(Lang::Ru));
+    match lang {
+        Lang::En => &EN,
+        Lang::Ru => &RU,
+    }
+}
+
+fn parse_bundle(lang: Lang) -> FluentBundle<FluentResource> {
     let resource = FluentResource::try_new(lang.source().to_owned())
         .unwrap_or_else(|(resource, _)| resource);
-    let mut bundle = FluentBundle::new(vec![lang.id()]);
+    let mut bundle = FluentBundle::new_concurrent(vec![lang.id()]);
     bundle.set_use_isolating(false);
     let _ = bundle.add_resource(resource);
     bundle
@@ -326,7 +338,7 @@ impl Words {
     }
 
     fn say(&self, key: &str, args: Option<&FluentArgs>) -> String {
-        let now = said_by(&self.bundle, key, args);
+        let now = said_by(self.bundle, key, args);
         match &self.before {
             Some((old, k)) if *k < 1.0 => typed(&said_by(old, key, args), &now, *k),
             _ => now,

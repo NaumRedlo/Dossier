@@ -2031,7 +2031,7 @@ fn view_at<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, i
         Screen::Editor(editor) if !editor.starting => state.list.iter().find(|pool| pool.id == editor.id).filter(|pool| pool.filled() > 0),
         _ => None,
     };
-    let rolled = scrollable(container(container(page).max_width(max_width)).center_x(Length::Fill).padding(Padding { top: 12.0, right: 24.0, bottom: if footed.is_some() { 108.0 } else { 28.0 }, left: 24.0 }))
+    let rolled = scrollable(container(container(page).max_width(max_width)).center_x(Length::Fill).padding(Padding { top: 6.0, right: 24.0, bottom: if footed.is_some() { 108.0 } else { 28.0 }, left: 24.0 }))
         .id(iced::widget::Id::new(SCROLL_ID))
         .style(ui::thin_scroll)
         .direction(ui::hidden_bar())

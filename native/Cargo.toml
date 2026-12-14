@@ -91,3 +91,16 @@ opt-level = 3
 
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
+
+# Gallery snapshots and cover decoding also run in the interactive dev build.
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2

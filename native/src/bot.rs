@@ -1221,11 +1221,9 @@ pub struct JobLook {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    #[serde(default)]
-    pub loudness: f64,
-    #[serde(default = "one")]
+    #[serde(default = "default_volume")]
     pub music: f32,
-    #[serde(default = "one")]
+    #[serde(default = "default_volume")]
     pub hitsounds: f32,
     #[serde(default)]
     pub play: Option<crate::render::Play>,
@@ -1237,7 +1235,7 @@ pub struct JobLook {
     pub leaderboard: Option<bool>,
 }
 
-fn one() -> f32 { 1.0 }
+fn default_volume() -> f32 { 0.5 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct JobSkin {
@@ -1436,6 +1434,9 @@ mod tests {
         assert_eq!((job.leaderboard[0].avatar.as_str(), job.leaderboard[1].avatar.as_str()), ("https://a.ppy.sh/7562902", ""));
         let older: Job = serde_json::from_str(r#"{"id": "j", "beatmap_md5": "a", "settings": {"width": 1920, "height": 1080, "fps": 60}}"#).expect("an older job");
         assert!(older.leaderboard.is_empty());
+        assert_eq!((older.settings.music, older.settings.hitsounds), (0.5, 0.5));
+        let muted: JobLook = serde_json::from_str(r#"{"width":1920,"height":1080,"fps":60,"music":0,"hitsounds":0.3,"loudness":-16}"#).unwrap();
+        assert_eq!((muted.music, muted.hitsounds), (0.0, 0.3));
         assert_eq!((older.settings.pp_counter, older.settings.strain_graph, older.settings.leaderboard), (None, None, None));
         let switched: Job = serde_json::from_str(r#"{"id": "j", "beatmap_md5": "a", "settings": {"width": 1920, "height": 1080, "fps": 60, "pp_counter": true, "strain_graph": true, "leaderboard": false, "play": {"pp_counter": false}}, "upcoming": [{"beatmap_md5": "b", "beatmapset_id": 42}]}"#).expect("switched job");
         assert_eq!((switched.settings.pp_counter, switched.settings.strain_graph, switched.settings.leaderboard), (Some(true), Some(true), Some(false)));

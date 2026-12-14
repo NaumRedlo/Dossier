@@ -1396,7 +1396,7 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
     let grown = home_scale(wide);
     let archive_scale = grown * 0.94;
     if let Some(history) = state.archive.view(state, w, now, (wide / archive_scale - 80.).max(1.)) {
-        let frame = container(history).padding(Padding { top: 18., right: 40., bottom: 22., left: 40. })
+        let frame = container(history).padding(Padding { top: 6., right: 40., bottom: 22., left: 40. })
             .center_x(Length::Fill).height(Length::Fill);
         return ui::scaled(frame, archive_scale).into();
     }
@@ -1411,7 +1411,7 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
             .width(Length::Fill)
             .height(Length::Fill);
         return container(stage)
-            .padding(Padding { top: 8.0, right: pad, bottom: 20.0, left: pad })
+            .padding(Padding { top: 6.0, right: pad, bottom: 20.0, left: pad })
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -1434,7 +1434,7 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
         row![scrollable(left).direction(ui::hidden_bar()).width(Length::Fill), scrollable(container(directory).width(LIVE_WIDTH)).direction(ui::hidden_bar()).width(LIVE_WIDTH).height(Length::Fill)].spacing(24).height(Length::Fill).into()
     };
     let page = container(body).width(Length::Fill).max_width(PAGE_WIDTH);
-    let home = container(page).padding(Padding { top: 8.0, right: 40.0, bottom: 28.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill);
+    let home = container(page).padding(Padding { top: 6.0, right: 40.0, bottom: 28.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill);
     ui::scaled(home, grown).into()
 }
 

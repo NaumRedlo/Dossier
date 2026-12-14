@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use dossier_replay::{GameMode, HitCounts, Mods, Replay, ReplayFrame};
@@ -86,12 +85,36 @@ pub fn render_once(
     crate::film::Frame::new(crate::film::reel(), size.0, size.1, pixmap.take())
 }
 
+type StreamKey = (i64, i64, u32, u32);
+
+impl RenderRequest {
+    fn key(&self) -> StreamKey {
+        (self.beatmap, self.player, self.round, self.mods.raw())
+    }
+}
+
+#[derive(Default)]
+struct State {
+    stop: bool,
+    generation: u64,
+    pending: Option<RenderRequest>,
+    latest: Option<RenderedFrame>,
+    sent_count: Option<(StreamKey, usize)>,
+}
+
+#[derive(Default)]
 struct Shared {
-    stop: AtomicBool,
-    pending: Mutex<Option<RenderRequest>>,
+    state: Mutex<State>,
     knock: Condvar,
-    latest: Mutex<Option<RenderedFrame>>,
-    sent_count: Mutex<((i64, i64, u32, u32), usize)>,
+}
+
+impl Shared {
+    fn publish(&self, generation: u64, frame: RenderedFrame) {
+        let mut state = self.state.lock().expect("duel watch");
+        if !state.stop && state.generation == generation {
+            state.latest = Some(frame);
+        }
+    }
 }
 
 struct SideWorker {
@@ -101,13 +124,7 @@ struct SideWorker {
 
 impl SideWorker {
     fn spawn() -> Self {
-        let shared = Arc::new(Shared {
-            stop: AtomicBool::new(false),
-            pending: Mutex::new(None),
-            knock: Condvar::new(),
-            latest: Mutex::new(None),
-            sent_count: Mutex::new(((0, 0, 0, 0), 0)),
-        });
+        let shared = Arc::new(Shared::default());
         let worker_shared = shared.clone();
         let handle = std::thread::Builder::new()
             .name("dossier-duel-watch".into())
@@ -117,39 +134,39 @@ impl SideWorker {
     }
 
     fn needs_frames(&self, key: (i64, i64, u32, u32), count: usize) -> bool {
-        let held = self.shared.sent_count.lock().expect("duel watch sent_count");
-        held.0 != key || count > held.1
+        let state = self.shared.state.lock().expect("duel watch");
+        state.sent_count != Some((key, count))
     }
 
-    fn push(&self, request: RenderRequest) {
+    fn push(&self, mut request: RenderRequest) {
+        let mut state = self.shared.state.lock().expect("duel watch");
         if request.frames.is_some() {
-            let mut held = self.shared.sent_count.lock().expect("duel watch sent_count");
-            *held = ((request.beatmap, request.player, request.round, request.mods.raw()), request.frame_count);
+            state.sent_count = Some((request.key(), request.frame_count));
+        } else if let Some(old) = state.pending.take().filter(|old| old.key() == request.key()) {
+            request.frames = old.frames;
         }
-        let mut pending = self.shared.pending.lock().expect("duel watch pending");
-        let kept_frames = pending.as_mut().and_then(|old| old.frames.take());
-        let mut next = request;
-        if next.frames.is_none() {
-            next.frames = kept_frames;
-        }
-        *pending = Some(next);
+        state.pending = Some(request);
         self.shared.knock.notify_one();
     }
 
     fn latest(&self) -> Option<RenderedFrame> {
-        self.shared.latest.lock().expect("duel watch latest").clone()
+        self.shared.state.lock().expect("duel watch").latest.clone()
     }
 
     fn clear(&self) {
-        *self.shared.pending.lock().expect("duel watch pending") = None;
-        *self.shared.latest.lock().expect("duel watch latest") = None;
-        *self.shared.sent_count.lock().expect("duel watch sent_count") = ((0, 0, 0, 0), 0);
+        let mut state = self.shared.state.lock().expect("duel watch");
+        state.generation = state.generation.wrapping_add(1);
+        state.pending = None;
+        state.latest = None;
+        state.sent_count = None;
     }
 }
 
 impl Drop for SideWorker {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
+        // Change the wait predicate under the same lock as Condvar::wait.
+        // Release it before joining so the worker can observe shutdown.
+        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
         self.shared.knock.notify_one();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
@@ -157,27 +174,25 @@ impl Drop for SideWorker {
     }
 }
 
-fn wait_request(shared: &Shared) -> Option<RenderRequest> {
-    let mut pending = shared.pending.lock().expect("duel watch pending");
-    loop {
-        if shared.stop.load(Ordering::SeqCst) {
-            return None;
+fn wait_request(shared: &Shared) -> Option<(u64, RenderRequest)> {
+    let mut state = shared.state.lock().expect("duel watch");
+    while !state.stop {
+        if let Some(req) = state.pending.take() {
+            return Some((state.generation, req));
         }
-        if let Some(req) = pending.take() {
-            return Some(req);
-        }
-        pending = shared.knock.wait(pending).expect("duel watch pending");
+        state = shared.knock.wait(state).expect("duel watch");
     }
+    None
 }
 
 fn run_worker(shared: Arc<Shared>) {
     let reel = crate::film::reel();
     let mut cached_frames: Vec<ReplayFrame> = Vec::new();
-    let mut cached_key: (i64, i64, u32, u32) = (0, 0, 0, 0);
+    let mut cached_key = None;
     let mut next_req = wait_request(&shared);
 
-    while let Some(mut req) = next_req {
-        let key = (req.beatmap, req.player, req.round, req.mods.raw());
+    while let Some((generation, mut req)) = next_req {
+        let key = Some((generation, req.key()));
         if key != cached_key {
             cached_frames.clear();
             cached_key = key;
@@ -202,7 +217,7 @@ fn run_worker(shared: Arc<Shared>) {
                 let layout = dossier_render::Layout::new(current.size.0, current.size.1);
                 let pixmap = scene.frame(current.time_ms as f64, &layout);
                 let frame = crate::film::Frame::new(reel, current.size.0, current.size.1, pixmap.take());
-                *shared.latest.lock().expect("duel watch latest") = Some(RenderedFrame {
+                shared.publish(generation, RenderedFrame {
                     beatmap: current.beatmap,
                     player: current.player,
                     round: current.round,
@@ -211,14 +226,14 @@ fn run_worker(shared: Arc<Shared>) {
                 });
                 drawn_key = (current.time_ms, current.size);
             }
-            let Some(incoming) = wait_request(&shared) else {
+            let Some((incoming_generation, incoming)) = wait_request(&shared) else {
                 return;
             };
-            let inc_key = (incoming.beatmap, incoming.player, incoming.round, incoming.mods.raw());
+            let inc_key = Some((incoming_generation, incoming.key()));
             let backdrop_now = incoming.stage.backdrop_for(incoming.size).is_some();
             let backdrop_resized = backdrop_now && incoming.size != scene_size;
             if inc_key != cached_key || incoming.frames.is_some() || backdrop_now != has_backdrop || backdrop_resized {
-                next_req = Some(incoming);
+                next_req = Some((incoming_generation, incoming));
                 break;
             }
             current = incoming;
@@ -253,5 +268,38 @@ impl LiveEngine {
         for worker in &self.sides {
             worker.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_a_view_rejects_an_in_flight_frame() {
+        let side = SideWorker::spawn();
+        let frame = RenderedFrame {
+            beatmap: 7, player: 12, round: 1, time_ms: 20,
+            frame: crate::film::Frame::new(crate::film::reel(), 1, 1, vec![255; 4]),
+        };
+        side.clear();
+        side.shared.publish(0, frame.clone());
+        assert!(side.latest().is_none());
+        side.shared.publish(1, frame);
+        assert!(side.latest().is_some());
+    }
+
+    #[test]
+    fn closing_an_idle_watch_always_wakes_both_workers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..32 {
+                let engine = LiveEngine::new();
+                std::thread::yield_now();
+                drop(engine);
+            }
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("watch workers stopped");
     }
 }

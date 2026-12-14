@@ -1522,7 +1522,7 @@ pub fn view<'a>(state: &State, duel: &Duel, w: &Words, now: i64, wide: f32) -> E
     }
     let outer_max = if in_meeting { (wide * 0.92).clamp(1200.0, 1760.0) } else { 1200.0 };
     let framed = container(container(page).width(Length::Fill).max_width(outer_max).height(Length::Fill))
-        .padding(Padding { top: 8.0, right: 40.0, bottom: 24.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill);
+        .padding(Padding { top: 6.0, right: 40.0, bottom: 24.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill);
     framed.into()
 }
 

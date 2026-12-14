@@ -259,6 +259,7 @@ fn steps(
         crf: 20,
         skin,
         music_level: job.settings.music,
+        duck_music: false,
         hitsound_level: job.settings.hitsounds,
         play,
         rivals: if play.leaderboard { rivals_of(&job.leaderboard) } else { Vec::new() },
@@ -292,16 +293,16 @@ fn steps(
     if let Ok(mut said) = progress.lock() {
         *said = serde_json::json!({"stage": "polishing"});
     }
-    let level = if job.settings.loudness < 0.0 { job.settings.loudness } else { -14.0 };
-    let even = folder.join("even.mp4");
-    loudness(&setup.ffmpeg, &raw, &even, level)?;
     let drawn_length = Duration::from_millis(drawn_media.length_ms.max(1_000) as u64);
-    let sent = if job.most > 0 && std::fs::metadata(&even).map(|m| m.len()).unwrap_or(0) > job.most {
+    let sent = if job.most > 0 && std::fs::metadata(&raw).map(|m| m.len()).unwrap_or(0) > job.most {
         let fitted = folder.join("fitted.mp4");
-        fit(&setup.ffmpeg, &even, &fitted, job.most, drawn_length)?;
+        fit(&setup.ffmpeg, &raw, &fitted, job.most, drawn_length)?;
         fitted
     } else {
-        even
+        let ready = folder.join("ready.mp4");
+        // Move the MP4 index up front for Telegram playback without re-encoding audio.
+        ffmpeg(&setup.ffmpeg, &["-i", &raw.to_string_lossy(), "-c", "copy", "-movflags", "+faststart", &ready.to_string_lossy()])?;
+        ready
     };
     let sent_media = crate::videos::probe(&setup.ffmpeg, &sent)
         .ok_or_else(|| "could not read the final video's duration".to_owned())?;
@@ -802,16 +803,6 @@ fn ffmpeg(binary: &Path, args: &[&str]) -> Result<(), String> {
     }
 }
 
-pub fn loudness_filter(level: f64) -> String {
-    format!("loudnorm=I={level:.1}:TP=-1.5:LRA=11")
-}
-
-fn loudness(binary: &Path, from: &Path, into: &Path, level: f64) -> Result<(), String> {
-    let filter = loudness_filter(level);
-    ffmpeg(binary, &["-i", &from.to_string_lossy(), "-c:v", "copy", "-af", &filter, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", &into.to_string_lossy()])
-        .map_err(|why| format!("the loudness: {why}"))
-}
-
 pub fn bitrate_for(most: u64, length: Duration) -> u64 {
     let seconds = length.as_secs_f64().max(1.0);
     let room = (most as f64 * 0.92 * 8.0 / seconds) - 192_000.0;
@@ -931,17 +922,11 @@ mod tests {
     }
 
     #[test]
-    fn loudness_is_normalised_to_the_asked_level() {
-        assert_eq!(loudness_filter(-14.0), "loudnorm=I=-14.0:TP=-1.5:LRA=11");
-    }
-
-    #[test]
     fn job_play_merges_sts_hud_switches_with_defaults() {
         let base = bot::JobLook {
             width: 1920,
             height: 1080,
             fps: 60,
-            loudness: -14.0,
             music: 1.0,
             hitsounds: 1.0,
             play: None,

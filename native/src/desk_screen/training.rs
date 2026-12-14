@@ -54,7 +54,7 @@ fn fraction(active: &Training) -> f32 {
 }
 
 fn progress(job: &desk::Job) -> Option<(u64, u64)> {
-    if job.phase == "fetching" {
+    if job.phase == "fetching" || job.phase == "reanalysing" {
         (job.fetch_total > 0).then_some((job.fetched, job.fetch_total))
     } else {
         (job.total > 0).then_some((job.completed, job.total))
@@ -64,6 +64,7 @@ fn progress(job: &desk::Job) -> Option<(u64, u64)> {
 fn phase(w: &Words, active: &Training) -> String {
     let key = match active.status.as_ref().map(|job| job.phase.as_str()) {
         Some("fetching") => "desk-training-fetching",
+        Some("reanalysing") => "desk-training-reanalysing",
         Some("gathering") => "desk-training-gathering",
         Some("validation") => "desk-training-validating",
         Some("fitting") => "desk-training-fitting",
@@ -99,10 +100,11 @@ pub(super) fn detail<'a>(w: &Words, active: &Training, k: f32) -> Element<'a, Me
     .align_y(Alignment::Center);
     let mut content = column![head].spacing(16);
     if let Some(job) = &active.status {
-        if job.phase == "fetching" && job.fetch_total > 0 {
+        if (job.phase == "fetching" || job.phase == "reanalysing") && job.fetch_total > 0 {
+            let key = if job.phase == "reanalysing" { "desk-training-reanalysed" } else { "desk-training-fetched" };
             content = content.push(column![
                 bar(fraction(active), ACCENT),
-                words(w.with("desk-training-fetched", &[("done", job.fetched.to_string()), ("total", job.fetch_total.to_string())]), 13.0 * k, MUTED),
+                words(w.with(key, &[("done", job.fetched.to_string()), ("total", job.fetch_total.to_string())]), 13.0 * k, MUTED),
             ].spacing(6));
         } else if job.total > 0 {
             content = content.push(column![
@@ -266,5 +268,16 @@ mod tests {
         assert!(!state.training_selected && state.training.is_some());
         state.update(Message::TrainingFocus, &w);
         assert!(state.training_selected);
+    }
+
+    #[test]
+    fn reanalysing_maps_has_its_own_phase_and_progress() {
+        let w = Words::new(crate::lang::Lang::Ru);
+        let mut state = State::default();
+        let reanalysing = desk::Job { phase: "reanalysing".into(), fetched: 140, fetch_total: 280, total: 0, ..job("running", 0, 3) };
+        state.update(presence(Some(reanalysing)), &w);
+        let active = state.training.as_ref().unwrap();
+        assert_eq!(fraction(active), 0.5);
+        assert_eq!(phase(&w, active), "Пересчитываем характеристики карт");
     }
 }

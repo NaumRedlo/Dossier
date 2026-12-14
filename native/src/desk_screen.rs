@@ -518,6 +518,10 @@ pub struct Tournament {
 use desk::RESERVE;
 
 impl State {
+    pub(crate) fn server_offline(&self) -> bool {
+        self.refresh_failed || self.presence_failed
+    }
+
     pub fn reserve(&self) -> Vec<String> {
         let mut found: Vec<String> = self.desk.cells.iter().filter(|cell| cell.slot != "PENDING").map(|cell| cell.slot.clone())
             .chain(RESERVE.iter().map(|slot| (*slot).to_owned()))
@@ -914,6 +918,7 @@ impl State {
                 let (_, revision) = self.refreshing.take().unwrap();
                 self.refresh_failed = result.is_err();
                 let Ok(desk) = result else { return Vec::new(); };
+                self.presence_failed = false;
                 self.revision = Some(revision);
                 let label_map = self.next_map().map(|(_, map)| map.beatmap_id);
                 let selected = self.task().map(|task| task.map.beatmap_id);
@@ -1197,6 +1202,7 @@ impl State {
                             self.training = None;
                         }
                         self.refresh_failed = false;
+                        self.presence_failed = false;
                         self.take_desk(desk);
                         self.prefill_match();
                         if let Some((name, year)) = self.pending_batch.take() {
@@ -2208,7 +2214,11 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
         list = list.push(occupancy::mark(state, tile(fill, None, inside.into(), Some(Message::Pick(task.map.beatmap_id))), on, 12.0, |person| person.beatmap == Some(map.beatmap_id)));
     }
     if state.tasks().is_empty() {
-        list = list.push(words(w.t(if state.loading { "desk-loading" } else { "desk-queue-empty" }), 14.0, FAINT));
+        list = list.push(if state.loading {
+            ui::loading_centered(24.0 * k)
+        } else {
+            words(w.t("desk-queue-empty"), 14.0, FAINT)
+        });
     }
     let (low, high) = state.stars.unwrap_or((0.0, crate::carousel::STARS_TOP));
     let edge = |value| if value >= crate::carousel::STARS_TOP { "∞".to_owned() } else { w.decimal(value, 1) };
@@ -2247,7 +2257,11 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
     let aside = container(column![filters, ranges, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(10)).padding(14).width(344.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     let detail: Element<'a, Message> = match state.task() {
         Some(task) => task_detail(w, state, task, k, wide),
-        None => container(words(w.t(if state.loading { "desk-loading" } else { "desk-queue-empty" }), 14.0, FAINT)).padding(20).width(Length::Fill).into(),
+        None => container(if state.loading {
+            ui::loading_centered(28.0 * k)
+        } else {
+            words(w.t("desk-queue-empty"), 14.0, FAINT)
+        }).padding(20).width(Length::Fill).into(),
     };
     row![aside, container(detail).max_width(1040.0)].spacing(14).height(Length::Fill).into()
 }
@@ -2663,7 +2677,11 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
     let at = state.tournament.unwrap_or(0);
     let Some(tournament) = tournaments.get(at) else {
         let content = column![strong(w.t("desk-batches"), 22.0 * k, INK),
-            container(words(w.t(if state.loading { "desk-loading" } else { "desk-label-empty" }), 16.0 * k, MUTED)).center_x(Length::Fill),
+            container(if state.loading {
+                ui::loading_centered(26.0 * k)
+            } else {
+                words(w.t("desk-label-empty"), 16.0 * k, MUTED)
+            }).center_x(Length::Fill),
             container(line_button_k(w.t("desk-add-tournament"), Some(Message::Adding(true)), k)).width(280.0 * k)]
             .spacing(24).align_x(Alignment::Center);
         let panel = container(content).padding(32).width(600.0 * k).center_y(260.0 * k)
@@ -3269,7 +3287,11 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
     }
     let extra = coverage.secondary.get(slot).and_then(|counts| counts.get(band)).copied().unwrap_or_default();
     if state.held.is_empty() {
-        list = list.push(words(w.t(if count + extra == 0 { "desk-cell-empty" } else { "desk-loading" }), 13.0 * k, FAINT));
+        list = list.push(if count + extra == 0 {
+            words(w.t("desk-cell-empty"), 13.0 * k, FAINT)
+        } else {
+            ui::loading_centered(22.0 * k)
+        });
     }
     let range = format!("{}★", band_name(w, band));
     let search = button(container(if state.posting { busy(w, state, k) } else { row![glyph(Icon::Download, 16.0 * k, INK), strong(w.t("desk-search"), 14.0 * k, INK), meta_pill(range, k)].spacing(8).align_y(Alignment::Center).into() }).center_x(Length::Fill).center_y(40.0 * k))
@@ -3501,7 +3523,7 @@ fn add_map_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message>
 const CATALOG_WIDEST: f32 = 1380.0;
 
 fn catalog_view<'a>(w: &Words, state: &'a State, wide: f32, k: f32) -> Element<'a, Message> {
-    let Some(coverage) = &state.desk.coverage else { return panel(words(w.t("desk-loading"), 15.0 * k, FAINT)) };
+    let Some(coverage) = &state.desk.coverage else { return panel(ui::loading_centered(28.0 * k)) };
     let totals = &coverage.totals;
     let group = |value: u32| w.lang().group(u64::from(value));
     let tiles = row![
@@ -3735,7 +3757,11 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
         list = list.push(tile(fill, on.then_some((PICKED, 1.5)), container(inside).padding([2.0 * k, 4.0 * k]).into(), Some(Message::Version(version.version.clone()))));
     }
     if state.desk.versions.is_empty() && state.training.is_none() {
-        list = list.push(words(w.t(if state.loading { "desk-loading" } else { "desk-no-versions" }), 14.0 * k, FAINT));
+        list = list.push(if state.loading {
+            ui::loading_centered(24.0 * k)
+        } else {
+            words(w.t("desk-no-versions"), 14.0 * k, FAINT)
+        });
     }
     let may = desk::allows(roles, desk::PUBLISHER) && !state.posting;
     let published = state.desk.versions.iter().any(|version| version.state == "published");
@@ -4000,7 +4026,11 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
     if state.desk.batches.is_empty() {
         let content = column![
             strong(w.t("desk-batches"), 22.0 * k, INK),
-            container(words(w.t(if state.loading { "desk-loading" } else { "desk-batches-none" }), 15.0 * k, MUTED)).center_x(Length::Fill),
+            container(if state.loading {
+                ui::loading_centered(26.0 * k)
+            } else {
+                words(w.t("desk-batches-none"), 15.0 * k, MUTED)
+            }).center_x(Length::Fill),
             container(main_button_k(w.t("desk-add-tournament"), Some(Message::Adding(true)), k)).width(260.0 * k),
         ]
         .spacing(20)
@@ -4377,11 +4407,19 @@ fn journal_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: 
         log = log.push(journal_row(w, state, entry, open, restorable, k));
     }
     if shown.is_empty() {
-        let said = if state.loading { "desk-loading" } else if state.desk.journal.is_empty() { "desk-journal-empty" } else { "desk-journal-none-here" };
-        log = log.push(container(words(w.t(said), 14.0 * k, FAINT)).padding(12));
+        if state.loading {
+            log = log.push(ui::loading_centered(24.0 * k));
+        } else {
+            let said = if state.desk.journal.is_empty() { "desk-journal-empty" } else { "desk-journal-none-here" };
+            log = log.push(container(words(w.t(said), 14.0 * k, FAINT)).padding(12));
+        }
     }
     if !state.desk.journal.is_empty() && !state.journal_end {
-        let more = line_button_k(w.t(if state.journal_more { "desk-loading" } else { "desk-journal-more" }), (!state.journal_more).then_some(Message::JournalMore), k);
+        let more: Element<'a, Message> = if state.journal_more {
+            container(ui::loading(18.0 * k)).center_x(Length::Fill).padding([8, 0]).into()
+        } else {
+            line_button_k(w.t("desk-journal-more"), Some(Message::JournalMore), k)
+        };
         log = log.push(container(container(more).width(240.0 * k)).center_x(Length::Fill).padding([12, 0]));
     }
     let main = panel(column![heading_k(k, w.t("desk-journal")), chips.wrap().vertical_spacing(6), scrollable(log).direction(ui::hidden_bar()).height(Length::Fill)].spacing(12).into());
@@ -4456,36 +4494,43 @@ fn duel_tile<'a>(w: &Words, duel: &desk::Stuck, on: bool, now: i64, k: f32) -> E
 
 fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, Message> {
     if state.desk.stuck.is_empty() {
-        let icon_bg = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.04));
-        let icon_badge = container(glyph(Icon::Swords, 24.0 * k, FAINT))
-            .center_x(52.0 * k)
-            .center_y(52.0 * k)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(icon_bg)),
-                border: Border { radius: 999.0.into(), ..Border::default() },
-                ..container::Style::default()
-            });
-        let content = column![
-            icon_badge,
-            text(w.t(if state.loading { "desk-loading" } else { "desk-duels-empty-title" }))
-                .font(theme::SANS_SEMI)
-                .size(20.0 * k)
-                .color(ui::faded(INK))
-                .align_x(iced::alignment::Horizontal::Center),
-            text(w.t("desk-duels-empty-note"))
-                .font(theme::SANS)
-                .size(14.0 * k)
-                .color(ui::faded(FAINT))
-                .align_x(iced::alignment::Horizontal::Center),
-        ]
-        .spacing(10)
-        .align_x(Alignment::Center);
-        let card = container(content)
-            .padding([36.0 * k, 36.0 * k])
-            .center_x(460.0 * k)
-            .center_y(240.0 * k)
-            .style(ui::box_faded(workspace::surface));
-        return container(card).center_x(Length::Fill).center_y(Length::Fill).into();
+        return container(if state.loading {
+            ui::loading_centered(32.0 * k)
+        } else {
+            let icon_bg = ui::faded(Color::from_rgba(1.0, 1.0, 1.0, 0.04));
+            let icon_badge = container(glyph(Icon::Swords, 24.0 * k, FAINT))
+                .center_x(52.0 * k)
+                .center_y(52.0 * k)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(icon_bg)),
+                    border: Border { radius: 999.0.into(), ..Border::default() },
+                    ..container::Style::default()
+                });
+            let content = column![
+                icon_badge,
+                text(w.t("desk-duels-empty-title"))
+                    .font(theme::SANS_SEMI)
+                    .size(20.0 * k)
+                    .color(ui::faded(INK))
+                    .align_x(iced::alignment::Horizontal::Center),
+                text(w.t("desk-duels-empty-note"))
+                    .font(theme::SANS)
+                    .size(14.0 * k)
+                    .color(ui::faded(FAINT))
+                    .align_x(iced::alignment::Horizontal::Center),
+            ]
+            .spacing(10)
+            .align_x(Alignment::Center);
+            container(content)
+                .padding([36.0 * k, 36.0 * k])
+                .center_x(460.0 * k)
+                .center_y(240.0 * k)
+                .style(ui::box_faded(workspace::surface))
+                .into()
+        })
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into();
     }
     let shown = state.stuck_shown().map(|found| found.id.clone());
     let mut list = column![].spacing(8);
@@ -4504,7 +4549,11 @@ fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a, 
         list = list.push(duel_tile(w, duel, Some(&duel.id) == shown.as_ref(), now, k));
     }
     if state.desk.stuck.is_empty() {
-        list = list.push(words(w.t(if state.loading { "desk-loading" } else { "desk-running-none" }), 14.0 * k, FAINT));
+        list = list.push(if state.loading {
+            ui::loading_centered(22.0 * k)
+        } else {
+            words(w.t("desk-running-none"), 14.0 * k, FAINT)
+        });
     }
     let aside = container(scrollable(list).direction(ui::hidden_bar())).padding(18).width(300.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
     let Some(duel) = state.stuck_shown() else { return row![aside, panel(Space::new().into())].spacing(14).height(Length::Fill).into() };
@@ -4620,7 +4669,13 @@ fn people_view<'a>(w: &Words, state: &'a State, roles: &[String], k: f32) -> Ele
     .width(440.0 * k)
     .height(Length::Fill)
     .style(ui::box_faded(theme::slab));
-    let list: Element<'a, Message> = if state.desk.people.is_empty() { words(w.t(if state.loading { "desk-loading" } else { "desk-people-none" }), 15.0 * k, FAINT) } else { people_list(w, state, owner, k) };
+    let list: Element<'a, Message> = if state.desk.people.is_empty() {
+        if state.loading {
+            ui::loading_centered(26.0 * k)
+        } else {
+            words(w.t("desk-people-none"), 15.0 * k, FAINT)
+        }
+    } else { people_list(w, state, owner, k) };
     row![panel(column![strong(w.t("desk-people"), 20.0 * k, INK), scrollable(list).direction(ui::hidden_bar())].spacing(14.0 * k).into()), form].spacing(14).height(Length::Fill).into()
 }
 
@@ -4638,9 +4693,9 @@ fn process_button<'a>(w: &Words, state: &State, label: String, press: Option<Mes
     } else { main_button_k(label, press, k) }
 }
 
-fn busy<'a>(w: &Words, state: &State, k: f32) -> Element<'a, Message> {
+fn busy<'a>(_w: &Words, state: &State, k: f32) -> Element<'a, Message> {
     if !state.posting && !state.loading && state.inspecting.is_none() { return Space::new().into(); }
-    row![iced::widget::canvas(crate::intro::Spinner { seconds: state.busy_frame as f32 * 0.06, alpha: ui::fade() }).width(18.0 * k).height(18.0 * k), words(w.t("desk-loading"), 13.0 * k, MUTED)].spacing(8).align_y(Alignment::Center).into()
+    ui::loading(18.0 * k)
 }
 
 fn workers<'a>(w: &Words, state: &State, k: f32) -> Element<'a, Message> {
@@ -4653,8 +4708,7 @@ fn workers<'a>(w: &Words, state: &State, k: f32) -> Element<'a, Message> {
         let name = container(strong(person.name.clone(), 13.0 * k, colour)).padding([4, 9]).style(move |_| container::Style { border: Border { color: edge, width: 1.0, radius: 8.0.into() }, ..Default::default() });
         line = line.push(name);
     }
-    if state.refresh_failed { line = line.push(words(w.t("desk-refresh-failed"), 12.0 * k, MUTED)); }
-    if state.presence_failed { line = line.push(words(w.t("desk-live-offline"), 12.0 * k, MUTED)); }
+    if state.server_offline() { line = line.push(words(w.t("desk-server-offline"), 12.0 * k, MUTED)); }
     line.wrap().into()
 }
 
@@ -4676,11 +4730,11 @@ pub fn view<'a>(state: &'a State, roles: &[String], w: &Words, now: i64, wide: f
         page = page.push(strong(w.with("desk-failed", &[("why", why.clone())]), 14.0, BAD));
     }
     if state.inspecting.is_some() {
-        page = page.push(words(w.t("desk-loading"), 14.0, MUTED));
+        page = page.push(ui::loading(18.0));
     }
     page = page.push(body);
     let limit = match state.tab { Tab::Catalog => CATALOG_WIDEST, Tab::Label => 1240.0, _ => 1400.0 };
-    container(container(page).max_width(limit).id(iced::widget::Id::new("desk-workspace"))).padding(Padding { top: 8.0, right: 40.0, bottom: 24.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill).id(iced::widget::Id::new("desk-work-area")).into()
+    container(container(page).max_width(limit).id(iced::widget::Id::new("desk-workspace"))).padding(Padding { top: 6.0, right: 40.0, bottom: 24.0, left: 40.0 }).center_x(Length::Fill).height(Length::Fill).id(iced::widget::Id::new("desk-work-area")).into()
 }
 
 #[cfg(test)]
@@ -5484,5 +5538,23 @@ mod tests {
             "beatmap_id": 99, "stars": 6.2, "level": "human", "warnings": ["cs_low", "spiky"]
         })).expect("held warnings");
         assert_eq!(held.warnings, vec!["cs_low", "spiky"]);
+
+        // Server-offline notice unifies refresh/presence failures and clears upon successful refresh or load
+        let mut offline_state = State::default();
+        assert!(!offline_state.server_offline());
+        offline_state.update(Message::Presence(Err("offline".into())), &w);
+        assert!(offline_state.server_offline());
+        offline_state.update(Message::Loaded(Ok(Desk::default())), &w);
+        assert!(!offline_state.server_offline());
+        offline_state.update(presence("rev-1"), &w);
+        offline_state.update(Message::Refreshed(1, Err("offline".into())), &w);
+        assert!(offline_state.server_offline());
+        offline_state.update(presence("rev-1"), &w);
+        offline_state.update(Message::Refreshed(2, Ok(Desk::default())), &w);
+        assert!(!offline_state.server_offline());
+        let ru = Words::new(crate::lang::Lang::Ru);
+        assert_ne!(ru.t("desk-server-offline"), "Присутствие недоступно");
+        assert!(!ru.t("desk-server-offline").is_empty());
+        assert!(!w.t("desk-server-offline").is_empty());
     }
 }

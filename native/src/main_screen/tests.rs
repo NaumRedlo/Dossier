@@ -2464,12 +2464,16 @@ fn a_change_of_part_in_the_community_dissolves_and_then_forgets_the_part_it_left
 
 #[test]
 fn country_names_localise_and_fall_back_to_code() {
-    use crate::community_screen::country_name;
+    use crate::community_screen::{country_label, country_name};
     use crate::lang::Lang;
     assert_eq!(country_name("ru", Lang::Ru), "Россия");
     assert_eq!(country_name("RU", Lang::En), "Russia");
     assert_eq!(country_name("jp", Lang::Ru), "Япония");
     assert_eq!(country_name("zz", Lang::En), "ZZ");
+    assert_eq!(country_label("RU", "Russian Federation", Lang::Ru), "Россия");
+    assert_eq!(country_label("RU", "Russian Federation", Lang::En), "Russia");
+    assert_eq!(country_label("zz", "Unknownia", Lang::Ru), "Unknownia");
+    assert_eq!(country_label("zz", "", Lang::En), "ZZ");
 }
 
 #[test]
@@ -2667,4 +2671,24 @@ fn dragging_through_three_digits_keeps_the_window_scale_until_release() {
     }
     let _ = main.prefs(super::prefs::Message::ScaleDone);
     assert!(main.scale_draft.is_none());
+}
+
+#[test]
+fn narrow_covers_crop_the_middle_before_scaling() {
+    for (w, h) in [(16_383, 1), (1, 16_383)] {
+        let mut pixels = ::image::RgbaImage::new(w, h);
+        pixels.put_pixel(w / 2, h / 2, ::image::Rgba([255; 4]));
+        let result = super::shaped(pixels.into(), 96, Some((96, 96))).unwrap();
+        let iced::widget::image::Handle::Rgba { width, height, pixels, .. } = result else { panic!() };
+        assert_eq!((width, height), (96, 96));
+        assert!(pixels.iter().all(|&b| b == 255));
+    }
+}
+
+#[test]
+fn oversized_images_are_rejected_at_decode() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    ::image::DynamicImage::new_rgba8(16_385, 1).write_to(&mut png, ::image::ImageFormat::Png).unwrap();
+    assert!(super::decoded_bytes(png.get_ref(), 64).is_none());
+    assert!(super::decoded_from(png.get_ref(), 176, None).is_none());
 }

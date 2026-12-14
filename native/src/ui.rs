@@ -424,6 +424,56 @@ impl<Message> canvas::Program<Message> for Emblem {
     }
 }
 
+#[derive(Default)]
+struct LoaderState {
+    born: Option<std::time::Instant>,
+    now: Option<std::time::Instant>,
+}
+
+struct Loader {
+    alpha: f32,
+    stroke: f32,
+}
+
+impl<Message> canvas::Program<Message> for Loader {
+    type State = LoaderState;
+
+    fn update(&self, state: &mut Self::State, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        if self.alpha <= 0.001 {
+            return None;
+        }
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
+            state.born.get_or_insert(*now);
+            state.now = Some(*now);
+            return Some(canvas::Action::request_redraw());
+        }
+        None
+    }
+
+    fn draw(&self, state: &Self::State, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        let seconds = match (state.born, state.now) {
+            (Some(born), Some(now)) => now.saturating_duration_since(born).as_secs_f32(),
+            _ => 0.0,
+        };
+        vec![crate::intro::arc(renderer, bounds, seconds, self.alpha, self.stroke)]
+    }
+}
+
+pub fn loading<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
+    Canvas::new(Loader { alpha: fade(), stroke: (size * 0.11).clamp(2.0, 3.4) })
+        .width(size)
+        .height(size)
+        .into()
+}
+
+pub fn loading_centered<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
+    container(loading(size))
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .padding([20, 0])
+        .into()
+}
+
 pub const QR_SIDE: f32 = 156.0;
 const QR_INK: Color = Color::from_rgb(0.078, 0.027, 0.039);
 
@@ -1053,6 +1103,38 @@ pub fn small_button<'a, Message: Clone + 'a>(words: String, on: Message) -> Elem
     button(container(text(words).font(theme::SANS_SEMI).size(theme::CAPTION)).center_y(24.0))
         .padding([0, 10])
         .style(dimmed(theme::small, fade()))
+        .on_press(on)
+        .into()
+}
+
+pub fn back_button<'a, Message: Clone + 'a>(words: String, on: Message) -> Element<'a, Message> {
+    let k = fade();
+    let inside = row![
+        crate::glyphs::glyph(crate::glyphs::Icon::Left, 17.0, faded(INK)),
+        text(words).font(theme::SANS_SEMI).size(14.5).wrapping(text::Wrapping::None),
+    ]
+    .spacing(8)
+    .align_y(iced::Center);
+    button(container(inside).center_y(40.0))
+        .padding([0, 18])
+        .style(move |_, status| {
+            let fill = match status {
+                button::Status::Hovered => Color::from_rgba(0.165, 0.13, 0.155, 0.98 * k),
+                button::Status::Pressed => Color::from_rgba(0.08, 0.06, 0.075, 0.98 * k),
+                _ => Color::from_rgba(0.11, 0.085, 0.105, 0.94 * k),
+            };
+            button::Style {
+                background: Some(iced::Background::Color(fill)),
+                text_color: Color { a: INK.a * k, ..INK },
+                border: iced::Border { radius: 12.0.into(), ..iced::Border::default() },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.32 * k),
+                    offset: iced::Vector::new(0.0, 4.0),
+                    blur_radius: 14.0,
+                },
+                ..button::Style::default()
+            }
+        })
         .on_press(on)
         .into()
 }
@@ -5044,15 +5126,18 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Behind<'_, Me
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        let Some(seen) = layout.bounds().intersection(viewport) else {
+            return;
+        };
         let mut parts = layout.children();
         let (front, back) = (parts.next().expect("laid out"), parts.next().expect("laid out"));
-        self.back.as_widget().draw(&tree.children[1], renderer, theme, style, back, cursor, viewport);
-        if let Some(seen) = layout.bounds().intersection(viewport) {
-            use iced::advanced::Renderer as _;
-            renderer.with_layer(seen, |renderer| {
-                self.front.as_widget().draw(&tree.children[0], renderer, theme, style, front, cursor, viewport);
-            });
-        }
+        use iced::advanced::Renderer as _;
+        renderer.with_layer(seen, |renderer| {
+            self.back.as_widget().draw(&tree.children[1], renderer, theme, style, back, cursor, &seen);
+        });
+        renderer.with_layer(seen, |renderer| {
+            self.front.as_widget().draw(&tree.children[0], renderer, theme, style, front, cursor, &seen);
+        });
     }
 
     fn overlay<'b>(

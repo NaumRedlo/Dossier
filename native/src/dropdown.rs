@@ -126,6 +126,7 @@ pub(crate) fn shadow() -> Shadow {
     }
 }
 
+#[cfg(feature = "gpu-tests")]
 #[test]
 fn dropdown_selection_and_dismissal_at_different_scales() {
     use iced::{Point, Size};

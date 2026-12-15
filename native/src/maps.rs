@@ -273,15 +273,27 @@ impl Drop for Claim {
     }
 }
 
+pub(crate) enum Trace {
+    Progress(Step),
+    Waiting,
+    Existing,
+    Connecting(&'static str),
+    Retry(&'static str),
+}
+
 struct Leash<'a> {
     stop: &'a AtomicBool,
-    report: &'a mut dyn FnMut(Step) -> bool,
+    report: &'a mut dyn FnMut(Trace) -> bool,
     cut: bool,
 }
 
 impl Leash<'_> {
     fn tell(&mut self, step: Step) {
-        if !(self.report)(step) {
+        self.trace(Trace::Progress(step));
+    }
+
+    fn trace(&mut self, event: Trace) {
+        if !(self.report)(event) {
             self.cut = true;
         }
     }
@@ -425,6 +437,7 @@ fn download(mirror: &'static Mirror, set: u64, into: &Path, leash: &mut Leash) -
             leash.tell(Step::Downloading { from: mirror.name, done, total });
         }
     }
+    leash.tell(Step::Downloading { from: mirror.name, done, total });
     file.flush().map_err(|e| e.to_string())?;
     if done < 1024 {
         return Err(format!("{} gave an empty file", mirror.name));
@@ -627,6 +640,13 @@ pub fn bring(hash: &str, songs: &Path, stop: &AtomicBool, report: &mut dyn FnMut
 }
 
 pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool, report: &mut dyn FnMut(Step) -> bool) -> Step {
+    bring_traced(hash, set, songs, stop, &mut |event| match event {
+        Trace::Progress(step) => report(step),
+        _ => true,
+    })
+}
+
+pub(crate) fn bring_traced(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool, report: &mut dyn FnMut(Trace) -> bool) -> Step {
     let hash = match hex(hash) {
         Ok(hash) => hash,
         Err(why) => return Step::Failed(why),
@@ -667,6 +687,7 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
     if std::fs::create_dir_all(songs).is_err() {
         return Step::Failed(format!("cannot write to {}", songs.display()));
     }
+    let mut waiting = false;
     let _claim = loop {
         if leash.stopped() {
             return Step::Stopped;
@@ -674,8 +695,13 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
         if let Some(claim) = Claim::take(found.set) {
             break claim;
         }
+        if !waiting {
+            leash.trace(Trace::Waiting);
+            waiting = true;
+        }
         std::thread::sleep(SET_BUSY);
     };
+    leash.trace(Trace::Existing);
     if let Some(map) = already(songs, &found, &hash) {
         return Step::Done(map);
     }
@@ -693,6 +719,8 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
             let _ = std::fs::remove_file(&archive);
             return Step::Stopped;
         }
+        leash.trace(Trace::Connecting(mirror.name));
+        if leash.stopped() { return Step::Stopped; }
         match download(mirror, found.set, &archive, &mut leash) {
             Ok(()) => {}
             Err(why) => {
@@ -701,6 +729,7 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
                     return Step::Stopped;
                 }
                 with_quality(true, |book, now| book.note_refusal(mirror.name, now));
+                leash.trace(Trace::Retry("worker-mirror-error"));
                 last_error = why;
                 continue;
             }
@@ -713,6 +742,7 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
         if let Err(why) = unpacked {
             let _ = std::fs::remove_dir_all(&into);
             with_quality(true, |book, now| book.note_refusal(mirror.name, now));
+            leash.trace(Trace::Retry("worker-archive-error"));
             last_error = why;
             continue;
         }
@@ -726,6 +756,7 @@ pub fn bring_from(hash: &str, set: Option<u64>, songs: &Path, stop: &AtomicBool,
             None => {
                 let _ = std::fs::remove_dir_all(&into);
                 with_quality(true, |book, now| book.note_stale(mirror.name, now));
+                leash.trace(Trace::Retry("worker-map-mismatch"));
                 last_error = "the set has no difficulty with the replay's hash".to_owned();
             }
         }
@@ -899,7 +930,7 @@ mod tests {
     #[test]
     fn a_download_stops_when_asked_or_when_nobody_listens() {
         let stop = AtomicBool::new(false);
-        let mut report = |_: Step| true;
+        let mut report = |_: Trace| true;
         let mut leash = Leash { stop: &stop, report: &mut report, cut: false };
         leash.tell(Step::Looking);
         assert!(!leash.stopped());
@@ -907,7 +938,7 @@ mod tests {
         assert!(leash.stopped(), "the stop button went unheard");
 
         let calm = AtomicBool::new(false);
-        let mut gone = |_: Step| false;
+        let mut gone = |_: Trace| false;
         let mut deaf = Leash { stop: &calm, report: &mut gone, cut: false };
         deaf.tell(Step::Looking);
         assert!(deaf.stopped(), "a download went on with nobody to tell");

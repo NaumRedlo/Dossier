@@ -1748,6 +1748,75 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
     .into()
 }
 
+fn worker_history<'a>(g: &Ground<'a>) -> El<'a> {
+    const PER_PAGE: usize = 6;
+    let w = g.words;
+    let log = g.worker_journal;
+    let only = log.returns_only;
+    let count = log.visible().count();
+    let pages = count.div_ceil(PER_PAGE);
+    let page = log.page.min(pages.saturating_sub(1));
+    let mut body = column![
+        row![
+            label(w.t("worker-history"), 18., INK),
+            ui::grow(),
+            deed(w.t("worker-history-all"), Message::WorkerHistory(false, 0), !only),
+            deed(w.t("worker-history-returns"), Message::WorkerHistory(true, 0), only),
+        ].spacing(6).align_y(iced::Center),
+        note(w.t("worker-history-local")),
+    ].spacing(12);
+    if log.storage_error {
+        body = body.push(note(w.t("worker-history-error")));
+    }
+    if count == 0 {
+        body = body.push(note(w.t(if only { "worker-history-none" } else { "worker-history-empty" })));
+    }
+    for (index, entry) in log.entries.iter().enumerate().filter(|(_, entry)| !only || entry.reason.is_some()).skip(page * PER_PAGE).take(PER_PAGE) {
+        let (status, colour) = if entry.reason.is_some() {
+            ("worker-handed-back", HOT)
+        } else {
+            ("worker-delivered", theme::HIT_100)
+        };
+        let mut line = row![
+            label(w.t(status), 14., colour),
+            ui::grow(),
+            ui::mono_small(entry.time.clone(), SOFT),
+        ].align_y(iced::Center).spacing(10);
+        if let Some(s) = entry.seconds {
+            line = line.push(ui::mono_small(format!("{}:{:02}", s / 60, s % 60), INK));
+        }
+        let expanded = log.expanded_entry == Some(index);
+        if !entry.phases.is_empty() {
+            line = line.push(details_button(w, expanded, Some(index)));
+        }
+        let mut item = column![
+            line,
+            text(entry.title.clone()).font(theme::SANS_SEMI).size(15).color(ui::faded(INK)),
+        ].spacing(5);
+        if let Some(reason) = &entry.reason {
+            let why = if reason == crate::worker::CLAIM_LOST { w.t("worker-claim-lost") } else { reason.clone() };
+            item = item.push(note(format!("{} · {why}", w.t(&entry.stage))));
+        }
+        if expanded && !entry.phases.is_empty() {
+            item = item.push(cycle(w, &entry.phases, false, entry.reason.is_some()));
+        }
+        body = body.push(container(item).width(Length::Fill).padding([12, 14])
+            .style(ui::box_faded(|_| surface(ITEM, 9.))));
+    }
+    if pages > 1 {
+        let mut nav = row![].spacing(10).align_y(iced::Center);
+        if page > 0 {
+            nav = nav.push(deed(w.t("worker-newer"), Message::WorkerHistory(only, page - 1), false));
+        }
+        nav = nav.push(ui::grow()).push(note(format!("{} / {pages}", page + 1))).push(ui::grow());
+        if page + 1 < pages {
+            nav = nav.push(deed(w.t("worker-older"), Message::WorkerHistory(only, page + 1), false));
+        }
+        body = body.push(nav);
+    }
+    container(body).width(Length::Fill).padding([20, 24]).style(ui::box_faded(|_| card_surface(14.))).into()
+}
+
 fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
     use crate::worker::Step as W;
     let w = g.words;
@@ -1768,43 +1837,11 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
                 ));
         }
     }
+    let current = worker_progress(g);
+    if on && current.is_some() {
+        state_line = state_line.push(details_button(w, g.worker_journal.expanded, None));
+    }
     let mut status_block = column![state_line].spacing(6);
-    let current = match g.worker {
-        Some(W::Taken { title } | W::Getting { title, .. } | W::Polishing { title }) => {
-            Some((title.clone(), None, None))
-        }
-        Some(W::Drawing {
-            title,
-            done,
-            of,
-            left_seconds,
-            ..
-        }) => {
-            let left = *left_seconds as u64;
-            Some((
-                title.clone(),
-                Some(if *of > 0 {
-                    *done as f32 / *of as f32
-                } else {
-                    0.0
-                }),
-                Some(w.with(
-                    "worker-left",
-                    &[("left", format!("{}:{:02}", left / 60, left % 60))],
-                )),
-            ))
-        }
-        Some(W::Sending { title, done, of }) => Some((
-            title.clone(),
-            Some(if *of > 0 {
-                *done as f32 / *of as f32
-            } else {
-                0.0
-            }),
-            None,
-        )),
-        _ => None,
-    };
     if let Some((title, share, left)) = current.filter(|_| on) {
         let mut active = column![note(ui::shortened(title, 54))].spacing(6);
         if let Some(share) = share {
@@ -1832,6 +1869,9 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
             active = active.push(ui::mono_small(left, SOFT));
         }
         status_block = status_block.push(active);
+        if g.worker_journal.expanded {
+            status_block = status_block.push(cycle(w, &g.worker_journal.phases, true, false));
+        }
     }
     status_block = status_block.push(ui::mono_small(
         format!(
@@ -1857,15 +1897,9 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
             ));
         }
         Some(W::HandedBack { title, reason }) => {
+            let why = if reason == crate::worker::CLAIM_LOST { w.t("worker-claim-lost") } else { ui::shortened(reason.clone(), 300) };
             status_block = status_block.push(small_note(
-                ui::shortened(
-                    w.with(
-                        "worker-last-back",
-                        &[("title", title.clone()), ("reason", reason.clone())],
-                    ),
-                    80,
-                ),
-                HOT,
+                w.with("worker-last-back", &[("title", title.clone()), ("reason", why)]), HOT,
             ));
         }
         _ => {}
@@ -1954,6 +1988,7 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
         blocks.push(block(w.t("farm-head"), farm_rows));
     }
 
+    blocks.push(worker_history(g));
     column(blocks).spacing(16).into()
 }
 
@@ -2644,7 +2679,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
                 "overlay-tile",
                 "overlay-scale",
             ],
-            Page::Worker => &["prefs-worker", "worker-take", "worker-cache", "donate-replays", "farm-head"],
+            Page::Worker => &["prefs-worker", "worker-take", "worker-cache", "donate-replays", "farm-head", "worker-history"],
             Page::Storage => &[
                 "prefs-storage",
                 "storage-cache",

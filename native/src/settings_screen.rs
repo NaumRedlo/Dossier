@@ -162,6 +162,7 @@ pub struct Ground<'a> {
     pub update_waits: bool,
     pub worker: Option<&'a crate::worker::Step>,
     pub worker_last: Option<&'a crate::worker::Step>,
+    pub worker_journal: &'a crate::worker::journal::Journal,
     pub worker_done: u32,
     pub worker_back: u32,
     pub donated: usize,
@@ -260,6 +261,8 @@ pub enum Message {
     GetFfmpeg,
     Chat(i64),
     Worker(bool),
+    WorkerHistory(bool, usize),
+    WorkerDetails(Option<usize>),
     WorkerCache(f32),
     Skin(Option<PathBuf>),
     MoveSkin(PathBuf, Option<PathBuf>),
@@ -1300,6 +1303,7 @@ pub fn worker_said(w: &Words, step: Option<&crate::worker::Step>, on: bool) -> (
         (Some(W::Resting), true) => (w.t("worker-resting"), MUTED),
         (Some(W::Offline(why)), true) => (format!("{}  {why}", w.t("worker-offline")), ACCENT),
         (Some(W::Taken { .. }), true) => (w.t("worker-taken"), gold),
+        (Some(W::Stage { key, .. } | W::Detail { key, .. }), true) => (w.t(key), gold),
         (Some(W::Getting { what, .. }), true) => (
             w.t(match what {
                 Getting::Replay => "worker-getting-replay",
@@ -1341,6 +1345,112 @@ fn community_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     body.into()
 }
 
+fn details_button<'a>(w: &Words, expanded: bool, index: Option<usize>) -> Element<'a, Message> {
+    let icon = if expanded { Icon::Chevron } else { Icon::Right };
+    button(row![glyph(icon, 14., INK), text(w.t("worker-details")).font(theme::SANS_SEMI).size(13)]
+        .spacing(5).align_y(iced::Center))
+        .padding([5, 9]).style(ui::button_faded(theme::small))
+        .on_press(Message::WorkerDetails(index)).into()
+}
+
+fn cycle<'a>(w: &Words, phases: &[crate::worker::journal::Phase], live: bool, failed: bool) -> Element<'a, Message> {
+    use crate::worker::journal::CYCLE;
+    let mut list = column![].spacing(6).width(Length::Fill);
+    for (i, phase) in phases.iter().enumerate() {
+        let last = i + 1 == phases.len();
+        let active = last && live;
+        let (icon, ink) = if active {
+            (Icon::Right, theme::GRADE_S)
+        } else if last && failed || phase.warning() {
+            (Icon::Warn, ACCENT)
+        } else {
+            (Icon::Check, theme::HIT_100)
+        };
+        let mut line = row![glyph(icon, 15., ink), text(w.t(&phase.key)).size(14).font(theme::SANS)
+            .color(ui::faded(if active || (last && failed) { ink } else { INK })), ui::grow()]
+            .align_y(iced::Center).spacing(8);
+        if !phase.detail.is_empty() {
+            line = line.push(ui::mono_small(phase.detail.clone(), MUTED));
+        }
+        if let Some((done, total)) = phase.progress {
+            let transfer = matches!(phase.key.as_str(), "worker-sending" | "worker-map-download");
+            let mut amount = if transfer {
+                if total > 0 { w.mb_of(done, total) } else { w.mb(done) }
+            } else {
+                w.with("worker-frames", &[("n", format!("{done} / {total}"))])
+            };
+            if total > 0 {
+                amount.push_str(&format!("  {}%", done.saturating_mul(100) / total));
+            }
+            if let Some(rate) = phase.rate() {
+                let speed = if transfer {
+                    w.with("worker-transfer-rate", &[("amount", w.mb(rate))])
+                } else {
+                    w.with("worker-fps", &[("n", rate.to_string())])
+                };
+                amount.push_str(&format!("  ·  {speed}"));
+            }
+            line = line.push(ui::mono_small(amount, INK));
+        }
+        if !active && phase.key != "worker-accepted" {
+            let ms = phase.elapsed_ms;
+            let duration = if ms < 1000 {
+                w.with("worker-millis", &[("n", ms.to_string())])
+            } else {
+                format!("{}:{:02}.{}", ms / 60000, ms / 1000 % 60, ms / 100 % 10)
+            };
+            line = line.push(ui::mono_small(duration, MUTED));
+        }
+        list = list.push(line);
+    }
+    if live {
+        let last = phases.last().map(|p| p.key.as_str()).unwrap_or_default();
+        let group = match last {
+            "worker-avatars" | "worker-render-profile" => "worker-getting-skin",
+            "worker-retry-replay" => "worker-getting-replay",
+            "worker-retry-skin" => "worker-getting-skin",
+            key if key.starts_with("worker-map-") || matches!(key, "worker-mirror-error" | "worker-archive-error") => "worker-getting-map",
+            key if key.starts_with("worker-skin-") => "worker-getting-skin",
+            key => key,
+        };
+        if let Some(i) = CYCLE.iter().position(|key| *key == group) {
+            for key in &CYCLE[i + 1..] {
+                if matches!(*key, "worker-getting-skin" | "worker-fit") { continue; }
+                list = list.push(row![glyph(Icon::Clock, 15., FAINT), text(w.t(key)).size(14).font(theme::SANS)
+                    .color(ui::faded(MUTED))].spacing(8).align_y(iced::Center));
+            }
+        }
+    }
+    container(list).padding([8, 4]).into()
+}
+
+fn worker_progress(ground: &Ground<'_>) -> Option<(String, Option<f32>, Option<String>)> {
+    use crate::worker::Step as W;
+    let w = ground.words;
+    let current = match ground.worker {
+        Some(W::Detail { title, detail, progress: Some((done, total)), .. }) => {
+            let size = if *total > 0 { w.mb_of(*done, *total) } else { w.mb(*done) };
+            Some((title.clone(), (*total > 0).then(|| *done as f32 / *total as f32), Some(format!("{detail} · {size}"))))
+        }
+        Some(W::Taken { title } | W::Getting { title, .. } | W::Polishing { title } | W::Stage { title, .. } | W::Detail { title, .. }) => Some((title.clone(), None, None)),
+        Some(W::Drawing { title, done, of, left_seconds, .. }) => {
+            let left = *left_seconds as u64;
+            Some((title.clone(), Some(if *of > 0 { *done as f32 / *of as f32 } else { 0.0 }), Some(w.with("worker-left", &[("left", format!("{}:{:02}", left / 60, left % 60))]))))
+        }
+        Some(W::Sending { title, done, of }) => {
+            let mut summary = w.mb_of(*done, *of);
+            if let Some(rate) = ground.worker_journal.phases.last().and_then(|p| p.rate()).filter(|r| *r > 0) {
+                let speed = w.with("worker-transfer-rate", &[("amount", w.mb(rate))]);
+                let eta = of.saturating_sub(*done).div_ceil(rate);
+                summary.push_str(&format!("  ·  {speed}  ·  ~{}:{:02}", eta / 60, eta % 60));
+            }
+            Some((title.clone(), Some(if *of > 0 { *done as f32 / *of as f32 } else { 0.0 }), Some(summary)))
+        }
+        _ => None,
+    };
+    current
+}
+
 fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     use crate::worker::Step as W;
     let w = ground.words;
@@ -1360,16 +1470,13 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         }
     }
     let mut body = column![head_told(w, if ground.page == Page::All { "worker" } else { "prefs-worker" }, w.t("worker-about")), pill(ground, "worker", w.t("worker-take"), on, Message::Worker(!on))].spacing(2).width(if ground.page == Page::Worker { Length::Fill } else { Length::Fixed(330.0) });
+    let current = worker_progress(ground);
+    let log = ground.worker_journal;
+    let details = ground.page == Page::Worker && current.is_some() && on;
+    if details {
+        state = state.push(details_button(w, log.expanded, None));
+    }
     body = body.push(container(state).padding(Padding::ZERO.top(10.0)));
-    let current = match ground.worker {
-        Some(W::Taken { title } | W::Getting { title, .. } | W::Polishing { title }) => Some((title.clone(), None, None)),
-        Some(W::Drawing { title, done, of, left_seconds, .. }) => {
-            let left = *left_seconds as u64;
-            Some((title.clone(), Some(if *of > 0 { *done as f32 / *of as f32 } else { 0.0 }), Some(w.with("worker-left", &[("left", format!("{}:{:02}", left / 60, left % 60))]))))
-        }
-        Some(W::Sending { title, done, of }) => Some((title.clone(), Some(if *of > 0 { *done as f32 / *of as f32 } else { 0.0 }), None)),
-        _ => None,
-    };
     if let Some((title, share, left)) = current.filter(|_| on) {
         let mut block = column![ui::marquee(vec![ui::piece(title, theme::SANS, theme::CAPTION, INK)])].spacing(6);
         if let Some(share) = share {
@@ -1387,6 +1494,9 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             block = block.push(ui::mono_small(left, MUTED));
         }
         body = body.push(container(block).padding(Padding::ZERO.top(8.0)));
+        if details && log.expanded {
+            body = body.push(cycle(w, &log.phases, true, false));
+        }
     }
     body = body.push(
         container(ui::mono_small(format!("{} {}  {} {}", w.t("worker-delivered"), ground.worker_done, w.t("worker-handed-back"), ground.worker_back), FAINT))
@@ -1405,7 +1515,8 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     match ground.worker_last {
         Some(W::Delivered { title }) => body = body.push(container(small(ui::shortened(w.with("worker-last-delivered", &[("title", title.clone())]), 60), green)).padding(Padding::ZERO.top(6.0))),
         Some(W::HandedBack { title, reason }) => {
-            body = body.push(container(small(ui::shortened(w.with("worker-last-back", &[("title", title.clone()), ("reason", reason.clone())]), 80), ACCENT)).padding(Padding::ZERO.top(6.0)))
+            let reason = if reason == crate::worker::CLAIM_LOST { w.t("worker-claim-lost") } else { ui::shortened(reason.clone(), 300) };
+            body = body.push(container(small(w.with("worker-last-back", &[("title", title.clone()), ("reason", reason)]), ACCENT)).padding(Padding::ZERO.top(6.0)))
         }
         _ => {}
     }

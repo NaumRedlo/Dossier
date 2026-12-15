@@ -139,7 +139,7 @@ pub enum Message {
     CommunityCache(u64, Option<i64>, Box<CommunityCache>),
     FarmTick,
     WorkerSwitch(bool),
-    Worked(crate::worker::Step),
+    Worked((Instant, crate::worker::Step)),
     FarmHeard(Option<crate::bot::Farm>),
     UpdateTick,
     UpdateChecked(Result<Option<crate::updates::Release>, String>),
@@ -691,6 +691,7 @@ pub struct Main {
     pub ffmpeg: Option<PathBuf>,
     pub(crate) worker_step: Option<crate::worker::Step>,
     pub(crate) worker_last: Option<crate::worker::Step>,
+    worker_journal: crate::worker::journal::Journal,
     pub(crate) worker_running: bool,
     pub(crate) worker_done: u32,
     donated: usize,
@@ -1041,6 +1042,7 @@ impl Main {
             ffmpeg: crate::checks::ffmpeg_on_path(),
             worker_step: None,
             worker_last: None,
+            worker_journal: crate::worker::journal::Journal::load(),
             worker_running: false,
             worker_done,
             donated,
@@ -4930,8 +4932,8 @@ impl Main {
                     Task::none()
                 }
             }
-            Message::Worked(step) => {
-                let worked = self.worked(step);
+            Message::Worked((when, step)) => {
+                let worked = self.worked(when, step);
                 Task::batch([worked, self.next_render()])
             }
             Message::NewsTick => self.refresh_news(false),
@@ -6430,8 +6432,9 @@ impl Main {
         None
     }
 
-    fn worked(&mut self, step: crate::worker::Step) -> Task<Message> {
+    fn worked(&mut self, when: Instant, step: crate::worker::Step) -> Task<Message> {
         use crate::worker::Step as W;
+        self.worker_journal.observe(when, &step);
         match &step {
             W::Stopped => {
                 self.worker_running = false;
@@ -7588,6 +7591,7 @@ impl Main {
             update_waits: self.update_wanted && matches!(self.update, UpdateState::Ready { .. }) && !self.calm_for_update(),
             worker: self.worker_step.as_ref(),
             worker_last: self.worker_last.as_ref(),
+            worker_journal: &self.worker_journal,
             worker_done: self.worker_done,
             donated: self.donated,
             tray: self.gallery || crate::tray::available(),
@@ -8264,6 +8268,21 @@ impl Main {
             P::Worker(on) => {
                 self.remember_mark("worker", on);
                 self.update(Message::WorkerSwitch(on))
+            }
+            P::WorkerDetails(index) => {
+                let log = &mut self.worker_journal;
+                if let Some(i) = index {
+                    log.expanded_entry = (log.expanded_entry != Some(i)).then_some(i);
+                } else {
+                    log.expanded = !log.expanded;
+                }
+                Task::none()
+            }
+            P::WorkerHistory(returns_only, page) => {
+                self.worker_journal.expanded_entry = None;
+                self.worker_journal.returns_only = returns_only;
+                self.worker_journal.page = page;
+                Task::none()
             }
             P::WorkerCache(at) => {
                 self.slid_at.insert("worker-cache".to_owned(), Instant::now());

@@ -215,7 +215,8 @@ mod tests {
 
     #[test]
     fn history_survives_restart_and_filters_returns_without_losing_successes() {
-        let path = std::env::temp_dir().join(format!("worker-history-{}.json", std::process::id()));
+        let dir = tempfile::tempdir().expect("a directory for worker history");
+        let path = dir.path().join("worker-history.json");
         let mut journal = Journal::default();
         let mut entry = Entry { time: String::new(), title: "ok".into(), stage: "worker-sending".into(), seconds: Some(50), reason: None, phases: vec![] };
         journal.entries = vec![entry.clone(); LIMIT];
@@ -224,7 +225,6 @@ mod tests {
         journal.append(entry, &path);
         assert!(!journal.storage_error);
         let mut loaded = Journal::read(&path);
-        std::fs::remove_file(path).unwrap();
         assert_eq!(loaded.visible().count(), LIMIT);
         loaded.returns_only = true;
         assert_eq!(loaded.visible().count(), 1);

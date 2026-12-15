@@ -1,3 +1,4 @@
+#[cfg(feature = "gpu-tests")]
 #[test]
 #[ignore = "renders the expanded worker timeline with a GPU"]
 fn worker_upload_timeline() {
@@ -34,7 +35,8 @@ fn worker_upload_timeline() {
         let _ = main.worked(start + std::time::Duration::from_secs(s), Step::Sending { title: title.into(), done, of: 128 << 20 });
     }
     let shot = crate::gallery::snapshot_main(&main, iced::Size::new(1440., 960.)).unwrap();
-    crate::gallery::write_snapshot(&shot, &std::env::temp_dir().join("worker-cycle")).unwrap();
+    let dir = tempfile::tempdir().expect("a directory for the worker snapshot");
+    crate::gallery::write_snapshot(&shot, &dir.path().join("worker-cycle")).unwrap();
 }
 
 #[test]

@@ -260,8 +260,18 @@ impl Player {
         true
     }
 
+    pub fn failed_to_start(&self) -> bool {
+        self.ended && self.frame.is_none()
+    }
+
     fn over(&mut self) {
         self.keep_awake(false);
+        if self.fresh && self.frame.is_none() && !self.stop.load(Ordering::Relaxed) {
+            self.ended = true;
+            self.paused = true;
+            self.stop_streams();
+            return;
+        }
         if !self.paused && self.frame.is_some() {
             self.ended = true;
             self.paused = true;
@@ -650,6 +660,16 @@ mod tests {
         tx.send((800, vec![0; 4])).unwrap();
         assert!(player.pull(now));
         assert_eq!(player.at_ms(), 800);
+    }
+
+    #[test]
+    fn disconnected_decoder_before_first_frame_reports_failure() {
+        let mut player = Player::still(Path::new("broken.mp4"), 1000, 0);
+        player.stop.store(false, Ordering::Relaxed);
+        player.fresh = true;
+        player.paused = false;
+        assert!(!player.pull(Instant::now()));
+        assert!(player.failed_to_start());
     }
 
     #[test]

@@ -10,6 +10,8 @@ const MAX_NAME: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collection {
+    // Only collections read from the game have a database and row identity.
+    pub origin: Option<(PathBuf, usize)>,
     pub name: String,
     pub hashes: Vec<String>,
 }
@@ -78,7 +80,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Collection>, String> {
                 }
             }
         }
-        collections.push(Collection { name, hashes });
+        collections.push(Collection { origin: None, name, hashes });
     }
     Ok(collections)
 }
@@ -152,13 +154,16 @@ pub fn add(root: &Path, name: &str, hashes: &[String]) -> Result<usize, String> 
     if wanted.is_empty() || name.trim().is_empty() || name.len() > MAX_NAME {
         return Err("nothing to write".to_owned());
     }
+    if collections.iter().filter(|c| c.name == name).count() > 1 {
+        return Err("Multiple collections have this name".into());
+    }
     match collections.iter_mut().find(|collection| collection.name == name) {
         Some(held) => held.hashes = wanted.clone(),
         None => {
             if collections.len() >= MAX_COLLECTIONS {
                 return Err("too many collections".to_owned());
             }
-            collections.push(Collection { name: name.to_owned(), hashes: wanted.clone() });
+            collections.push(Collection { origin: None, name: name.to_owned(), hashes: wanted.clone() });
         }
     }
     let composed = compose(version, &collections);
@@ -179,6 +184,10 @@ pub fn add(root: &Path, name: &str, hashes: &[String]) -> Result<usize, String> 
 }
 
 pub fn remove(root: &Path, name: &str) -> Result<bool, String> {
+    remove_checked(root, name, None)
+}
+
+fn remove_checked(root: &Path, name: &str, selected: Option<&Collection>) -> Result<bool, String> {
     let file = root.join("collection.db");
     if !file.exists() {
         return Ok(false);
@@ -189,11 +198,20 @@ pub fn remove(root: &Path, name: &str) -> Result<bool, String> {
     let bytes = std::fs::read(&file).map_err(|why| why.to_string())?;
     let version: [u8; 4] = bytes.get(..4).and_then(|head| head.try_into().ok()).ok_or("collection.db is damaged")?;
     let mut collections = parse(&bytes)?;
-    let before = collections.len();
-    collections.retain(|collection| collection.name != name);
-    if collections.len() == before {
-        return Ok(false);
+    let index = if let Some((_, index)) = selected.and_then(|c| c.origin.as_ref()) {
+        *index
+    } else {
+        let mut matches = collections.iter().enumerate().filter(|(_, c)| c.name == name);
+        let Some((index, _)) = matches.next() else { return Ok(false) };
+        if matches.next().is_some() { return Err("Multiple collections have this name".into()); }
+        index
+    };
+    if let Some(expected) = selected {
+        if !collections.get(index).is_some_and(|c| c.name == expected.name && c.hashes == expected.hashes) {
+            return Err("Collection changed. Refresh the list before deleting.".into());
+        }
     }
+    collections.remove(index);
     let composed = compose(version, &collections);
     if parse(&composed)? != collections {
         return Err("the new file does not read back".to_owned());
@@ -211,20 +229,35 @@ pub fn remove(root: &Path, name: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-pub fn remove_from_game(sources: &[Source], name: &str) -> Result<bool, Refused> {
+pub fn remove_from_game(sources: &[Source], selected: &Collection) -> Result<bool, Refused> {
     if game_running() {
         return Err(Refused::Running);
     }
-    remove_from_roots(roots(sources), name).map_err(Refused::Failed)
+    remove_from_roots(roots(sources), selected).map_err(Refused::Failed)
 }
 
-fn remove_from_roots(roots: Vec<PathBuf>, name: &str) -> Result<bool, String> {
-    for root in roots {
-        if remove(&root, name)? {
-            return Ok(true);
+fn remove_from_roots(roots: Vec<PathBuf>, selected: &Collection) -> Result<bool, String> {
+    if let Some((root, _)) = &selected.origin {
+        if !roots.contains(root) { return Err("Collection source is no longer available".into()); }
+        return remove_checked(root, &selected.name, Some(selected));
+    }
+    // Older saved pools lack a source. Never guess between matching installations.
+    let mut found = None;
+    for root in &roots {
+        let path = root.join("collection.db");
+        if !path.try_exists().map_err(|e| e.to_string())? { continue; }
+        let all = from_file(&path).ok_or("Could not read collection.db")?;
+        for item in all.iter().filter(|c| c.name == selected.name) {
+            if found.is_some() || item.hashes != selected.hashes {
+                return Err("Cannot uniquely identify the saved collection".into());
+            }
+            found = Some(root);
         }
     }
-    Ok(false)
+    match found {
+        Some(root) => remove_checked(root, &selected.name, Some(selected)),
+        None => Ok(false),
+    }
 }
 
 pub fn game_runs(listed: &str) -> bool {
@@ -249,6 +282,9 @@ pub fn game_running() -> bool {
 }
 
 pub fn add_to_game(sources: &[Source], name: &str, hashes: &[String]) -> Result<usize, Refused> {
+    if hashes.iter().any(|hash| hash.len() != 32 || !hash.bytes().all(|c| c.is_ascii_hexdigit())) {
+        return Err(Refused::Failed("Invalid map hash".into()));
+    }
     let root = roots(sources).into_iter().next().ok_or(Refused::NoGame)?;
     if game_running() {
         return Err(Refused::Running);
@@ -292,7 +328,16 @@ pub fn read(sources: &[Source]) -> Vec<Collection> {
 }
 
 fn read_roots(roots: Vec<PathBuf>) -> Vec<Collection> {
-    roots.into_iter().filter_map(|root| from_file(&root.join("collection.db"))).flatten().collect()
+    let mut result = Vec::new();
+    for root in roots {
+        if let Some(mut rows) = from_file(&root.join("collection.db")) {
+            for (index, row) in rows.iter_mut().enumerate() {
+                row.origin = Some((root.clone(), index));
+            }
+            result.extend(rows);
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -327,7 +372,7 @@ mod tests {
         string(&mut bytes, "ABCDEF0123456789ABCDEF0123456789");
         string(&mut bytes, "abcdef0123456789abcdef0123456789");
         string(&mut bytes, "00112233445566778899AABBCCDDEEFF");
-        assert_eq!(parse(&bytes).unwrap(), vec![Collection {
+        assert_eq!(parse(&bytes).unwrap(), vec![Collection { origin: None,
             name: "Турнир".to_owned(),
             hashes: vec!["abcdef0123456789abcdef0123456789".to_owned(), "00112233445566778899aabbccddeeff".to_owned()],
         }]);
@@ -371,7 +416,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let (first, second, third) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
-        let held = vec![Collection { name: "Избранное".into(), hashes: vec![first.clone()] }, Collection { name: String::new(), hashes: Vec::new() }];
+        let held = vec![Collection { origin: None, name: "Избранное".into(), hashes: vec![first.clone()] }, Collection { origin: None, name: String::new(), hashes: Vec::new() }];
         let version = 20_150_203_i32.to_le_bytes();
         let original = compose(version, &held);
         assert_eq!(parse(&original).unwrap(), held);
@@ -382,7 +427,7 @@ mod tests {
         let read = parse(&bytes).unwrap();
         assert_eq!(read.len(), 3);
         assert_eq!(read[..2], held[..], "what was there is untouched");
-        assert_eq!(read[2], Collection { name: "Winter Cup".into(), hashes: vec![second.clone(), third.clone()] });
+        assert_eq!(read[2], Collection { origin: None, name: "Winter Cup".into(), hashes: vec![second.clone(), third.clone()] });
         assert_eq!(std::fs::read(root.join("collection.db.dossier-backup")).unwrap(), original, "the first state is kept aside");
         assert_eq!(add(&root, "Winter Cup", &[first.clone()]), Ok(1));
         let again = parse(&std::fs::read(root.join("collection.db")).unwrap()).unwrap();
@@ -394,7 +439,7 @@ mod tests {
         assert!(add(&root, "Winter Cup", &[first]).is_err());
         assert_eq!(std::fs::read(root.join("collection.db")).unwrap(), b"\x01\x02", "a damaged file is left as it is");
         let long = "я".repeat(200);
-        assert_eq!(parse(&compose(version, &[Collection { name: long.clone(), hashes: Vec::new() }])).unwrap()[0].name, long);
+        assert_eq!(parse(&compose(version, &[Collection { origin: None, name: long.clone(), hashes: Vec::new() }])).unwrap()[0].name, long);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -417,7 +462,7 @@ mod tests {
         assert_eq!(add(&found[0], "Winter Cup", &[hash.clone()]), Ok(1));
         let bytes = std::fs::read(chosen.join("collection.db")).unwrap();
         assert_eq!(&bytes[..4], &version, "a new file takes the version of the game's own database");
-        assert_eq!(parse(&bytes).unwrap(), vec![Collection { name: "Winter Cup".into(), hashes: vec![hash] }]);
+        assert_eq!(parse(&bytes).unwrap(), vec![Collection { origin: None, name: "Winter Cup".into(), hashes: vec![hash] }]);
         assert!(!chosen.join("collection.db.dossier-backup").exists(), "there was nothing to keep aside");
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -428,7 +473,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let version = 20_150_203_i32.to_le_bytes();
-        let held = vec![Collection { name: "Mine".into(), hashes: vec!["a".repeat(32)] }, Collection { name: "Winter Cup".into(), hashes: vec!["b".repeat(32)] }];
+        let held = vec![Collection { origin: None, name: "Mine".into(), hashes: vec!["a".repeat(32)] }, Collection { origin: None, name: "Winter Cup".into(), hashes: vec!["b".repeat(32)] }];
         std::fs::write(root.join("collection.db"), compose(version, &held)).unwrap();
         assert_eq!(remove(&root, "Winter Cup"), Ok(true));
         let bytes = std::fs::read(root.join("collection.db")).unwrap();
@@ -440,14 +485,37 @@ mod tests {
     }
 
     #[test]
+    fn deletion_checks_the_installation_and_exact_row_even_for_identical_names() {
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let roots = vec![one.path().to_owned(), two.path().to_owned()];
+        let cup = |c: &str| Collection { origin: None, name: "Cup".into(), hashes: vec![c.repeat(32)] };
+        let bytes = compose(20250101_i32.to_le_bytes(), &[cup("a"), cup("b")]);
+        for root in &roots { std::fs::write(root.join("collection.db"), &bytes).unwrap(); }
+        let selected = read_roots(roots.clone()).remove(3);
+        assert!(remove(&roots[0], "Cup").is_err());
+        assert!(remove_from_roots(roots.clone(), &cup("a")).is_err());
+        assert!(remove_from_roots(vec![roots[0].clone()], &selected).is_err());
+        assert_eq!(remove_from_roots(roots.clone(), &selected), Ok(true));
+        assert_eq!(std::fs::read(roots[0].join("collection.db")).unwrap(), bytes);
+        let second = roots[1].join("collection.db");
+        assert_eq!(parse(&std::fs::read(&second).unwrap()).unwrap(), vec![cup("a")]);
+        let changed = compose(20250101_i32.to_le_bytes(), &[cup("a"), cup("c")]);
+        std::fs::write(&second, &changed).unwrap();
+        assert!(remove_from_roots(roots, &selected).is_err());
+        assert_eq!(std::fs::read(second).unwrap(), changed);
+    }
+
+    #[test]
     fn removal_finds_the_collection_in_a_second_game_installation() {
         let base = std::env::temp_dir().join(format!("dossier-collection-second-{}", std::process::id()));
         let roots = vec![base.join("empty"), base.join("bottle")];
         for root in &roots { std::fs::create_dir_all(root).unwrap(); }
         let version = 20250101_i32.to_le_bytes();
         std::fs::write(roots[0].join("collection.db"), compose(version, &[])).unwrap();
-        std::fs::write(roots[1].join("collection.db"), compose(version, &[Collection { name: "Tournament".into(), hashes: vec!["a".repeat(32)] }])).unwrap();
-        assert_eq!(remove_from_roots(roots.clone(), "Tournament"), Ok(true));
+        std::fs::write(roots[1].join("collection.db"), compose(version, &[Collection { origin: None, name: "Tournament".into(), hashes: vec!["a".repeat(32)] }])).unwrap();
+        let selected = read_roots(roots.clone()).remove(0);
+        assert_eq!(remove_from_roots(roots.clone(), &selected), Ok(true));
         assert!(read_roots(roots).is_empty());
         std::fs::remove_dir_all(base).unwrap();
     }

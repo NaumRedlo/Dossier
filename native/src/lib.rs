@@ -139,6 +139,13 @@ pub fn floor_in(minimum: Size, room: Size) -> Size {
     Size::new(minimum.width.min(room.width), minimum.height.min(room.height))
 }
 
+fn scale_in(viewport: Size, chosen: u32) -> f32 {
+    ui::scale_of(chosen)
+        .min(viewport.width / MINIMUM.width)
+        .min(viewport.height / MINIMUM.height)
+        .max(0.1)
+}
+
 fn initial_window(room: Size, scale: f32) -> Size {
     Size::new((1100.0 * scale).min(room.width), (850.0 * scale).min(room.height))
 }
@@ -152,7 +159,7 @@ pub struct App {
     pub screen: Screen,
     pub backdrop: image::Handle,
     viewport: Size,
-    measured: bool,
+    monitor: Option<Size>,
     opened: bool,
     tray: Option<tray::Tray>,
     hidden: bool,
@@ -359,22 +366,31 @@ impl App {
                 Some(minutes) => ui::streamed(move |push| soak::run(minutes, &mut |step| push(Message::Main(step)))),
                 None => Task::none(),
             };
-            return (App { screen: Screen::Main(main), backdrop, viewport: WINDOW, measured: false, opened: false, tray: None, hidden: false, focused: true, intro: None }, Task::batch([task.map(Message::Main), snap, press, flood, soak]));
+            return (App { screen: Screen::Main(main), backdrop, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None }, Task::batch([task.map(Message::Main), snap, press, flood, soak]));
         }
         let intro = Some(intro::Intro::new(std::time::Instant::now()));
         if settings::first_run() {
             let (flow, task) = FirstRun::new();
-            (App { screen: Screen::FirstRun(flow), backdrop, viewport: WINDOW, measured: false, opened: false, tray: None, hidden: false, focused: true, intro }, task.map(Message::FirstRun))
+            (App { screen: Screen::FirstRun(flow), backdrop, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro }, task.map(Message::FirstRun))
         } else {
             let said = Settings::load();
             let (mut main, task) = Main::new(Words::new(said.lang), said);
             let launched = main.launched();
-            (App { screen: Screen::Main(main), backdrop, viewport: WINDOW, measured: false, opened: false, tray: None, hidden: false, focused: true, intro }, Task::batch([task, launched]).map(Message::Main))
+            (App { screen: Screen::Main(main), backdrop, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro }, Task::batch([task, launched]).map(Message::Main))
         }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.update_inner(message);
+        let before = self.chosen_scale();
+        let mut task = self.update_inner(message);
+        let chosen = self.chosen_scale();
+        if chosen != before {
+            let room = self.monitor.map(room_on).unwrap_or(self.viewport);
+            let minimum = floor_in(minimum_window(chosen), room);
+            let desired = ui::viewport_at(WINDOW, ui::scale_of(chosen), 1.0);
+            let fit = floor_in(Size::new(self.viewport.width.max(desired.width), self.viewport.height.max(desired.height)), room);
+            task = Task::batch([task, refit_window((fit != self.viewport).then_some(fit), minimum)]);
+        }
         let viewport = ui::viewport_at(self.viewport, 1.0, self.scale_factor());
         if let Screen::Main(main) = &mut self.screen {
             main.width = viewport.width;
@@ -492,7 +508,7 @@ impl App {
                 Task::batch([later(300), later(1500)])
             }
             Message::Measure => {
-                if !may_measure(self.measured, self.focused, self.hidden) {
+                if !may_measure(self.monitor.is_some(), self.focused, self.hidden) {
                     return Task::none();
                 }
                 iced::window::oldest().and_then(|id| iced::window::is_minimized(id).then(move |minimized| {
@@ -512,19 +528,19 @@ impl App {
             }
             Message::Monitor(None) => Task::none(),
             Message::Monitor(Some(monitor)) => {
-                if !may_measure(self.measured, self.focused, self.hidden) || monitor.width <= 0.0 || monitor.height <= 0.0 {
+                if !may_measure(self.monitor.is_some(), self.focused, self.hidden) || monitor.width <= 0.0 || monitor.height <= 0.0 {
                     return Task::none();
                 }
                 let auto = ui::auto_scale_for(monitor.height);
-                let first = !self.measured;
-                self.measured = true;
-                if !first && auto == ui::auto_scale() { return Task::none(); }
+                let previous = self.monitor.replace(monitor);
+                let first = previous.is_none();
+                if previous == Some(monitor) && auto == ui::auto_scale() { return Task::none(); }
                 ui::set_auto_scale(auto);
                 frames::mark("window", std::time::Instant::now(), &format!("monitor {}x{}", monitor.width, monitor.height));
                 let room = room_on(monitor);
                 let minimum = floor_in(minimum_window(self.chosen_scale()), room);
                 let requested = if first && std::env::var_os("DOSSIER_WINDOW").is_none() {
-                    initial_window(room, self.scale_factor())
+                    initial_window(room, ui::scale_of(self.chosen_scale()))
                 } else {
                     self.viewport
                 };
@@ -644,7 +660,7 @@ impl App {
     }
 
     pub fn scale_factor(&self) -> f32 {
-        ui::scale_of(self.chosen_scale())
+        scale_in(self.viewport, self.chosen_scale())
     }
 
     fn chosen_scale(&self) -> u32 {
@@ -681,7 +697,7 @@ mod workspace_tests {
         main.library = None;
         let mut app = App {
             screen: Screen::Main(main), backdrop: ui::backdrop_handle(), viewport: WINDOW,
-            measured: false, opened: false, tray: None, hidden: false, focused: true,
+            monitor: None, opened: false, tray: None, hidden: false, focused: true,
             intro: Some(intro::Intro::new(start)),
         };
         let _ = app.handle(Message::BackgroundIndex);
@@ -706,7 +722,7 @@ mod workspace_tests {
         let _restore = Restore(ui::auto_scale());
         ui::set_auto_scale(100);
         let main = Main::staged(Words::new(lang::Lang::En), Settings::default(), library::Library::default(), None);
-        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, measured: false, opened: false, tray: None, hidden: false, focused: true, intro: None };
+        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None };
         let _ = app.update(Message::Monitor(Some(Size::new(1920.0, 1080.0))));
         for window in [Size::new(1512.0, 840.0), Size::new(1920.0, 1080.0), Size::new(2560.0, 1440.0), WINDOW] {
             for _ in 0..3 {
@@ -746,7 +762,7 @@ mod workspace_tests {
         let _restore = Restore(ui::auto_scale());
         ui::set_auto_scale(100);
         let main = Main::staged(Words::new(lang::Lang::En), Settings::default(), library::Library::default(), None);
-        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, measured: false, opened: false, tray: None, hidden: false, focused: false, intro: None };
+        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: false, intro: None };
         let _ = app.update(Message::Monitor(Some(Size::new(2560.0, 1440.0))));
         assert_eq!(app.scale_factor(), 1.2, "the first measurement counts even before the window is in front");
         let _ = app.update(Message::Monitor(Some(Size::new(1280.0, 720.0))));
@@ -775,6 +791,15 @@ mod workspace_tests {
     }
 
     #[test]
+    fn manual_scale_keeps_the_whole_layout_visible() {
+        for size in [Size::new(1366., 696.), Size::new(1024., 540.), Size::new(800., 800.)] {
+            let logical = ui::viewport_at(size, 1., scale_in(size, 150));
+            assert!(logical.width >= MINIMUM.width - 0.01 && logical.height >= MINIMUM.height - 0.01);
+        }
+        assert_eq!(scale_in(Size::new(1920., 1080.), 150), 1.5);
+    }
+
+    #[test]
     fn initial_window_uses_available_room_without_outgrowing_the_screen() {
         assert_eq!(initial_window(room_on(Size::new(1920.0, 1080.0)), 1.0), Size::new(1100.0, 850.0));
         let small = initial_window(room_on(Size::new(1024.0, 600.0)), 1.0);
@@ -794,7 +819,7 @@ mod workspace_tests {
         let said = Settings { close_to_tray: false, ..Settings::default() };
         let main = Main::staged(Words::new(lang::Lang::Ru), said, library::Library::default(), None);
         let size = Size::new(1512.0, 840.0);
-        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, measured: false, opened: false, tray: None, hidden: false, focused: true, intro: None };
+        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None };
         for _ in 0..4 {
             let _ = app.update(Message::Opened(size));
             let _ = app.update(Message::Viewport(size));

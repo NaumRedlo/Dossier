@@ -16,6 +16,8 @@ pub const OUT: f32 = 0.7;
 pub const LOGO: f32 = 2.2;
 pub const SPINNER: f32 = 44.0;
 pub const SPINNER_GAP: f32 = 48.0;
+const ACTION_GAP: f32 = 24.0;
+const ACTION_HEIGHT: f32 = theme::CONTROL_HEIGHT - 2.0;
 const TRAIL: usize = 28;
 
 #[derive(Debug, Clone, Copy)]
@@ -78,14 +80,21 @@ impl Intro {
         });
         let mark = ui::fading(logo, || ui::brand_scaled(LOGO));
         let turning = Canvas::new(Spinner { seconds: self.age(), alpha: spin }).width(SPINNER).height(SPINNER);
-        let middle = column![mark, Space::new().height(SPINNER_GAP), turning].align_x(iced::Center);
-        let middle = container(middle).width(Length::Fill).height(Length::Fill).center(Length::Fill);
-        let mut layers = stack![ground, middle].width(Length::Fill).height(Length::Fill);
-        if let Some((label, msg)) = background {
-            let action = container(ui::quiet(label, Some(msg))).center(Length::Fill)
-                .padding(iced::Padding::ZERO.top(200.));
-            layers = layers.push(action);
-        }
+        // Balance the reserved button slot so the logo and spinner stay put after 10 s.
+        let action: Element<'a, Message> = match background {
+            Some((label, msg)) => ui::quiet(label, Some(msg)),
+            None => Space::new().height(ACTION_HEIGHT).into(),
+        };
+        let middle = column![
+            Space::new().height(ACTION_GAP + ACTION_HEIGHT),
+            mark,
+            Space::new().height(SPINNER_GAP),
+            turning,
+            Space::new().height(ACTION_GAP),
+            action,
+        ].align_x(iced::Center);
+        let middle = container(middle).center(Length::Fill);
+        let layers = stack![ground, middle].width(Length::Fill).height(Length::Fill);
         if veil > 0.5 {
             opaque(mouse_area(layers).on_press(swallow).interaction(mouse::Interaction::Idle))
         } else {

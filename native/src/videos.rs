@@ -227,7 +227,8 @@ pub fn read_probe(text: &str) -> Option<Probe> {
             let s: f64 = parts.next()?.parse().ok()?;
             length_ms = Some(((h * 3600.0 + m * 60.0 + s) * 1000.0) as i64);
         }
-        if line.contains("Video:") {
+        if size.is_none() && line.contains("Video:") && !line.contains("(attached pic)") {
+            fps = None;
             for part in line.split(',') {
                 let part = part.trim();
                 if let Some(rate) = part.strip_suffix(" fps") {
@@ -253,8 +254,11 @@ pub fn named_from_file(stem: &str) -> (String, String, String) {
         Some((p, r)) => (p.trim().to_owned(), r.trim()),
         None => (stem.to_owned(), ""),
     };
-    let (song, version) = match (rest.rfind(" ["), rest.ends_with(']')) {
-        (Some(open), true) => (rest[..open].trim().to_owned(), rest[open + 2..rest.len() - 1].to_owned()),
+    let rest = rest.strip_suffix(')').and_then(|line| line.rsplit_once(" ("))
+        .filter(|(base, n)| base.ends_with(']') && n.parse::<u32>().is_ok_and(|n| n >= 2))
+        .map_or(rest, |(base, _)| base);
+    let (song, version) = match crate::library::split_difficulty(rest) {
+        Some((song, version)) => (song.trim().to_owned(), version.to_owned()),
         _ => (rest.to_owned(), String::new()),
     };
     (player, song, version)
@@ -322,6 +326,12 @@ mod tests {
     }
 
     #[test]
+    fn dimensions_and_rate_come_from_the_same_stream() {
+        let media = read_probe("Duration: 00:01:00.00\nVideo: h264, 1920x1080, 60 fps\nVideo: h264, 640x360, 24 fps").unwrap();
+        assert_eq!((media.width, media.height, media.fps), (1920, 1080, 60.0));
+    }
+
+    #[test]
     fn fractional_frame_rates_are_not_rounded() {
         let media = read_probe("Duration: 00:00:02.00, start: 0.0\nStream #0:0: Video: h264, yuv420p, 1280x720, 59.94 fps").unwrap();
         assert!((media.fps - 59.94).abs() < 0.0001);
@@ -329,8 +339,10 @@ mod tests {
 
     #[test]
     fn a_render_file_name_splits_into_player_song_and_version() {
+        assert_eq!(named_from_file("P - Song [Hard [v2]] (2)"), ("P".into(), "Song".into(), "Hard [v2]".into()));
         let (p, s, v) = named_from_file("NaumRedlo - Y&Co. — Daisuke [moph's Expert]");
         assert_eq!((p.as_str(), s.as_str(), v.as_str()), ("NaumRedlo", "Y&Co. — Daisuke", "moph's Expert"));
+        assert_eq!(named_from_file("P - Song [Hard [v2]]"), ("P".into(), "Song".into(), "Hard [v2]".into()));
         let (p, s, v) = named_from_file("just a file");
         assert_eq!((p.as_str(), s.as_str(), v.as_str()), ("just a file", "", ""));
     }

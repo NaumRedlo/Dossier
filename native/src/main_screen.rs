@@ -807,6 +807,7 @@ pub struct Main {
     pub dossier_metric: crate::dossier::Metric,
     pub dossier_span: u32,
     pub grade_hover: Option<usize>,
+    requested_clip: Option<String>,
     clips_loading: std::collections::HashSet<String>,
     pub clip: Option<Clip>,
     pub osu_card: Option<crate::community::wire::Card>,
@@ -1158,6 +1159,7 @@ impl Main {
             dossier_metric: crate::dossier::Metric::Rank,
             dossier_span: 90,
             grade_hover: None,
+            requested_clip: None,
             clips_loading: std::collections::HashSet::new(),
             clip: None,
             osu_card: None,
@@ -1546,11 +1548,6 @@ impl Main {
         ui::in_thread(move || Message::PinRead(crate::bot::pinned(&server, &token, &name).map_err(|e| e.to_string())))
     }
 
-    fn rescaled(&self, before: f32) -> Task<Message> {
-        let after = ui::scale_of(self.settings.ui_scale);
-        crate::refit_window(ui::refit(iced::Size::new(self.width, self.height), before, after, crate::WINDOW).map(|size| ui::viewport_at(size, after, 1.0)), crate::minimum_window(self.settings.ui_scale))
-    }
-
     fn check_update(&mut self) -> Task<Message> {
         if matches!(self.update, UpdateState::Source | UpdateState::Checking | UpdateState::Getting { .. } | UpdateState::Ready { .. }) {
             return Task::none();
@@ -1760,6 +1757,7 @@ impl Main {
                     Key::Character(letter) if modifiers.command() && !modifiers.shift() && latin(letter) == Some('a') => Some(Message::PickAll),
                     Key::Named(Named::Backspace) if modifiers.command() => Some(Message::PoolHot(crate::pools_screen::Hot::Remove)),
                     Key::Named(Named::Delete) => Some(Message::PoolHot(crate::pools_screen::Hot::Remove)),
+                    Key::Character(_) if modifiers.command() || modifiers.alt() => None,
                     Key::Character(letter) => letter.chars().next().map(|c| Message::Typed(c.to_lowercase().next().unwrap_or(c))),
                     _ => None,
                 }
@@ -2113,7 +2111,17 @@ impl Main {
 
     fn keep_choice(&mut self) -> Task<Message> {
         let laid = self.laid();
+        if !self.picked.is_empty() {
+            let visible: std::collections::HashSet<_> = laid.order.iter().copied().collect();
+            self.picked.retain(|at| visible.contains(at));
+        }
+        self.pick_anchor = self.pick_anchor.filter(|at| laid.order.contains(at));
         match laid.chosen {
+            None => {
+                self.focus = None;
+                self.chosen = None;
+                Task::none()
+            }
             Some(at) if Some(at) != self.chosen => self.choose(at),
             _ => Task::none(),
         }
@@ -2708,10 +2716,10 @@ impl Main {
                         Message::Community(crate::community_screen::Message::Pools(P::Collected(id, result)))
                     }));
                 }
-                Effect::Uncollect(id, name) => {
+                Effect::Uncollect(id, selected) => {
                     let sources = self.settings.sources.clone();
                     tasks.push(ui::in_thread(move || {
-                        let result = crate::pool_collections::remove_from_game(&sources, &name).map_err(|refused| refused.code());
+                        let result = crate::pool_collections::remove_from_game(&sources, &selected).map_err(|refused| refused.code());
                         Message::Community(crate::community_screen::Message::Pools(P::Uncollected(id, result)))
                     }));
                 }
@@ -3242,6 +3250,8 @@ impl Main {
             return Task::none();
         }
         match message {
+            Message::Key(_) | Message::Typed(_) | Message::PickAll | Message::SearchLine(true) | Message::PoolHot(_)
+                if self.removal.is_some() || self.removal_left.is_some() || self.asking_delete || self.skin_delete.is_some() || self.witness_asking => Task::none(),
             Message::WindowOpened(id, width, height) => {
                 self.window_id = Some(id);
                 self.width = width;
@@ -3651,7 +3661,7 @@ impl Main {
                     menu.cursor = Some((menu.cursor.unwrap_or(menu.selected) + step) % menu.count);
                     return Task::none();
                 }
-                let watching = self.player.is_some();
+                let watching = self.player.is_some() && !self.mini_player;
                 match (key, watching) {
                     (Named::ArrowLeft, true) => self.update(Message::SeekBy(-5000)),
                     (Named::ArrowRight, true) => self.update(Message::SeekBy(5000)),
@@ -3669,8 +3679,6 @@ impl Main {
                             _ => Task::none(),
                         }
                     }
-                    (Named::ArrowUp, false) => self.update(Message::Step(-1)),
-                    (Named::ArrowDown, false) => self.update(Message::Step(1)),
                     (Named::ArrowLeft | Named::ArrowRight, false) if self.overlay == Overlay::None => {
                         match self.focused() {
                             Some(select::Focus::Head(at)) if self.laid().rows.iter().any(|row| matches!(row, crate::carousel::Row::Head { first, open: false, .. } if *first == at)) => self.choose(at),
@@ -3741,6 +3749,7 @@ impl Main {
                     self.sorting();
                     self.search.clear();
                     self.search_open = false;
+                    if self.chosen.is_none() { self.chosen = self.laid().chosen; }
                     return iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus::<Message>());
                 } else if self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels && self.duels.watching.is_some() {
                     let effects = self.duels.update(crate::duels_screen::Message::Unwatch, self.now_unix);
@@ -3959,7 +3968,7 @@ impl Main {
             Message::Prefs(inner) => self.prefs(inner),
             Message::Adopted(found) => {
                 for video in found {
-                    self.store.add(video);
+                    self.add_video(video);
                 }
                 let entries = self.entries().to_vec();
                 self.store.marry(&entries);
@@ -4043,7 +4052,7 @@ impl Main {
                 let menu = self.prefs_menu.take().unwrap();
                 self.prefs((menu.choose)(menu.cursor.unwrap_or(menu.selected)))
             }
-            Message::PoolHot(crate::pools_screen::Hot::Confirm) if self.overlay == Overlay::None && self.focus.is_some() => match self.focused() {
+            Message::PoolHot(crate::pools_screen::Hot::Confirm) if self.overlay == Overlay::None && self.focus.is_some() && self.nothing_over() => match self.focused() {
                 Some(select::Focus::Head(first)) | Some(select::Focus::Replay(first)) => {
                     self.focus = None;
                     self.choose(first)
@@ -4078,7 +4087,7 @@ impl Main {
                 Task::none()
             }
             Message::Typed(letter) => {
-                if self.player.is_none() && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Balance && self.desk.label_hot_ready() {
+                if (self.player.is_none() || self.mini_player) && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Balance && self.desk.label_hot_ready() {
                     let hot = match letter {
                         '1'..='9' => Some(crate::desk_screen::LabelHot::Slot((letter as u8 - b'1') as usize)),
                         '0' => Some(crate::desk_screen::LabelHot::Other),
@@ -4088,14 +4097,14 @@ impl Main {
                         return self.update(Message::Community(crate::community_screen::Message::Desk(crate::desk_screen::Message::LabelHot(hot))));
                     }
                 }
-                if self.player.is_none() && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Pools {
+                if (self.player.is_none() || self.mini_player) && self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Pools {
                     return match letter {
                         'n' | 'т' => self.update(Message::PoolHot(crate::pools_screen::Hot::Note)),
                         'r' | 'к' => self.update(Message::PoolHot(crate::pools_screen::Hot::Replace)),
                         _ => Task::none(),
                     };
                 }
-                if self.player.is_none() {
+                if self.player.is_none() || self.mini_player {
                     if self.overlay == Overlay::None && self.menu.is_none() && self.library.is_some() && (letter.is_alphanumeric() || letter == '+') {
                         self.search_open = true;
                         let task = self.update(Message::Search(format!("{}{letter}", self.search)));
@@ -4210,6 +4219,7 @@ impl Main {
                 self.prefs_menu = None;
                 let now = Instant::now();
                 if overlay != self.overlay {
+                    self.requested_clip = None;
                     self.feed_offset = 0.0;
                     self.people_offset = 0.0;
                     self.release_held();
@@ -4667,16 +4677,17 @@ impl Main {
                             crate::links::open(&link);
                             return Task::none();
                         };
+                        self.requested_clip = Some(link.clone());
                         if !self.clips_loading.insert(link.clone()) {
                             return Task::none();
                         }
                         let path = crate::news::clip_path(&link);
                         let ffmpeg = self.ffmpeg.clone();
                         return ui::in_thread(move || {
-                            let saved = match path.exists() {
-                                true => Ok(()),
-                                false => crate::news::save_to(&src, &path),
-                            };
+                            if let Some(media) = ffmpeg.as_ref().filter(|_| path.is_file()).and_then(|binary| videos::probe(binary, &path)) {
+                                return Message::ClipFetched(link, Ok((path, media)));
+                            }
+                            let saved = crate::news::save_to(&src, &path);
                             let probed = saved.and_then(|_| {
                                 let ffmpeg = ffmpeg.ok_or("no ffmpeg")?;
                                 let probe = videos::probe(&ffmpeg, &path).ok_or("the clip does not read")?;
@@ -5608,7 +5619,13 @@ impl Main {
                     if player.pull(now) && crate::frames::on() {
                         crate::frames::mark("film", now, &player.at_ms().to_string());
                     }
-                    if player.ended() && self.settings.player_loop {
+                    if player.failed_to_start() {
+                        let path = player.path.clone();
+                        drop(player);
+                        self.finish_closing();
+                        self.stage_open.go_mut(false, now);
+                        self.announce(notices::Mark::Bad, self.words.t("video-open-failed"), path.display().to_string(), String::new(), String::new(), notices::Link::None);
+                    } else if player.ended() && self.settings.player_loop {
                         player.seek(0);
                     }
                 }
@@ -5823,7 +5840,11 @@ impl Main {
             note("witness-ask-yours"),
             row![ui::quiet(w.t("witness-ask-no"), Some(Message::Prefs(prefs::Message::WitnessDecline))), container(ui::primary(w.t("witness-ask-yes"), Some(Message::Prefs(prefs::Message::WitnessAgree)))).id(iced::widget::Id::new("witness-ask-confirm"))].spacing(8),
         ].spacing(14);
-        let card = mouse_area(container(body).padding(24).width(480).style(theme::stage)).on_press(Message::Prefs(prefs::Message::WitnessAskTap));
+        let card = container(body).padding(24).width(480).style(|theme| container::Style {
+            background: Some(iced::Background::Color(theme::SLAB_SOLID)),
+            ..theme::stage(theme)
+        });
+        let card = mouse_area(card).on_press(Message::Prefs(prefs::Message::WitnessAskTap));
         let veil = mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::Prefs(prefs::Message::WitnessDecline));
         stack![veil, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)].into()
     }
@@ -6141,7 +6162,8 @@ impl Main {
         let in_duels = self.overlay == Overlay::Community && self.community_section == crate::community_screen::Section::Duels;
         let wrap = |message: crate::duels_screen::Message| Message::Community(crate::community_screen::Message::Duels(message));
         let duel_strip: Element<'_, Message> = if in_duels { Space::new().into() } else {
-            crate::duel_view::away_strip(&self.duels, &self.words, self.now_unix).map(|strip| strip.map(wrap)).unwrap_or_else(|| Space::new().into())
+            let dock = (self.overlay == Overlay::None).then(|| self.carousel_width());
+            crate::duel_view::away_strip(&self.duels, &self.words, self.now_unix, dock).map(|strip| strip.map(wrap)).unwrap_or_else(|| Space::new().into())
         };
         let draft_alpha = sheet * awake * self.overlay_share(Overlay::Community).unwrap_or_default();
         let duel_glow: Element<'_, Message> = if in_duels && draft_alpha > 0.001 {
@@ -6462,6 +6484,12 @@ impl Main {
         Task::none()
     }
 
+    fn add_video(&mut self, video: videos::Video) {
+        let open = self.open_video.and_then(|at| self.store.videos.get(at)).map(|v| v.path.clone());
+        self.store.add(video);
+        self.open_video = open.and_then(|path| self.store.videos.iter().position(|v| v.path == path));
+    }
+
     fn next_render(&mut self) -> Task<Message> {
         if self.queued.is_empty() || self.render_running() || crate::worker::drawing() {
             return Task::none();
@@ -6542,7 +6570,7 @@ impl Main {
                 let detail = format!("{} — {}", video.player, video.map_line());
                 let note = format!("{}  {}", self.words.length(video.length_ms), self.words.mb(video.size));
                 let hash = video.map_hash.clone();
-                self.store.add(video);
+                self.add_video(video);
                 let watching_it = self.overlay == Overlay::None && self.chosen_entry().is_some_and(|chosen| chosen.path == replay);
                 let words = self.words.t("rendered-notice");
                 match watching_it {
@@ -7821,10 +7849,11 @@ impl Main {
                     self.settings.settings_tab = page.tag().to_owned();
                     keep(&self.settings);
                 }
+                let top = iced::widget::operation::scroll_to(iced::widget::Id::new(page.title()), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(0.0) });
                 if page == prefs::Page::Worker {
-                    return self.farm_task();
+                    return Task::batch([top, self.farm_task()]);
                 }
-                Task::none()
+                top
             }
             P::MapBackdrop(on) => {
                 self.remember_mark("map-backdrop", on);
@@ -7851,6 +7880,7 @@ impl Main {
                 keep(&self.settings);
                 self.witness_shown();
                 self.words = Words::new(lang);
+                self.laid_cache.borrow_mut().take();
                 self.retype = Animation::new(true);
                 let now = Instant::now();
                 self.overlay_fade = Animation::new(true).duration(LANG_FADE).easing(crate::motion::CURVE).go(false, now);
@@ -7941,11 +7971,10 @@ impl Main {
                 if chosen == self.settings.ui_scale {
                     return Task::none();
                 }
-                let before = ui::scale_of(self.settings.ui_scale);
                 self.remember_mark("auto-scale", false);
                 self.settings.ui_scale = chosen;
                 keep(&self.settings);
-                self.rescaled(before)
+                Task::none()
             }
             P::PeopleEveryone(on) => {
                 self.remember_mark("people-everyone", on);
@@ -8120,10 +8149,9 @@ impl Main {
             }
             P::AutoScale(on) => {
                 self.remember_mark("auto-scale", on);
-                let before = ui::scale_of(self.settings.ui_scale);
                 self.settings.ui_scale = if on { 0 } else { ui::auto_scale() };
                 keep(&self.settings);
-                self.rescaled(before)
+                Task::none()
             }
             P::Cpu(at) => {
                 self.slid_at.insert("cpu".to_owned(), Instant::now());
@@ -8938,6 +8966,8 @@ pub const GROUND_UP: Duration = crate::motion::STATE;
 pub fn latin(letter: &str) -> Option<char> {
     let sign = letter.chars().next()?.to_lowercase().next()?;
     Some(match sign {
+        'ф' => 'a',
+        'а' => 'f',
         'я' => 'z',
         'л' => 'k',
         'т' => 'n',

@@ -240,10 +240,18 @@ impl State {
             let Some(pull) = self.pull.as_mut() else { return Vec::new() };
             pull.current = None;
             pull.step = None;
+            if pull.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                self.pull = None;
+                return Vec::new();
+            }
             if pull.queue.is_empty() {
                 let id = pull.pool.clone();
                 let Some(pool) = self.list.iter().find(|pool| pool.id == id) else { self.pull = None; return Vec::new() };
-                let held: Vec<String> = pool.slots.iter().filter_map(|slot| slot.hash.clone()).filter(|hash| self.songs.as_ref().is_some_and(|songs| songs.contains_key(hash)) || self.fetched.contains_key(hash)).collect();
+                let held: Vec<String> = pool.slots.iter().filter_map(|slot| slot.hash.clone()).collect();
+                if pull.lost > 0 || held.iter().any(|hash| !self.songs.as_ref().is_some_and(|songs| songs.contains_key(hash)) && !self.fetched.contains_key(hash)) {
+                    pull.over = Some(Err("incomplete".into()));
+                    return Vec::new();
+                }
                 if held.is_empty() {
                     if let Some(pull) = self.pull.as_mut() { pull.over = Some(Err("empty".to_owned())); }
                     return Vec::new();

@@ -115,6 +115,7 @@ fn eased(k: f32) -> f32 {
 #[derive(Debug, Clone, Copy)]
 pub struct SceneLayout {
     pub wide: f32,
+    pub details_width: f32,
     pub tall: f32,
     pub narrow: bool,
     pub grow: f32,
@@ -282,8 +283,16 @@ impl Main {
         TOP + (SEARCH_H + SEARCH_GAP) * self.search_amount()
     }
 
+    fn list_footer(&self) -> f32 {
+        if self.overlay == Overlay::None && crate::duel_view::has_away_strip(&self.duels) {
+            crate::duel_view::AWAY_FOOTER
+        } else {
+            0.0
+        }
+    }
+
     pub(super) fn list_height(&self) -> f32 {
-        (self.height - self.list_top()).max(120.0)
+        (self.height - self.list_top() - self.list_footer()).max(120.0)
     }
 
     pub(super) fn display(&self, laid: &Laid) -> Display {
@@ -468,7 +477,7 @@ impl Main {
         let wide = self.carousel_width();
         let laid = self.laid();
         let list = if self.star_drag { self.skeleton() } else { self.carousel(&laid) };
-        let list = container(list).padding(Padding { top: self.list_top(), right: 0.0, bottom: 0.0, left: 0.0 }).width(wide).height(Length::Fill);
+        let list = container(list).padding(Padding { top: self.list_top(), right: 0.0, bottom: self.list_footer(), left: 0.0 }).width(wide).height(Length::Fill);
         let search_k = self.search_amount();
         let left: Element<'_, Message> = if search_k > 0.001 || self.search_shown() {
             let search = ui::fading(search_k, || self.filters(&laid));
@@ -542,9 +551,13 @@ impl Main {
             bar,
         ]
         .spacing(4);
+        let panel_height = (self.height - TOP - SEARCH_H - self.list_footer() - 16.0).max(120.0);
+        let compact = panel_height < 480.0;
+        let control = if compact { 30.0 } else { theme::workspace::CONTROL };
+        let gap = if compact { 8.0 } else { theme::workspace::GAP };
         let segment = |label: String, on: bool, press: Message| -> Element<'_, Message> {
-            button(container(text(label).font(theme::SANS_SEMI).size(theme::BODY).wrapping(text::Wrapping::None)).center_y(theme::workspace::CONTROL))
-                .padding([0, 12])
+            button(container(text(label).font(theme::SANS_SEMI).size(theme::BODY).wrapping(text::Wrapping::None)).center_y(control))
+                .padding([0, if compact { 8 } else { 12 }])
                 .style(ui::button_faded(theme::filter_chip(on)))
                 .on_press(press)
                 .into()
@@ -561,14 +574,16 @@ impl Main {
         .wrap()
         .vertical_spacing(6);
         let reset = row![ui::grow(), ui::quiet(w.t("filters-reset"), Some(Message::FiltersReset))];
-        let panel = ui::fading(panel_k, || ui::glass_clear(container(column![
+        let options = column![
             stars_row,
             column![caption("filter-sort"), sorts].spacing(8),
             column![caption("filter-group"), groups].spacing(8),
             column![caption("filter-only"), toggles].spacing(8),
-            reset,
-        ].spacing(theme::workspace::GAP))
-        .padding(theme::workspace::INSET)
+        ].spacing(gap);
+        let options = iced::widget::scrollable(options).height(Length::Shrink).style(ui::thin_scroll);
+        let panel = ui::fading(panel_k, || ui::glass_clear(container(column![options, reset].spacing(gap))
+        .max_height(panel_height)
+        .padding(if compact { 12.0 } else { theme::workspace::INSET })
         .width(PANEL_WIDE.min(self.carousel_width() - 2.0 * PANEL_OUT)).id(iced::widget::Id::new("search-filters"))));
         let panel = ui::collapsing(panel, panel_k);
         container(column![line, container(panel).width(Length::Fill).align_x(iced::alignment::Horizontal::Right)].spacing(8.0 * panel_k)).padding(Padding { top: 0.0, right: PANEL_OUT, bottom: 0.0, left: PANEL_OUT }).width(Length::Fill).into()
@@ -960,13 +975,15 @@ impl Main {
 
     pub(super) fn scene_layout(&self) -> SceneLayout {
         let room = (self.width - self.carousel_width() - 80.0).max(200.0);
-        let narrow = room < 640.0 || (self.height - TOP - 28. - HEAD_H - STATS_H - 2. * SCENE_GAP) * 16. / 9. < 640.;
+        let narrow = room < 640.0;
         let below = HEAD_H + STATS_H + 2.0 * SCENE_GAP + if narrow { ACTIONS_H + STATS_H + STATS_GAP + SCENE_GAP } else { 0.0 };
         let height = (self.height - TOP - 28.0).max(240.0);
         let tall = (room * 9.0 / 16.0).min(height - below).max(120.0);
         let wide = tall * 16.0 / 9.0;
         let grow = ((height - tall) / below).min(wide / GROW_WIDTH).clamp(1.0, GROW_MOST);
-        SceneLayout { wide, tall, narrow, grow }
+        // Only the video needs a fixed aspect ratio. Keep space for the player and mods.
+        let details_width = wide.max(room.min(GROW_WIDTH));
+        SceneLayout { wide, details_width, tall, narrow, grow }
     }
 
     fn scene_panel(&self) -> Element<'_, Message> {
@@ -974,7 +991,7 @@ impl Main {
         let Some(entry) = self.chosen_entry() else {
             return self.viewer(1.0);
         };
-        let SceneLayout { wide, tall, narrow, grow, .. } = self.scene_layout();
+        let SceneLayout { wide, details_width, tall, narrow, grow } = self.scene_layout();
         let before = self.live_before.as_ref();
         let behind = |seen: f32| -> Element<'_, Message> {
             match before.filter(|_| seen < 0.999) {
@@ -999,13 +1016,18 @@ impl Main {
             border: Border { radius: theme::CARD_RADIUS.into(), ..Border::default() },
             ..container::Style::default()
         } });
+        let wide = details_width;
         let rating = self.ratings.known.get(&entry.replay_hash).copied();
         let told = TOLD_FLOOR + (1.0 - TOLD_FLOOR) * self.told.interpolate(0.0, 1.0, self.now);
         let (head, stats) = ui::fading(told, || {
-            let mut name = row![text(entry.player.clone()).font(theme::SANS_SEMI).size(24.0 * grow).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(10).align_y(iced::Center);
+            let player = ui::moving_text(entry.player.clone(), theme::SANS_SEMI, 24.0 * grow, INK);
+            let mut name_width = ui::text_width(&entry.player, theme::SANS_SEMI, 24.0 * grow).ceil() + 2.0;
+            let mut name = row![player].spacing(10).align_y(iced::Center);
             for acronym in entry.mods.iter().filter(|acronym| crate::modicons::shown(acronym)) {
                 name = name.push(super::mod_badge_sized(acronym, 20.0 * grow));
+                name_width += 10.0 + 20.0 * grow;
             }
+            let name = container(name).max_width(name_width);
             let when = row![
                 text(w.with("replay-when", &[("day", w.day(entry.played_at, self.now_unix)), ("time", w.clock(entry.played_at))])).font(theme::MONO).size(theme::CAPTION * grow).color(ui::faded(FAINT)),
                 text(self.client_said(entry)).font(theme::MONO).size(theme::CAPTION * grow).color(ui::faded(match entry.client {
@@ -1028,10 +1050,10 @@ impl Main {
         let gap = SCENE_GAP * grow;
         if narrow {
             let actions = container(actions).width(wide).align_x(iced::alignment::Horizontal::Right);
-            return column![screen, head, stats, actions].spacing(gap).width(Length::Fill).into();
+            return column![screen, head, stats, actions].spacing(gap).align_x(iced::Center).width(Length::Fill).into();
         }
         head = head.push(actions);
-        column![screen, head, stats].spacing(gap).width(Length::Fill).into()
+        column![screen, head, stats].spacing(gap).align_x(iced::Center).width(Length::Fill).into()
     }
 
     fn stats_panel<'a>(&'a self, entry: &'a Entry, rating: Option<crate::rating::Rating>, wide: f32, grow: f32, narrow: bool) -> Element<'a, Message> {
@@ -1096,11 +1118,10 @@ impl Main {
                 })
                 .into()
         };
-        let [_, _, _, missed] = entry.counts;
         let mut extra = column![].spacing(3.0 * grow);
         if let Some(rating) = rating.filter(|rating| rating.complete()) {
             let worth = |pp: f64| (pp.round() as u64).to_string();
-            extra = extra.push(badge(if missed == 0 { "FC".to_owned() } else { format!("FC {}", worth(rating.pp_fc)) }, PP_FC));
+            extra = extra.push(badge(if matches!(entry.outcome, crate::library::Outcome::FullCombo) { "FC".to_owned() } else { format!("FC {}", worth(rating.pp_fc)) }, PP_FC));
             extra = extra.push(badge(if entry.accuracy >= 100.0 { "SS".to_owned() } else { format!("SS {}", worth(rating.pp_ss)) }, PP_SS));
         }
         let pp_line: Element<'a, Message> = row![value(pp), extra].spacing(10.0 * grow).align_y(iced::Center).into();

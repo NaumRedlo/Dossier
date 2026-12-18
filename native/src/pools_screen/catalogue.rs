@@ -729,7 +729,7 @@ pub(super) fn saved_foot<'a>(state: &'a State, pool: &'a Pool, words: &'a Words)
             line.push(outlined(words.t("shelf-stop"), Some(Message::StopPull)))
         }
         (Some(Pull { over: Some(Err(why)), .. }), _) => {
-            let key = match why.as_str() { "running" => "shelf-collect-running", "none" => "shelf-collect-none", "empty" => "shelf-collect-empty", _ => "shelf-collect-failed" };
+            let key = match why.as_str() { "running" => "shelf-collect-running", "none" => "shelf-collect-none", "empty" => "shelf-collect-empty", "incomplete" => "shelf-collect-incomplete", _ => "shelf-collect-failed" };
             row![said(words.t(key), Color::from_rgb(1.0, 0.61, 0.61)), again("shelf-again")]
         }
         (Some(Pull { over: Some(Ok(_)), lost, .. }), _) if *lost > 0 => row![said(words.n("shelf-lost", *lost as u64), Color::from_rgb(1.0, 0.61, 0.61)), again("shelf-again")],

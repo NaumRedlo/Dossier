@@ -127,7 +127,12 @@ impl Main {
                 }
                 self.video_request = None;
                 if let Some(media) = media { self.store.refresh_media(&path, media); }
-                self.player = player.map(|player| std::rc::Rc::new(std::cell::RefCell::new(player)));
+                self.player = player.map(|mut player| {
+                    player.set_level(self.settings.player_level);
+                    player.set_muted(self.settings.player_muted);
+                    player.set_rate(self.settings.player_rate);
+                    std::rc::Rc::new(std::cell::RefCell::new(player))
+                });
                 if self.player.is_none() {
                     self.stage_open.go_mut(false, Instant::now());
                     self.cinema.go_mut(false, Instant::now());
@@ -266,10 +271,10 @@ impl Main {
             }
             Message::PlayerStir(at) => {
                 let moved = self.pointer.is_none_or(|was| (was.x - at.x).abs() + (was.y - at.y).abs() > 4.0);
-                self.pointer = Some(at);
                 if !moved {
                     return Task::none();
                 }
+                self.pointer = Some(at);
                 let now = Instant::now();
                 self.stirred = now;
                 if !self.controls.value() {
@@ -349,6 +354,10 @@ impl Main {
             }
             Message::ClipFetched(link, probed) => {
                 self.clips_loading.remove(&link);
+                if self.requested_clip.as_ref() != Some(&link) {
+                    return Task::none();
+                }
+                self.requested_clip = None;
                 match probed {
                     Ok((path, media)) if self.overlay == Overlay::Community => self.play_clip(link, path, media),
                     Ok((path, _)) if self.ffmpeg.is_none() => {

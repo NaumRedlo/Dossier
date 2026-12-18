@@ -279,7 +279,7 @@ pub fn snapshot_main(main: &crate::main_screen::Main, size: Size) -> Result<iced
     let _restore = Restore(ui::auto_scale());
     ui::set_auto_scale(std::env::var("DOSSIER_PREVIEW_SCALE").ok().and_then(|said| said.parse().ok()).unwrap_or_else(|| ui::auto_scale_for(1080.0)));
     let backdrop = ui::backdrop_handle();
-    let factor = ui::scale_of(main.settings.ui_scale);
+    let factor = crate::scale_in(size, main.settings.ui_scale);
     let mut frame = main.clone();
     if (factor - 1.0).abs() > 0.001 {
         let viewport = ui::viewport_at(size, 1.0, factor);
@@ -2391,7 +2391,7 @@ fn feed_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
             hashes.sort();
             hashes.truncate(8);
             hashes.push("0123456789abcdef0123456789abcdef".to_owned());
-            main.pools.collections = Some(vec![crate::pool_collections::Collection { name: "Tournament picks".to_owned(), hashes }]);
+            main.pools.collections = Some(vec![crate::pool_collections::Collection { origin: None, name: "Tournament picks".to_owned(), hashes }]);
             main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(5), panel: crate::pools_screen::Panel::Add, source: crate::pools_screen::SourceTab::Collections, collection: Some(0), ..crate::pools_screen::Editor::at(id) });
             main
         }),

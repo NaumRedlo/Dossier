@@ -672,7 +672,7 @@ fn tier_card<'a>(state: &'a State, tier: &str, name: String, words: &'a Words) -
     };
     let chosen = state.tier.as_deref() == Some(tier);
     let own = state.changing && state.subscription().is_some_and(|held| offer_of(&held.plan) == tier);
-    let mut title = row![crate::badge::mark(Some(rank), state.stage(), 18.0), container(ui::moving_text(name.clone(), theme::SANS_SEMI, 16.0, INK)).width(Length::Fill)].spacing(6).align_y(iced::Center);
+    let mut title = row![crate::badge::mark(Some(rank), state.stage(), 18.0), text(name).font(theme::SANS_SEMI).size(16.0).width(Length::Fill).color(ui::faded(INK))].spacing(6).align_y(iced::Center);
     if chosen {
         title = title.push(container(crate::glyphs::glyph(crate::glyphs::Icon::Check, 12.0, Color::from_rgb(0.07, 0.03, 0.04))).center(20.0).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..tint })), border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default() }));
     }
@@ -782,10 +782,10 @@ fn span<'a>(held: &'a Subscription, words: &'a Words, now: i64) -> Option<Elemen
     ].spacing(12).into())
 }
 
-pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64, animate_badge: bool) -> Element<'a, Message> {
+pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64, animate_badge: bool, compact: bool) -> Element<'a, Message> {
     let close = || outlined(words.t("close"), Some(Message::Close));
     let told = |said: String| text(said).font(theme::SANS).size(15.0).color(ui::faded(INK));
-    let mut body = column![].spacing(18);
+    let mut body = column![].spacing(if compact { 12 } else { 18 });
     if !signed_in {
         body = body.push(text(words.t("billing-heading")).font(theme::SANS_SEMI).size(26.0).color(ui::faded(INK))).push(told(words.t("billing-sign-in")));
         body = body.push(row![ui::primary(words.t("sign-in"), Some(Message::SignIn)), ui::grow(), close()].align_y(iced::Center));
@@ -849,7 +849,12 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64, 
                 (Some(plans), _) if !plans.is_empty() => {
                     let periods = state.periods().into_iter().map(|period| (period_name(&period, words), period == state.period, Message::Period(period.clone()))).collect();
                     let currencies = state.currencies().into_iter().map(|currency| (symbol(&currency).to_owned(), currency == state.currency, Message::Currency(currency.clone()))).collect();
-                    body = body.push(row![title, ui::grow(), segments(periods), segments(currencies), shut].spacing(12).align_y(iced::Center));
+                    if compact {
+                        body = body.push(row![title, ui::grow(), shut].align_y(iced::Center))
+                            .push(row![segments(periods), ui::grow(), segments(currencies)].spacing(12).align_y(iced::Center));
+                    } else {
+                        body = body.push(row![title, ui::grow(), segments(periods), segments(currencies), shut].spacing(12).align_y(iced::Center));
+                    }
                     if let Some(saved) = state.saving() {
                         body = body.push(pill(words.with(&format!("billing-saving-{}", state.period.to_lowercase()), &[("n", saved.to_string())]), Color::WHITE, ACCENT));
                     }
@@ -882,11 +887,17 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64, 
                         (false, Some(plan)) => words.with("billing-pay", &[("price", price(plan, words))]),
                         (false, None) => words.t("billing-pay-plain"),
                     };
-                    body = body.push(row![
-                        column![ui::told(ui::label(words.t("billing-email"), MUTED), words.t("billing-email-why"), 14.0), field].spacing(8),
-                        container(text(why).font(theme::SANS).size(14.0).color(ui::faded(MUTED))).width(Length::Fill),
-                        ui::primary(label, state.can_pay().then_some(Message::Pay)),
-                    ].spacing(18).align_y(iced::Bottom));
+                    let email = column![ui::told(ui::label(words.t("billing-email"), MUTED), words.t("billing-email-why"), 14.0), field].spacing(8);
+                    let pay = ui::primary(label, state.can_pay().then_some(Message::Pay));
+                    let note = |why| text(why).font(theme::SANS).size(14.0).color(ui::faded(MUTED)).width(Length::Fill);
+                    if compact {
+                        if !why.is_empty() {
+                            body = body.push(note(why));
+                        }
+                        body = body.push(row![email, ui::grow(), pay].spacing(12).align_y(iced::Bottom));
+                    } else {
+                        body = body.push(row![email, note(why), pay].spacing(18).align_y(iced::Bottom));
+                    }
                 }
                 (Some(_), _) => body = body.push(row![title, ui::grow(), shut].align_y(iced::Center)).push(told(words.t("billing-no-plans"))),
                 (None, true) => body = body.push(row![title, ui::grow(), shut].align_y(iced::Center)).push(told(words.t("billing-plans-failed"))),

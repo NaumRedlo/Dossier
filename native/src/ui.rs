@@ -4161,7 +4161,7 @@ pub fn glass_deep<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, pic
 pub fn glass_clear<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let alpha = fade();
     container(content).style(move |_| container::Style {
-        background: Some(iced::Background::Color(Color::from_rgba(0.045, 0.040, 0.043, 0.86 * alpha))),
+        background: Some(iced::Background::Color(Color::from_rgba(0.045, 0.040, 0.043, alpha))),
         border: iced::Border { radius: 18.0.into(), ..iced::Border::default() },
         shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.2 * alpha), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
         ..container::Style::default()

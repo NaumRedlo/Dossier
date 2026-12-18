@@ -520,7 +520,8 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
         );
     }
     let right = container(right).height(TITLE_HIGH).width(Length::Fill).padding(Padding { top: 14.0, right: 18.0, bottom: 22.0, left: 24.0 });
-    container(scrollable(row![left, right]).direction(ui::hidden_bar()).height(Length::Shrink)).into()
+    // Keep the wear action in view. Only the list of holders should scroll.
+    row![left, right].height(TITLE_HIGH).into()
 }
 
 #[cfg(test)]

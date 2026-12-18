@@ -43,12 +43,12 @@ impl State {
             }
             Message::ImportCollection(at) => {
                 if let Some(collection) = self.collections.as_ref().and_then(|collections| collections.get(at)) {
-                    let name = collection.name.clone();
+                    let selected = collection.clone();
                     let pool = collection_pool(collection, self.songs.as_deref(), now);
                     let id = pool.id.clone(); self.list.push(pool); self.save(self.list.len() - 1, now);
                     effects.extend(self.update(Message::Open(id), now));
                     if let Some(editor) = self.editor_mut() {
-                        editor.game_collection = Some(name);
+                        editor.game_collection = Some(selected);
                     }
                 }
             }
@@ -164,12 +164,18 @@ impl State {
                 self.uncollect_refused = false;
                 if let Some(at) = self.editing_at() {
                     let pool = &self.list[at];
-                    let game_name = match &self.screen {
+                    let selected = match &self.screen {
                         Screen::Editor(editor) => editor.game_collection.clone(),
                         _ => None,
                     };
-                    if let Some(name) = game_name.or_else(|| pool.saved.as_ref().filter(|saved| saved.collected).map(|_| pool.name.clone())) {
-                        effects.push(Effect::Uncollect(pool.id.clone(), name));
+                    let saved = || pool.saved.as_ref().filter(|saved| saved.collected).map(|_| {
+                        let mut seen = std::collections::HashSet::new();
+                        let hashes = pool.slots.iter().filter_map(|slot| slot.hash.as_ref())
+                            .map(|hash| hash.to_ascii_lowercase()).filter(|hash| seen.insert(hash.clone())).collect();
+                        Collection { origin: None, name: pool.name.clone(), hashes }
+                    });
+                    if let Some(collection) = selected.or_else(saved) {
+                        effects.push(Effect::Uncollect(pool.id.clone(), collection));
                     } else {
                         self.drop_pool(at);
                     }

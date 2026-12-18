@@ -120,7 +120,7 @@ impl State {
                 }
                 if let Some(publication) = self.publications.iter().find(|row| row.id == id).cloned() {
                     let parsed = if publication.kind == "collection" {
-                        let collection = Collection { name: publication.name.clone(), hashes: publication.content["hashes"].as_array().into_iter().flatten().filter_map(|h| h.as_str().map(str::to_owned)).collect() };
+                        let collection = Collection { origin: None, name: publication.name.clone(), hashes: publication.content["hashes"].as_array().into_iter().flatten().filter_map(|h| h.as_str().map(str::to_owned)).collect() };
                         Some(collection_pool(&collection, self.songs.as_deref(), now))
                     } else { serde_json::to_vec(&publication.content).ok().and_then(|bytes| pool_share::from_file(&bytes, now).ok()) };
                     if let Some(mut pool) = parsed {

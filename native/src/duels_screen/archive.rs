@@ -2064,7 +2064,7 @@ fn round_scores(sheet: &ResultSheet, ids: [i64; 2]) -> Vec<[Option<i64>; 2]> {
 const CHART_PLOT_LEFT: f32 = 48.0;
 const CHART_PLOT_RIGHT: f32 = 14.0;
 const CHART_PLOT_TOP: f32 = 26.0;
-const CHART_PLOT_BOTTOM: f32 = 14.0;
+const CHART_PLOT_BOTTOM: f32 = 26.0;
 
 fn smooth_metric_path(points: &[Point], ground: Option<f32>) -> canvas::Path {
     let n = points.len();
@@ -2207,7 +2207,7 @@ impl canvas::Program<Parent> for MetricChart {
                     if *a <= *b { *a -= push; *b += push; } else { *a += push; *b -= push; }
                 }
             }
-            let clamp_y = |v: f32| v.clamp(12., (ground - 6.).max(12.));
+            let clamp_y = |v: f32| v.clamp(10., (bounds.height - 10.).max(10.));
             pts.push([y0, y1]);
             ys.push([l0.map(clamp_y), l1.map(clamp_y)]);
         }

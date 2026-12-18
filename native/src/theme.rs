@@ -722,7 +722,7 @@ pub fn corner(bad: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 pub fn notification(hovered: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let mut style = bubble(theme);
-        style.background = Some(Background::Color(Color::from_rgba(0.055, 0.048, 0.052, if hovered { 0.92 } else { 0.82 })));
+        style.background = Some(Background::Color(if hovered { color!(0x282328) } else { color!(0x19161a) }));
         style.border = border(Color::from_rgba(1.0, 1.0, 1.0, if hovered { 0.18 } else { 0.1 }), CARD_RADIUS);
         style.shadow = Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.28), offset: iced::Vector::new(0.0, 5.0), blur_radius: 16.0 };
         style

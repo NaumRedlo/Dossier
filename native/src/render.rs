@@ -426,7 +426,27 @@ pub fn busy() -> bool {
     BUSY.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-pub fn perform(ask: Ask, push: &mut dyn FnMut(Step) -> bool) {
+// Keep unfinished MP4s out of the library, including during a rescan.
+fn staged_render<T>(target: &Path, encode: impl FnOnce(&Path) -> Result<T, String>) -> Result<(PathBuf, T), String> {
+    let parent = target.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let dir = tempfile::Builder::new().prefix(".dossier-render-").tempdir_in(parent).map_err(|e| e.to_string())?;
+    let mut staged = tempfile::Builder::new().suffix(".mp4").tempfile_in(dir.path()).map_err(|e| e.to_string())?.into_temp_path();
+    let media = encode(&staged)?;
+    let stem = target.file_stem().ok_or("Missing video name")?.to_string_lossy();
+    for n in 1..=10_000 {
+        let out = if n == 1 { target.to_owned() } else { target.with_file_name(format!("{stem} ({n}).mp4")) };
+        // Claim the name at publication time, even if another render just finished.
+        match staged.persist_noclobber(&out) {
+            Ok(()) => return Ok((out, media)),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => staged = error.path,
+            Err(error) => return Err(error.error.to_string()),
+        }
+    }
+    Err("No free video name".to_owned())
+}
+
+pub fn perform(mut ask: Ask, push: &mut dyn FnMut(Step) -> bool) {
     BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
     {
         let (tell, heard) = std::sync::mpsc::channel::<Step>();
@@ -439,22 +459,21 @@ pub fn perform(ask: Ask, push: &mut dyn FnMut(Step) -> bool) {
                 }
             });
             notes::listen(|_| {});
-            let outcome = draw(&ask, &tell);
+            let target = ask.out.clone();
+            let outcome = staged_render(&target, |path| {
+                ask.out = path.to_owned();
+                draw(&ask, &tell)?;
+                let media = crate::videos::probe(&ask.ffmpeg, path)
+                    .ok_or("Could not read the rendered video's duration and dimensions")?;
+                if halt::asked() { return Err("Render stopped".into()); }
+                Ok(media)
+            });
             events::unlisten();
             notes::unlisten();
             let last = match outcome {
-                Ok(path) => match crate::videos::probe(&ask.ffmpeg, &path) {
-                    Some(media) => Step::Saved(path, media),
-                    None => Step::Failed("Could not read the rendered video's duration and dimensions".to_owned()),
-                },
-                Err(why) if halt::was_it(&why) || halt::asked() => {
-                    let _ = std::fs::remove_file(&ask.out);
-                    Step::Stopped
-                }
-                Err(why) => {
-                    let _ = std::fs::remove_file(&ask.out);
-                    Step::Failed(why)
-                }
+                Ok((path, media)) => Step::Saved(path, media),
+                Err(why) if halt::was_it(&why) || halt::asked() => Step::Stopped,
+                Err(why) => Step::Failed(why),
             };
             halt::clear();
             let _ = tell.send(last);
@@ -844,5 +863,36 @@ mod tests {
     fn a_file_name_keeps_the_player_and_the_map_and_nothing_the_disk_rejects() {
         assert_eq!(file_name("Naum", "xi — Blue Zenith [FOUR DIMENSIONS]"), "Naum - xi — Blue Zenith [FOUR DIMENSIONS].mp4");
         assert_eq!(file_name("a/b", "c: d?"), "a_b - c_ d_.mp4");
+    }
+
+    #[test]
+    fn failed_render_keeps_existing_video_and_cleans_only_its_own_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("saved.mp4");
+        std::fs::write(&target, b"saved").unwrap();
+        for partial in [false, true] {
+            let result = staged_render(&target, |path| {
+                if partial { std::fs::write(path, b"partial").unwrap(); }
+                Err::<(), _>("stopped".into())
+            });
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"saved");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn simultaneous_render_names_never_overwrite_another_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(file_name("A/B", "Song [Hard]"));
+        let same = dir.path().join(file_name("A:B", "Song [Hard]"));
+        let (last, ()) = staged_render(&target, |path| {
+            std::fs::write(path, b"last").unwrap();
+            staged_render(&same, |other| Ok(std::fs::write(other, b"first").unwrap()))?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(last, dir.path().join("A_B - Song [Hard] (2).mp4"));
+        assert_eq!(std::fs::read(target).unwrap(), b"first");
+        assert_eq!(std::fs::read(last).unwrap(), b"last");
     }
 }

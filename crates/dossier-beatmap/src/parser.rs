@@ -233,7 +233,9 @@ impl Beatmap {
 
 fn strip_comment(raw: &str) -> &str {
     let line = raw.trim();
-    match line.find("//") {
+    match line.match_indices("//").find_map(|(i, _)| {
+        (i == 0 || line[..i].ends_with(char::is_whitespace)).then_some(i)
+    }) {
         Some(0) => "",
         Some(i) => line[..i].trim_end(),
         None => line,
@@ -261,14 +263,17 @@ fn parse_break(line: &str) -> Option<(f64, f64)> {
     (start.is_finite() && end.is_finite() && end > start).then_some((start, end))
 }
 
-fn parse_background(line: &str) -> Option<String> {
-    let mut parts = line.split(',');
-    let kind = parts.next()?.trim();
-    if kind != "0" {
+pub fn parse_background(line: &str) -> Option<String> {
+    let mut parts = line.splitn(3, ',');
+    if !matches!(parts.next()?.trim(), "0" | "Background") {
         return None;
     }
     parts.next()?;
-    let name = parts.next()?.trim().trim_matches('"');
+    let rest = parts.next()?.trim();
+    let name = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?.0,
+        None => rest.split(',').next()?.trim(),
+    };
     (!name.is_empty()).then(|| name.to_owned())
 }
 

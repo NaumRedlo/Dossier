@@ -40,6 +40,45 @@ fn worker_upload_timeline() {
 }
 
 #[test]
+fn modal_keys_do_not_control_the_player_or_the_library() {
+    use super::{Message, Overlay};
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-player").unwrap();
+    main.asking_delete = true;
+    let paused = main.player.as_ref().unwrap().borrow().paused;
+    let _ = main.update(Message::Key(iced::keyboard::key::Named::Space));
+    assert_eq!(main.player.as_ref().unwrap().borrow().paused, paused);
+    main.asking_delete = false;
+    main.player = None;
+    main.overlay = Overlay::None;
+    main.removal = Some(Default::default());
+    let old = main.chosen;
+    let _ = main.update(Message::Key(iced::keyboard::key::Named::ArrowDown));
+    assert_eq!(old, main.chosen);
+    assert_eq!(super::latin("ф"), Some('a'));
+    assert_eq!(super::latin("А"), Some('f'));
+}
+
+#[test]
+fn a_new_render_keeps_the_open_video_and_empty_search_has_no_target() {
+    use super::{Message, Overlay};
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-player").unwrap();
+    let mut new = main.store.videos[main.open_video.unwrap()].clone();
+    let opened = new.path.clone();
+    new.path = "another-render.mp4".into();
+    main.add_video(new);
+    assert_eq!(main.store.videos[main.open_video.unwrap()].path, opened);
+    main.player = None;
+    main.overlay = Overlay::None;
+    main.chosen = Some(0);
+    main.picked.insert(0);
+    let _ = main.update(Message::Search("no-such-replay-0989".into()));
+    assert!(main.picked.is_empty());
+    assert!(main.chosen_entry().is_none());
+    let _ = main.update(Message::Search(String::new()));
+    assert!(main.chosen_entry().is_some());
+}
+
+#[test]
 fn opening_a_video_shows_loading_and_ignores_cancelled_or_replaced_results() {
     use super::{Message, Overlay};
     let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-player").unwrap();

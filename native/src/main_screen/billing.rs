@@ -13,11 +13,22 @@ impl Main {
         let eased = 1.0 - (1.0 - k).powi(3);
         ui::fading(k, || {
             let animate_badge = self.billing.fade.value() && self.can_animate_badge();
-            let card = crate::billing::sheet(&self.billing, &self.words, self.signed_in(), self.now_unix, animate_badge).map(Message::Billing);
+            let wide = crate::billing::wide(&self.billing, self.signed_in());
+            let width = if wide { (self.width - 80.0).clamp(theme::COLUMN, BILLING_SHEET) } else { theme::COLUMN };
+            let scale = (self.width / BILLING_WIDE).clamp(1.0, BILLING_GROWTH);
+            let card = crate::billing::sheet(&self.billing, &self.words, self.signed_in(), self.now_unix, animate_badge, wide && width < 960.0).map(Message::Billing);
+            let card = iced::widget::scrollable(card).style(ui::thin_scroll);
+            let window = iced::Size::new(self.width, self.height);
+            let panel = if crate::billing::warm(&self.billing, self.signed_in()) {
+                ui::glass_warm(card, self.glass_picture(), window)
+            } else {
+                ui::glass_deep(card, self.glass_picture(), window)
+            };
+            let top = (self.height - 540.0 * scale).clamp(12.0, 120.0);
             stack![
                 iced::widget::opaque(mouse_area(ui::veil(theme::SCRIM)).on_press(Message::Billing(crate::billing::Message::Close))),
-                ui::grown(container(ui::scaled(container(iced::widget::opaque(if crate::billing::warm(&self.billing, self.signed_in()) { ui::glass_warm(card, self.glass_picture(), iced::Size::new(self.width, self.height)) } else { ui::glass_deep(card, self.glass_picture(), iced::Size::new(self.width, self.height)) })).width(if crate::billing::wide(&self.billing, self.signed_in()) { (self.width - 80.0).clamp(theme::COLUMN, BILLING_SHEET) } else { theme::COLUMN }), (self.width / BILLING_WIDE).clamp(1.0, BILLING_GROWTH)))
-                    .padding(Padding::ZERO.top(120.0))
+                ui::grown(container(ui::scaled(container(iced::widget::opaque(panel)).width(width), scale))
+                    .padding(Padding::ZERO.top(top).bottom(12))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .center_x(Length::Fill), Point::new(0.5, 0.5), 0.0, 0.92 + 0.08 * eased),

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use crate::bot;
 use crate::render;
 
+pub mod journal;
+
 #[derive(Debug, Clone)]
 pub struct Setup {
     pub server: String,
@@ -32,6 +34,8 @@ pub enum Step {
     Resting,
     Taken { title: String },
     Getting { title: String, what: Getting },
+    Stage { title: String, key: &'static str },
+    Detail { title: String, key: &'static str, detail: String, progress: Option<(u64, u64)> },
     Drawing { title: String, done: u64, of: u64, left_seconds: f64, fps: f64 },
     Polishing { title: String },
     Sending { title: String, done: u64, of: u64 },
@@ -52,6 +56,7 @@ static SONGS_LOOKUP: Mutex<SongsLookup> = Mutex::new(SongsLookup::empty());
 const RESTING: Duration = Duration::from_secs(8);
 const QUIET: Duration = Duration::from_secs(20);
 const BEAT: Duration = Duration::from_secs(5);
+pub const CLAIM_LOST: &str = "the server no longer assigns this job to this worker";
 const CLAIM_WAIT: Duration = Duration::from_secs(15);
 const SONGS_REFRESH: Duration = Duration::from_secs(300);
 const PREFETCH_BATCH: usize = 3;
@@ -89,8 +94,8 @@ pub fn holding() -> bool {
     HOLDING.load(Ordering::SeqCst)
 }
 
-pub fn run(setup: Setup) -> iced::Task<Step> {
-    crate::ui::streamed(move |push| work(&setup, push))
+pub fn run(setup: Setup) -> iced::Task<(Instant, Step)> {
+    crate::ui::streamed(move |push| work(&setup, &mut |step| push((Instant::now(), step))))
 }
 
 fn nap(for_how_long: Duration) -> bool {
@@ -180,6 +185,30 @@ fn one(setup: &Setup, job: &bot::Job, push: &mut dyn FnMut(Step) -> bool) -> Res
     outcome
 }
 
+fn record_job(id: &str, stage: &str, event: &str) {
+    use std::io::Write;
+    let path = crate::sources::own_root().join("worker-events.log");
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true);
+    if path.metadata().is_ok_and(|m| m.len() >= 1_048_576) {
+        options.truncate(true);
+    } else {
+        options.append(true);
+    }
+    if let Ok(mut file) = options.open(path) {
+        let _ = writeln!(file, "{} job={:?} stage={} {}", jiff::Timestamp::now(), id, stage, event);
+    }
+}
+
+// The server releases the claim before replying to the upload. A concurrent
+// heartbeat can therefore report 409 even when the video was accepted.
+fn job_outcome(outcome: Result<(), String>, lost: bool, stage: &str) -> Result<(), String> {
+    if lost && outcome.is_err() && stage != "sending" {
+        return Err(CLAIM_LOST.to_owned());
+    }
+    outcome
+}
+
 fn draw_and_send(setup: &Setup, job: &bot::Job, folder: &Path, push: &mut dyn FnMut(Step) -> bool) -> Result<(), String> {
     let title = job.title.clone();
     let progress = Arc::new(Mutex::new(serde_json::json!({"stage": "getting"})));
@@ -197,10 +226,15 @@ fn draw_and_send(setup: &Setup, job: &bot::Job, folder: &Path, push: &mut dyn Fn
                 if last.elapsed() >= BEAT || stage != told {
                     last = Instant::now();
                     told = stage;
-                    if let Ok(false) = bot::heartbeat(&server, &token, &name, &id, &said) {
-                        lost.store(true, Ordering::SeqCst);
-                        render::stop();
-                        return;
+                    match bot::heartbeat(&server, &token, &name, &id, &said) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            lost.store(true, Ordering::SeqCst);
+                            record_job(&id, &told, "heartbeat 409");
+                            return;
+                        }
+                        Err(bot::Refused::Said(code)) => record_job(&id, &told, &format!("heartbeat {code}")),
+                        Err(_) => record_job(&id, &told, "heartbeat connection error"),
                     }
                 }
                 std::thread::sleep(Duration::from_millis(250));
@@ -210,9 +244,14 @@ fn draw_and_send(setup: &Setup, job: &bot::Job, folder: &Path, push: &mut dyn Fn
     let outcome = steps(setup, job, folder, &title, &progress, &lost, push);
     finished.store(true, Ordering::SeqCst);
     let _ = beating.join();
-    if lost.load(Ordering::SeqCst) {
-        return Err("the bot gave the job to someone else".to_owned());
-    }
+    let progress = progress.lock().unwrap_or_else(|e| e.into_inner());
+    let stage = progress["stage"].as_str().unwrap_or("unknown");
+    let outcome = job_outcome(outcome, lost.load(Ordering::SeqCst), stage);
+    record_job(&job.id, stage, match &outcome {
+        Ok(()) => "accepted",
+        Err(reason) if reason == CLAIM_LOST => "claim lost",
+        Err(_) => "failed",
+    });
     outcome
 }
 
@@ -226,28 +265,39 @@ fn steps(
     push: &mut dyn FnMut(Step) -> bool,
 ) -> Result<(), String> {
     let gone = |push: &mut dyn FnMut(Step) -> bool, step: Step| -> Result<(), String> {
+        if lost.load(Ordering::SeqCst) {
+            return Err(CLAIM_LOST.to_owned());
+        }
         if !push(step) || !ON.load(Ordering::SeqCst) {
             return Err("the worker was switched off".to_owned());
         }
         Ok(())
     };
+    let stage = |key| Step::Stage { title: title.to_owned(), key };
     gone(push, Step::Getting { title: title.to_owned(), what: Getting::Replay })?;
     let replay = folder.join("replay.osr");
-    bot::job_file(&setup.server, &setup.token, &setup.name, &job.id, "replay", &replay).map_err(|e| format!("the replay: {e}"))?;
-    gone(push, Step::Getting { title: title.to_owned(), what: Getting::Map })?;
-    let map = map_for(setup, &job.beatmap_md5, job.beatmapset_id)?;
+    let replay_bytes = bot::job_file(&setup.server, &setup.token, &setup.name, &job.id, "replay", &replay)
+        .map_err(|e| format!("the replay: {e}"))?;
+    gone(push, Step::Detail { title: title.into(), key: "worker-getting-replay", detail: format!("{} KiB", replay_bytes.div_ceil(1024)), progress: None })?;
+    let map = map_for(setup, &job.beatmap_md5, job.beatmapset_id, title, lost, push)?;
     if !job.upcoming.is_empty() {
         prefetch_upcoming(setup.songs.clone(), job.upcoming.clone());
     }
     let skin = match &job.skin {
         Some(skin) => {
-            gone(push, Step::Getting { title: title.to_owned(), what: Getting::Skin })?;
-            Some(skin_for(setup, job, skin)?)
+            gone(push, stage("worker-skin-cache"))?;
+            Some(skin_for(setup, job, skin, push)?)
         }
         None => None,
     };
     let raw = folder.join("drawn.mp4");
     let play = job_play(&job.settings);
+    let rivals = if play.leaderboard && !job.leaderboard.is_empty() {
+        gone(push, stage("worker-avatars"))?;
+        rivals_of(&job.leaderboard)
+    } else {
+        Vec::new()
+    };
     let ask = render::Ask {
         replay: replay.clone(),
         map,
@@ -262,14 +312,37 @@ fn steps(
         duck_music: false,
         hitsound_level: job.settings.hitsounds,
         play,
-        rivals: if play.leaderboard { rivals_of(&job.leaderboard) } else { Vec::new() },
+        rivals,
         rivals_from: None,
         gpu: setup.gpu,
     };
+    if lost.load(Ordering::SeqCst) {
+        return Err(CLAIM_LOST.to_owned());
+    }
+    gone(push, stage("worker-render-profile"))?;
+    let encoder = render::encoder_for(&ask.ffmpeg.display().to_string(), ask.gpu);
+    gone(push, Step::Detail {
+        title: title.into(), key: "worker-render-profile",
+        detail: format!("CPU · {} · {}×{} · {} FPS", encoder.name(), ask.size.0, ask.size.1, ask.fps),
+        progress: None,
+    })?;
+    gone(push, stage("worker-read-replay"))?;
     DRAWING.store(true, Ordering::SeqCst);
     let started = Instant::now();
     let mut last: Option<render::Step> = None;
     render::perform(ask, &mut |step| {
+        let next = match &step {
+            render::Step::ReplayRead => Some("worker-read-map"),
+            render::Step::MapOnDisk => Some("worker-judge"),
+            render::Step::Judged => Some("worker-prepare"),
+            render::Step::Encoded => Some("worker-check-render"),
+            _ => None,
+        };
+        if let Some(key) = next {
+            if gone(push, stage(key)).is_err() {
+                render::stop();
+            }
+        }
         if let render::Step::Drawing { frames, of, left_seconds } = &step {
             let fps = *frames as f64 / started.elapsed().as_secs_f64().max(0.001);
             if let Ok(mut said) = progress.lock() {
@@ -295,6 +368,7 @@ fn steps(
     }
     let drawn_length = Duration::from_millis(drawn_media.length_ms.max(1_000) as u64);
     let sent = if job.most > 0 && std::fs::metadata(&raw).map(|m| m.len()).unwrap_or(0) > job.most {
+        gone(push, stage("worker-fit"))?;
         let fitted = folder.join("fitted.mp4");
         fit(&setup.ffmpeg, &raw, &fitted, job.most, drawn_length)?;
         fitted
@@ -304,16 +378,60 @@ fn steps(
         ffmpeg(&setup.ffmpeg, &["-i", &raw.to_string_lossy(), "-c", "copy", "-movflags", "+faststart", &ready.to_string_lossy()])?;
         ready
     };
+    gone(push, stage("worker-verify"))?;
     let sent_media = crate::videos::probe(&setup.ffmpeg, &sent)
         .ok_or_else(|| "could not read the final video's duration".to_owned())?;
     verify_video_length(replay_real_duration(&replay), drawn_media.length_ms, sent_media.length_ms)?;
     if let Ok(mut said) = progress.lock() {
         *said = serde_json::json!({"stage": "sending"});
     }
-    let size = std::fs::metadata(&sent).map(|m| m.len()).unwrap_or(0);
+    let size = std::fs::metadata(&sent).map_err(|e| e.to_string())?.len();
     gone(push, Step::Sending { title: title.to_owned(), done: 0, of: size })?;
     let meta = serde_json::json!({"duration": sent_media.length_ms.max(0) / 1000, "width": job.settings.width, "height": job.settings.height});
-    bot::deliver(&setup.server, &setup.token, &setup.name, &job.id, &sent, &meta, |_| {}).map_err(|e| format!("sending: {e}"))
+    upload_with_progress(size, title, push, |tell| {
+        bot::deliver(&setup.server, &setup.token, &setup.name, &job.id, &sent, &meta, tell)
+    }).map_err(|e| {
+        match &e {
+            bot::Refused::Said(code) => record_job(&job.id, "sending", &format!("upload {code}")),
+            _ => record_job(&job.id, "sending", "upload connection error"),
+        }
+        format!("sending: {e}")
+    })
+}
+
+// reqwest reads the body on its own thread. Keep UI updates off that thread
+// and wait for the HTTP response even after the last byte has been read.
+fn upload_with_progress(
+    size: u64,
+    title: &str,
+    push: &mut dyn FnMut(Step) -> bool,
+    upload: impl FnOnce(Box<dyn FnMut(u64) + Send>) -> Result<(), bot::Refused> + Send,
+) -> Result<(), bot::Refused> {
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = scope.spawn(move || {
+            let interval = Duration::from_millis(200);
+            let mut last = Instant::now() - interval;
+            let mut complete = false;
+            upload(Box::new(move |done| {
+                if !complete && done > 0 && (done >= size || last.elapsed() >= interval) {
+                    last = Instant::now();
+                    complete = done >= size;
+                    let _ = tx.send(done.min(size));
+                }
+            }))
+        });
+        for done in rx {
+            if !push(Step::Sending { title: title.into(), done, of: size }) {
+                break;
+            }
+            if done == size {
+                push(Step::Stage { title: title.into(), key: "worker-confirm" });
+                break;
+            }
+        }
+        thread.join().unwrap_or_else(|_| Err(bot::Refused::Network("upload interrupted".into())))
+    })
 }
 
 pub(crate) fn job_play(look: &bot::JobLook) -> render::Play {
@@ -619,16 +737,44 @@ fn prefetch_upcoming(songs: Vec<PathBuf>, upcoming: Vec<bot::QueuedMap>) {
     });
 }
 
-fn map_for(setup: &Setup, hash: &str, set: Option<u64>) -> Result<PathBuf, String> {
+fn map_event(title: &str, event: crate::maps::Trace) -> Option<Step> {
+    use crate::maps::{Step as M, Trace};
+    let key = match event {
+        Trace::Progress(M::Looking) => "worker-map-api",
+        Trace::Waiting => "worker-map-wait",
+        Trace::Existing => "worker-map-existing",
+        Trace::Connecting(from) => return Some(Step::Detail {
+            title: title.into(), key: "worker-map-connect", detail: from.into(), progress: None,
+        }),
+        Trace::Progress(M::Downloading { from, done, total }) => return Some(Step::Detail {
+            title: title.into(), key: "worker-map-download", detail: from.into(), progress: Some((done, total.unwrap_or(0))),
+        }),
+        Trace::Progress(M::Unpacking) => "worker-map-unpack",
+        Trace::Progress(M::Checking) => "worker-map-check",
+        Trace::Retry(reason) => reason,
+        _ => return None,
+    };
+    Some(Step::Stage { title: title.into(), key })
+}
+
+fn map_for(setup: &Setup, hash: &str, set: Option<u64>, title: &str, lost: &AtomicBool, push: &mut dyn FnMut(Step) -> bool) -> Result<PathBuf, String> {
+    let stage = |key| Step::Stage { title: title.to_owned(), key };
+    if !push(stage("worker-map-cache")) { return Err("worker stopped".into()); }
     if let Some(cached) = with_map_cache(|cache| cache.lookup(hash, unix_now())) {
+        push(stage("worker-map-hit"));
         return Ok(cached);
     }
+    if !push(stage("worker-map-local")) { return Err("worker stopped".into()); }
     if let Some(local) = find_local_song(&setup.songs, hash) {
+        push(stage("worker-map-local-hit"));
         return Ok(local);
     }
     let cache_root = map_cache_dir();
-    match crate::maps::bring_from(hash, set, &cache_root, &AtomicBool::new(false), &mut |_| ON.load(Ordering::SeqCst)) {
+    match crate::maps::bring_traced(hash, set, &cache_root, lost, &mut |event| {
+        ON.load(Ordering::SeqCst) && map_event(title, event).is_none_or(&mut *push)
+    }) {
         crate::maps::Step::Done(map) => {
+            push(stage("worker-map-index"));
             if let Some(folder) = map.file.parent() {
                 let limit = cache_limit_bytes();
                 with_map_cache(|cache| cache.record_folder(folder, unix_now(), limit, true));
@@ -641,12 +787,20 @@ fn map_for(setup: &Setup, hash: &str, set: Option<u64>) -> Result<PathBuf, Strin
     }
 }
 
-fn skin_for(setup: &Setup, job: &bot::Job, skin: &bot::JobSkin) -> Result<PathBuf, String> {
+fn skin_for(setup: &Setup, job: &bot::Job, skin: &bot::JobSkin, push: &mut dyn FnMut(Step) -> bool) -> Result<PathBuf, String> {
     let skins = crate::sources::own_root().join("cache").join("farm-skins");
-    prepare_skin(&skins, skin, |archive| {
-        bot::job_file_limited(&setup.server, &setup.token, &setup.name, &job.id, "skin", archive, SKIN_ARCHIVE_LIMIT)
-            .map_err(|e| e.to_string())
-    }).map_err(|why| format!("the skin: {why}"))
+    let stage = |key| Step::Stage { title: job.title.clone(), key };
+    let mut cached = true;
+    let ready = prepare_skin(&skins, skin, |archive| {
+        cached = false;
+        if !push(Step::Getting { title: job.title.clone(), what: Getting::Skin }) { return Err("worker stopped".into()); }
+        let bytes = bot::job_file_limited(&setup.server, &setup.token, &setup.name, &job.id, "skin", archive, SKIN_ARCHIVE_LIMIT)
+            .map_err(|e| e.to_string())?;
+        push(stage("worker-skin-verify"));
+        Ok(bytes)
+    }).map_err(|why| format!("the skin: {why}"))?;
+    if cached { push(stage("worker-skin-hit")); }
+    Ok(ready)
 }
 
 const SKIN_ARCHIVE_LIMIT: u64 = 256 * 1024 * 1024;
@@ -823,6 +977,36 @@ fn fit(binary: &Path, from: &Path, into: &Path, most: u64, length: Duration) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_progress_does_not_imply_server_acceptance() {
+        let mut events = Vec::new();
+        let result = upload_with_progress(100, "test", &mut |event| { events.push(event); true }, |mut tell| {
+            tell(25);
+            tell(100);
+            tell(100);
+            Err(bot::Refused::Said("422".into()))
+        });
+        assert!(result.is_err());
+        assert!(matches!(events.as_slice(), [
+            Step::Sending { done: 25, .. }, Step::Sending { done: 100, .. },
+            Step::Stage { key: "worker-confirm", .. }
+        ]));
+    }
+
+    #[test]
+    fn late_heartbeat_cannot_override_upload_response() {
+        assert_eq!(job_outcome(Ok(()), true, "sending"), Ok(()));
+        let rejected = Err("sending: 422".to_owned());
+        assert_eq!(job_outcome(rejected.clone(), true, "sending"), rejected);
+    }
+
+    #[test]
+    fn only_a_revoked_claim_replaces_a_render_error() {
+        let stopped = Err("the render was stopped".to_owned());
+        assert_eq!(job_outcome(stopped.clone(), true, "drawing"), Err(CLAIM_LOST.to_owned()));
+        assert_eq!(job_outcome(stopped.clone(), false, "drawing"), stopped);
+    }
 
     #[test]
     fn only_osu_s_own_avatars_are_fetched_for_the_leaderboard() {

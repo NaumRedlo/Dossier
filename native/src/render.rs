@@ -484,6 +484,11 @@ fn forward(heard: Receiver<Step>, push: &mut dyn FnMut(Step) -> bool) {
                 }
             }
             Ok(step) => {
+                if let Some(frame) = held.take() {
+                    if !push(frame) {
+                        return;
+                    }
+                }
                 let last = step.is_last();
                 if !push(step) || last {
                     return;

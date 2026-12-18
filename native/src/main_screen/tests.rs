@@ -1,3 +1,44 @@
+#[cfg(feature = "gpu-tests")]
+#[test]
+#[ignore = "renders the expanded worker timeline with a GPU"]
+fn worker_upload_timeline() {
+    use crate::worker::{journal, Step};
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::Ru)
+        .into_iter().find(|(name, _)| name == "main-worker").unwrap();
+    main.prefs_page = crate::settings_screen::Page::Worker;
+    main.worker_journal = journal::Journal::default();
+    main.worker_journal.expanded = true;
+    let title = "NaumRedlo — yaseta - Bluenation [Grace]";
+    let start = std::time::Instant::now();
+    for (ms, key, detail, progress) in [
+        (0, "worker-taken", "", None),
+        (12, "worker-getting-replay", "56 KiB", None),
+        (620, "worker-map-cache", "", None),
+        (630, "worker-map-local", "", None),
+        (710, "worker-map-api", "", None),
+        (1120, "worker-map-connect", "osu.direct", None),
+        (1590, "worker-map-download", "osu.direct", Some((0, 24 << 20))),
+        (9590, "worker-map-download", "osu.direct", Some((24 << 20, 24 << 20))),
+        (9600, "worker-map-unpack", "", None),
+        (9880, "worker-map-check", "", None),
+        (9920, "worker-avatars", "", None),
+        (10600, "worker-render-profile", "CPU · NVENC · 1920×1080 · 60 FPS", None),
+        (10700, "worker-prepare", "", None),
+        (12000, "worker-drawing", "", Some((0, 5400))),
+        (52000, "worker-drawing", "", Some((5400, 5400))),
+        (52001, "worker-polishing", "", None),
+        (55000, "worker-verify", "", None),
+    ] {
+        let _ = main.worked(start + std::time::Duration::from_millis(ms), Step::Detail { title: title.into(), key, detail: detail.into(), progress });
+    }
+    for (s, done) in [(56, 0), (88, 64 << 20)] {
+        let _ = main.worked(start + std::time::Duration::from_secs(s), Step::Sending { title: title.into(), done, of: 128 << 20 });
+    }
+    let shot = crate::gallery::snapshot_main(&main, iced::Size::new(1440., 960.)).unwrap();
+    let dir = tempfile::tempdir().expect("a directory for the worker snapshot");
+    crate::gallery::write_snapshot(&shot, &dir.path().join("worker-cycle")).unwrap();
+}
+
 #[test]
 fn opening_a_video_shows_loading_and_ignores_cancelled_or_replaced_results() {
     use super::{Message, Overlay};

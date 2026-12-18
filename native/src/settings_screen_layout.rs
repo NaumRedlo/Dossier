@@ -2816,14 +2816,21 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
 mod tests {
     use super::*;
     #[cfg(feature = "gpu-tests")]
+    fn gallery_dir() -> std::path::PathBuf {
+        // Keep the screenshots for manual inspection after the test exits.
+        tempfile::Builder::new().prefix("dossier-settings-").tempdir().unwrap().keep()
+    }
+
+    #[cfg(feature = "gpu-tests")]
     #[test]
     #[ignore = "renders the settings gallery with a GPU"]
     fn compact_settings_gallery() {
+        let root = gallery_dir();
         for lang in [Lang::Ru, Lang::En] {
             let (_, mut main) = crate::gallery::main_states(lang).into_iter().find(|(name, _)| name == "main-prefs").unwrap();
             main.settings.ui_scale = 150;
-            let dir = std::env::temp_dir().join("dossier-settings-0989").join(lang.tag());
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = root.join(lang.tag());
+            std::fs::create_dir(&dir).unwrap();
             eprintln!("{}", dir.display());
             for (page, _) in Page::MENU {
                 main.prefs_page = page;
@@ -2844,7 +2851,7 @@ mod tests {
             .unwrap();
         main.width = 1280.;
         main.height = 820.;
-        let dir = std::env::temp_dir().join("dossier-settings");
+        let dir = gallery_dir();
         eprintln!("{}", dir.display());
         for (page, _) in Page::MENU {
             main.prefs_page = page;

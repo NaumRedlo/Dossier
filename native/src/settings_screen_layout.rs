@@ -1466,21 +1466,21 @@ fn integration_badge<'a>(service: ui::Service, connected: bool) -> El<'a> {
         .into()
 }
 
+fn community_group_title(chats: &[crate::bot::Chat], pinned: Option<i64>) -> Option<&str> {
+    let id = pinned?;
+    let group = chats.iter().find(|chat| !chat.private && chat.id == id)?;
+    Some(group.title.trim()).filter(|title| !title.is_empty())
+}
+
 fn services_block<'a>(g: &Ground<'a>) -> El<'a> {
     let w = g.words;
     let s = g.settings;
     let signed_in = !s.token.is_empty();
 
-    let osu_name = g
-        .account
-        .map(|me| me.name.clone())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| s.linked_as.trim_start_matches('@').to_owned());
     let osu_sub = if signed_in {
-        if osu_name.is_empty() {
-            w.t("integration-connected")
-        } else {
-            w.with("integration-as", &[("who", osu_name)])
+        match g.osu_name {
+            Some(name) => w.with("integration-as", &[("who", name.to_owned())]),
+            None => w.t("integration-connected"),
         }
     } else {
         w.t("integration-osu-note")
@@ -1520,11 +1520,10 @@ fn services_block<'a>(g: &Ground<'a>) -> El<'a> {
         } else {
             format!("ID {}", me.telegram_id)
         };
-        let here = s.chat_id.or(Some(me.telegram_id));
-        if let Some(chat) = g.chats.iter().find(|c| Some(c.id) == here) {
+        if let Some(title) = community_group_title(g.chats, g.pin.and_then(|pin| pin.chat)) {
             w.with(
                 "integration-telegram-chat",
-                &[("who", who), ("chat", chat.title.clone())],
+                &[("who", who), ("chat", title.to_owned())],
             )
         } else {
             w.with("integration-as", &[("who", who)])
@@ -2850,6 +2849,20 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn community_group_title_only_shows_the_pinned_group() {
+        let chats = [
+            crate::bot::Chat { id: -1, title: "Video destination".into(), private: false, photo: false },
+            crate::bot::Chat { id: -2, title: "Dossier".into(), private: false, photo: false },
+            crate::bot::Chat { id: 3, title: "Direct".into(), private: true, photo: false },
+        ];
+        assert_eq!(community_group_title(&chats, Some(-2)), Some("Dossier"));
+        assert_eq!(community_group_title(&chats, None), None);
+        assert_eq!(community_group_title(&chats, Some(-4)), None);
+        assert_eq!(community_group_title(&chats, Some(3)), None);
+    }
+
     #[cfg(feature = "gpu-tests")]
     fn gallery_dir() -> std::path::PathBuf {
         // Keep the screenshots for manual inspection after the test exits.

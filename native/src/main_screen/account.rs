@@ -2,6 +2,35 @@ use super::*;
 use iced::widget::column;
 
 impl Main {
+    pub(super) fn linked_osu_username(&self) -> Option<&str> {
+        let me = self.account.as_ref()?;
+        // /render/me switches to the Telegram display name once Telegram is linked.
+        if !me.telegram {
+            return Some(me.name.trim()).filter(|name| !name.is_empty());
+        }
+        let player = me.player?;
+        let profile = self.community.as_ref().and_then(|catalog| catalog.you())
+            .filter(|person| person.player == Some(player)).map(|person| person.name.as_str());
+        let fetched = self.linked_osu_name.as_ref().filter(|(id, _)| *id == player).map(|(_, name)| name.as_str());
+        profile.into_iter().chain(fetched).map(str::trim).find(|name| !name.is_empty())
+    }
+
+    pub(super) fn linked_osu_task(&self) -> Task<Message> {
+        if self.gallery || !self.signed_in() || self.overlay != Overlay::Settings || self.linked_osu_username().is_some() {
+            return Task::none();
+        }
+        let Some(id) = self.account.as_ref().and_then(|me| me.player) else {
+            return Task::none();
+        };
+        let (server, token, device) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
+        ui::in_thread(move || {
+            let name = bot::player(&server, &token, &device, id).ok()
+                .filter(|profile| profile.person.player == Some(id))
+                .map(|profile| profile.person.name).unwrap_or_default();
+            Message::LinkedOsuName(id, name)
+        })
+    }
+
     pub(super) fn ask_who(&self) -> Task<Message> {
         if self.settings.token.is_empty() {
             return Task::none();
@@ -350,6 +379,7 @@ impl Main {
                 self.settings.linked_as.clear();
                 let _ = self.settings.save();
                 self.account = None;
+                self.linked_osu_name = None;
                 self.avatar = None;
                 self.sharing = sharing::State::default();
                 self.menu = None;
@@ -361,6 +391,12 @@ impl Main {
                 self.everyone.clear();
                 if self.overlay == Overlay::Community && !self.gallery {
                     return self.update(Message::Show(Overlay::None));
+                }
+                Task::none()
+            }
+            Message::LinkedOsuName(id, name) => {
+                if self.signed_in() && self.account.as_ref().and_then(|me| me.player) == Some(id) && !name.trim().is_empty() {
+                    self.linked_osu_name = Some((id, name));
                 }
                 Task::none()
             }
@@ -382,7 +418,7 @@ impl Main {
                 self.account = Some(me);
                 self.offer_shared_source();
                 let feed = if no_telegram && self.overlay == Overlay::Community { self.community_task(true) } else { Task::none() };
-                let inbox = Task::batch([self.inbox_task(true), self.replays_state_task(), self.replays_sync_task(true), chats, feed]);
+                let inbox = Task::batch([self.inbox_task(true), self.replays_state_task(), self.replays_sync_task(true), chats, feed, self.linked_osu_task()]);
                 if !wants_avatar {
                     return inbox;
                 }

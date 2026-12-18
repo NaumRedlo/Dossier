@@ -105,7 +105,7 @@ mod shown {
                 (Some((x, y, wide, high)), Some(window)) => {
                     if self.fresh || self.place != place || self.hud.moving() {
                         let sprites = self.hud.sprites(Viewport { width: wide as u32, height: high as u32, scale: 1.0 });
-                        self.panes.show((x, y), &sprites);
+                        self.panes.show((x, y, wide, high), &sprites);
                         self.fresh = false;
                     }
                     let raised = self.panes.keep_above(window);

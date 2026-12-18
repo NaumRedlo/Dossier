@@ -73,6 +73,14 @@ Title:Song   // trailing comment
 }
 
 #[test]
+fn preserve_artist_and_quoted_background_names() {
+    let text = map("[Metadata]\nArtist:AC//DC\n[Events]\nBackground,0,\"sky, blue.jpg\",0,0");
+    let parsed = Beatmap::parse(&text).unwrap();
+    assert_eq!(parsed.metadata.artist, "AC//DC");
+    assert_eq!(parsed.background.as_deref(), Some("sky, blue.jpg"));
+}
+
+#[test]
 fn crlf_line_endings_parse() {
     let text = "osu file format v14\r\n\r\n[Metadata]\r\nTitle:Song\r\n";
     assert_eq!(Beatmap::parse(text).unwrap().metadata.title, "Song");

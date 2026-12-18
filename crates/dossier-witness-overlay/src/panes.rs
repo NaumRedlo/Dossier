@@ -41,6 +41,18 @@ const RIGHT_DOUBLE_CLICK: u32 = 0x0206;
 const EX_STYLE: i32 = -20;
 const NO_SIZE_NO_ORDER_NO_ACTIVATE: u32 = 0x0001 | 0x0004 | 0x0010;
 const KEPT_IN_SIGHT: i32 = 48;
+
+fn visible_axis(position: i32, origin: i32, extent: i32, size: i32) -> i32 {
+    let keep = KEPT_IN_SIGHT.min(extent / 2).min(size);
+    position.clamp(origin + keep - size, origin + extent - keep)
+}
+
+#[test]
+fn restored_plates_remain_reachable_on_a_smaller_monitor() {
+    assert_eq!(visible_axis(1800, 0, 800, 200), 752);
+    assert_eq!(visible_axis(-2200, -800, 800, 200), -952);
+    assert_eq!(visible_axis(30, 0, 800, 20), 30);
+}
 const LAYOUT_FILE: &str = "witness-overlay-layout.txt";
 
 #[repr(C)]
@@ -397,7 +409,8 @@ impl Panes {
         Panes { screen, held: HashMap::new(), offsets: load_layout(), grabbing: false, drag: None, presses: Vec::new() }
     }
 
-    pub fn show(&mut self, origin: (i32, i32), sprites: &[Sprite]) -> usize {
+    pub fn show(&mut self, area: (i32, i32, i32, i32), sprites: &[Sprite]) -> usize {
+        let (x, y, wide, high) = area;
         self.held.retain(|key, _| sprites.iter().any(|sprite| sprite.key == *key));
         let mut drawn = 0;
         for sprite in sprites {
@@ -409,10 +422,13 @@ impl Panes {
             }
             let pane = self.held.get_mut(sprite.key).expect("the pane was just made");
             pane.grabbable(self.grabbing);
-            pane.base = (origin.0 + sprite.x, origin.1 + sprite.y);
+            pane.base = (x + sprite.x, y + sprite.y);
             pane.cross = sprite.cross;
-            let (dx, dy) = self.offsets.get(sprite.key).copied().unwrap_or_default();
-            if pane.show(self.screen, (pane.base.0 + dx, pane.base.1 + dy), sprite) {
+            let position = self.offsets.get(sprite.key).map_or(pane.base, |&(dx, dy)| (
+                visible_axis(pane.base.0.saturating_add(dx), x, wide, sprite.width as i32),
+                visible_axis(pane.base.1.saturating_add(dy), y, high, sprite.height as i32),
+            ));
+            if pane.show(self.screen, position, sprite) {
                 drawn += 1;
             }
         }
@@ -476,10 +492,8 @@ impl Panes {
             if let Some((key, grip)) = self.drag {
                 if let Some(pane) = self.held.get_mut(key) {
                     let (ax, ay, wide, high) = area;
-                    let keep_x = KEPT_IN_SIGHT.min(wide / 2);
-                    let keep_y = KEPT_IN_SIGHT.min(high / 2);
-                    let x = (at.0 - grip.0).clamp(ax + keep_x - pane.size.0 as i32, ax + wide - keep_x);
-                    let y = (at.1 - grip.1).clamp(ay + keep_y - pane.size.1 as i32, ay + high - keep_y);
+                    let x = visible_axis(at.0 - grip.0, ax, wide, pane.size.0 as i32);
+                    let y = visible_axis(at.1 - grip.1, ay, high, pane.size.1 as i32);
                     // SAFETY: Pane owns this window, and the flags preserve its size and order.
                     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                     if (x, y) != pane.at && unsafe { SetWindowPos(pane.window, 0, x, y, 0, 0, NO_SIZE_NO_ORDER_NO_ACTIVATE) } != 0 {

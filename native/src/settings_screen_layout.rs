@@ -38,7 +38,7 @@ impl Page {
         (Self::About, Icon::Help),
     ];
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::General => "prefs-general",
             Self::Account => "account",
@@ -1915,15 +1915,8 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
     if !s.token.is_empty() {
         let waiting = g.farm.map_or(0, |farm| farm.waiting);
         let workers = g.farm.map(|farm| farm.workers.clone()).unwrap_or_default();
-        let mut farm_rows = vec![setting(
-            w.t("farm-head"),
-            None,
-            label(
-                w.with("farm-waiting", &[("n", waiting.to_string())]),
-                14.5,
-                SOFT,
-            ),
-        )];
+        let queue = label(w.with("farm-waiting", &[("n", waiting.to_string())]), 14.5, SOFT);
+        let mut farm_rows = Vec::new();
         if workers.is_empty() {
             farm_rows.push(container(note(w.t("farm-nobody"))).padding([8, 0]).into());
         } else {
@@ -1933,25 +1926,20 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
                     "ready" => (w.t("farm-ready"), theme::HIT_100),
                     _ => (w.t("farm-resting"), SOFT),
                 };
-                let name = if worker.mine {
-                    format!("{}  ·  {}", worker.name, w.t("farm-this"))
-                } else {
-                    worker.name.clone()
-                };
                 farm_rows.push(setting(
-                    ui::shortened(name, 34),
-                    None,
-                    row![
+                    worker.name,
+                    worker.mine.then(|| w.t("farm-this")),
+                    column![
                         label(said, 14.0, colour),
-                        label(worker.delivered.to_string(), 14.0, SOFT),
+                        label(format!("{}: {}", w.t("worker-delivered"), worker.delivered), 13.0, SOFT),
                     ]
-                    .spacing(12)
-                    .align_y(iced::Center)
+                    .spacing(3)
+                    .align_x(iced::Right)
                     .into(),
                 ));
             }
         }
-        blocks.push(block(w.t("farm-head"), farm_rows));
+        blocks.push(block_header(w.t("farm-head"), Some(queue), farm_rows));
     }
 
     column(blocks).spacing(16).into()
@@ -2513,7 +2501,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
     let search = container(
         row![
             glyph(Icon::Search, 18., SOFT),
-            text_input(&w.t("prefs-find"), g.query)
+            text_input(&w.t(if narrow { "prefs-find-short" } else { "prefs-find" }), g.query)
                 .on_input(Message::Search)
                 .font(theme::SANS)
                 .size(15)
@@ -2827,6 +2815,25 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gpu-tests")]
+    #[test]
+    #[ignore = "renders the settings gallery with a GPU"]
+    fn compact_settings_gallery() {
+        for lang in [Lang::Ru, Lang::En] {
+            let (_, mut main) = crate::gallery::main_states(lang).into_iter().find(|(name, _)| name == "main-prefs").unwrap();
+            main.settings.ui_scale = 150;
+            let dir = std::env::temp_dir().join("dossier-settings-0989").join(lang.tag());
+            std::fs::create_dir_all(&dir).unwrap();
+            eprintln!("{}", dir.display());
+            for (page, _) in Page::MENU {
+                main.prefs_page = page;
+                main.side = page.side();
+                let shot = crate::gallery::snapshot_main(&main, iced::Size::new(1366., 696.)).unwrap();
+                crate::gallery::write_snapshot(&shot, &dir.join(page.tag())).unwrap();
+            }
+        }
+    }
+
     #[cfg(feature = "gpu-tests")]
     #[test]
     #[ignore = "renders the settings gallery with a GPU"]

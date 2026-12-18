@@ -1289,6 +1289,7 @@ shelf-lost = { $n ->
 shelf-collect-running = Закройте osu! и нажмите ещё раз: при выходе игра перезапишет коллекции.
 shelf-collect-none = Не найдена папка osu!stable с файлом collection.db.
 shelf-collect-empty = Ни одной карты пула нет в игре, коллекцию не из чего собрать.
+shelf-collect-incomplete = Загружены не все карты. Коллекция в игре не изменена.
 shelf-collect-failed = Не удалось записать коллекцию.
 shelf-out = Вышло #{ $n }
 shelf-renew = Обновить
@@ -2428,6 +2429,7 @@ prefs-unavailable = Реплей не удалось открыть
 prefs-no-replay = Нужен реплей с установленной картой
 prefs-loading = Подготовка реплея…
 prefs-find = Найти настройку
+prefs-find-short = Поиск
 prefs-empty = Раздел не найден
 prefs-game = Игра
 prefs-login = Войти через osu!
@@ -2488,7 +2490,7 @@ pref-format = Формат
 pref-folder = Папка для видео
 pref-autorun-info = Недоступно на этой системе
 
-index-background = Оставить на фон
+index-background = Продолжить в фоновом режиме
 replay-when = { $day } в { $time }
 duels-lazer-start = Выберите карту раунда в osu!lazer и запустите игру в комнате
 

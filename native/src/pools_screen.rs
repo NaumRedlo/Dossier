@@ -103,7 +103,7 @@ pub struct Editor {
     pub source: SourceTab,
     pub collection: Option<usize>,
     pub collection_page: usize,
-    pub game_collection: Option<String>,
+    pub game_collection: Option<Collection>,
     pub untouched: bool,
     pub replace: bool,
     pub share: bool,
@@ -483,7 +483,7 @@ pub enum Effect {
     ReadSongs,
     ReadCollections,
     Collect(String, String, Vec<String>),
-    Uncollect(String, String),
+    Uncollect(String, Collection),
     PickBackdrop,
     LoadBackdrop(String, PathBuf),
     ReadBest(bool),
@@ -1479,7 +1479,7 @@ fn author_names(said: &str) -> Vec<String> {
 fn published_pool(publication: &crate::bot::Publication, songs: Option<&HashMap<String, Map>>, now: i64) -> Option<Pool> {
     if publication.kind == "collection" {
         let hashes: Vec<String> = publication.content["hashes"].as_array().into_iter().flatten().filter_map(|hash| hash.as_str().map(str::to_owned)).collect();
-        return (!hashes.is_empty()).then(|| collection_pool(&Collection { name: publication.name.clone(), hashes }, songs, now));
+        return (!hashes.is_empty()).then(|| collection_pool(&Collection { origin: None, name: publication.name.clone(), hashes }, songs, now));
     }
     serde_json::to_vec(&publication.content).ok().and_then(|bytes| pool_share::from_file(&bytes, now).ok())
 }

@@ -343,8 +343,10 @@ fn entry_of(replay: &dossier_replay::Replay, path: &Path, kind: Kind, index: &In
         Outcome::SliderBreak
     };
     let mut mods: Vec<String> = replay.mods.acronyms().into_iter().map(str::to_owned).collect();
-    if mods.is_empty() {
-        mods = replay.lazer_mods().iter().map(|m| m.acronym.clone()).collect();
+    for item in replay.lazer_mods() {
+        if !mods.contains(&item.acronym) {
+            mods.push(item.acronym.clone());
+        }
     }
     let played_at = match replay.played_at_unix() {
         t if t > 0 => t,
@@ -360,7 +362,7 @@ fn entry_of(replay: &dossier_replay::Replay, path: &Path, kind: Kind, index: &In
         client: if kind == Kind::Lazer || replay.game_version >= crate::sources::LAZER_VERSIONS || replay.score_info.is_some() { Client::Lazer } else { Client::Stable },
         player: replay.player.clone(),
         replay_hash: if replay.replay_hash.is_empty() { path.display().to_string() } else { replay.replay_hash.clone() },
-        map_hash: replay.beatmap_hash.clone(),
+        map_hash: replay.beatmap_hash.to_ascii_lowercase(),
         mods,
         combo: replay.max_combo,
         counts,
@@ -370,7 +372,7 @@ fn entry_of(replay: &dossier_replay::Replay, path: &Path, kind: Kind, index: &In
         outcome,
         played_at,
         named: path.file_stem().and_then(|s| named(&s.to_string_lossy())),
-        map: index.by_hash.get(&replay.beatmap_hash).cloned(),
+        map: index.by_hash.get(&replay.beatmap_hash.to_ascii_lowercase()).cloned(),
     })
 }
 
@@ -389,16 +391,26 @@ fn failed(life_bar: &str) -> bool {
     !life_bar.is_empty() && value.is_some_and(|v| v <= 0.0)
 }
 
+pub(crate) fn split_difficulty(line: &str) -> Option<(&str, &str)> {
+    let body = line.strip_suffix(']')?;
+    let mut depth = 0;
+    for (at, ch) in body.char_indices().rev() {
+        match ch {
+            ']' => depth += 1,
+            '[' if depth == 0 => return Some((body[..at].strip_suffix(' ')?, &body[at + 1..])),
+            '[' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn named(stem: &str) -> Option<Named> {
     let stem = stem.trim();
-    let before_date = match stem.rfind(" (") {
-        Some(at) if stem[at..].contains(')') => &stem[..at],
-        _ => stem,
-    };
-    let (_player, rest) = before_date.split_once(" - ")?;
-    let open = rest.rfind(" [")?;
-    let version = rest[open + 2..].trim_end_matches(']').trim().to_owned();
-    let (artist, title) = rest[..open].split_once(" - ")?;
+    let (_, rest) = stem.split_once(" - ")?;
+    let (song, difficulty) = split_difficulty(&rest[..=rest.rfind(']')?])?;
+    let version = difficulty.trim().to_owned();
+    let (artist, title) = song.split_once(" - ")?;
     if artist.trim().is_empty() || title.trim().is_empty() || version.is_empty() {
         return None;
     }
@@ -414,7 +426,7 @@ struct Remembered {
     sought: u32,
 }
 
-const SOUGHT: u32 = 3;
+const SOUGHT: u32 = 4;
 
 #[derive(Debug, Default)]
 pub struct Index {
@@ -478,6 +490,10 @@ fn osu_files(root: &Path) -> Vec<(PathBuf, u64)> {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
+        // Adding a cover changes the folder timestamp even if the .osu file stays untouched.
+        let folder_stamp = std::fs::metadata(&dir).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos() as u64);
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -491,8 +507,8 @@ fn osu_files(root: &Path) -> Vec<(PathBuf, u64)> {
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs());
-                out.push((path, modified));
+                    .map_or(0, |d| d.as_nanos() as u64);
+                out.push((path, modified ^ folder_stamp.rotate_left(23)));
             }
         }
     }
@@ -561,12 +577,8 @@ pub fn describe(file: &Path) -> Option<(String, Map)> {
                 }
             }
             "[Events]" if background.is_none() => {
-                let parts: Vec<&str> = line.split(',').collect();
-                if parts.len() >= 3 && (parts[0].trim() == "0" || parts[0].trim() == "Background") {
-                    let name = parts[2].trim().trim_matches('"').replace('\\', "/");
-                    if !name.is_empty() {
-                        background = file.parent().and_then(|dir| found_in(dir, &name));
-                    }
+                if let Some(name) = dossier_beatmap::parse_background(line) {
+                    background = file.parent().and_then(|dir| found_in(dir, &name.replace('\\', "/")));
                 }
             }
             _ => {}
@@ -641,6 +653,9 @@ mod tests {
         assert_eq!(got.version, "Extra");
         assert!(named("Deeo_XD_15_Voices_Non_breath_oblige_2026").is_none());
         assert!(named("a1b2c3d4").is_none());
+        let nested = named("Player - Artist - Song (Remix) [Hard [v2]]").unwrap();
+        assert_eq!(nested.title, "Song (Remix)");
+        assert_eq!(nested.version, "Hard [v2]");
     }
 
     #[test]

@@ -1,6 +1,11 @@
 use super::*;
 use iced::widget::column;
 
+const MODS_PER_LINE: usize = 5;
+const MOD_SIDE: f32 = 22.0;
+const MOD_GAP: f32 = 4.0;
+const MOD_COLUMN: f32 = MODS_PER_LINE as f32 * (MOD_SIDE + MOD_GAP) - MOD_GAP;
+
 impl Main {
     pub(super) fn mini_player_layer(&self) -> Element<'_, Message> {
         if !self.mini_player || self.leaving_player {
@@ -113,7 +118,7 @@ impl Main {
                 Space::new().width(VIDEO_THUMB.0 as f32),
                 cell("when", VIDEO_DATE_W),
                 grow("who-and-map"),
-                container(ui::label(w.t("mods"), FAINT)).width(110.0),
+                container(ui::label(w.t("mods"), FAINT)).width(MOD_COLUMN),
                 right("length", 56.0),
                 right("size", 84.0),
             ]
@@ -150,18 +155,18 @@ impl Main {
             .align_x(iced::alignment::Horizontal::Center);
         let who = column![
             text(video.player.clone()).font(theme::SANS_SEMI).size(theme::LEAD).wrapping(text::Wrapping::None).color(ui::faded(INK)),
-            text(ui::shortened(video.map_line(), 70)).font(theme::SANS).size(theme::BODY).wrapping(text::Wrapping::None).color(ui::faded(MUTED)),
+            ui::moving_text(video.map_line(), theme::SANS, theme::BODY, MUTED),
         ]
         .spacing(2);
-        let mut mods = row![].spacing(4).align_y(iced::Center);
+        let mut mods = row![].spacing(MOD_GAP).align_y(iced::Center);
         for acronym in video.mods.iter().filter(|acronym| crate::modicons::shown(acronym)) {
-            mods = mods.push(mod_badge(acronym));
+            mods = mods.push(mod_badge_sized(acronym, MOD_SIDE));
         }
         let line = row![
             container(picture).width(VIDEO_THUMB.0 as f32).height(VIDEO_THUMB.1 as f32),
             container(when).width(VIDEO_DATE_W).align_x(iced::alignment::Horizontal::Center),
             container(who).width(Length::Fill).clip(true),
-            container(mods).width(110.0),
+            container(mods.wrap().vertical_spacing(MOD_GAP)).width(MOD_COLUMN),
             container(ui::mono(w.length(video.length_ms), MUTED)).width(56.0).align_x(iced::alignment::Horizontal::Right),
             container(ui::mono(w.mb(video.size), MUTED)).width(84.0).align_x(iced::alignment::Horizontal::Right),
         ]
@@ -399,10 +404,10 @@ impl Main {
         let mut title = row![
             column![
                 named,
-                text(ui::shortened(line, 62)).font(theme::SANS).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(MUTED)),
+                ui::moving_text(line, theme::SANS, theme::CAPTION, MUTED),
             ]
-            .spacing(2),
-            ui::grow(),
+            .spacing(2)
+            .width(Length::Fill),
         ]
         .spacing(12)
         .align_y(iced::Center);

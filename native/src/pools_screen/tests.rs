@@ -186,7 +186,7 @@ fn author_spaces_and_category_creation_preserve_named_profiles_and_definitions()
 #[test]
 fn collection_publication_keeps_its_kind_and_failed_saves_keep_the_draft() {
     let mut state = state_with_songs("collection-publication");
-    state.collections = Some(vec![Collection { name: "Favorites".into(), hashes: vec!["a1".into(), "b2".into()] }]);
+    state.collections = Some(vec![Collection { origin: None, name: "Favorites".into(), hashes: vec!["a1".into(), "b2".into()] }]);
     state.update(Message::ImportCollection(0), 100);
     let id = state.editing().unwrap().id.clone();
     assert!(state.editing().unwrap().collection);
@@ -551,8 +551,8 @@ fn deleting_a_game_collection_removes_the_database_entry_before_the_draft() {
     let mut state = state_with_songs("delete-game-origin");
     let game = scratch("delete-game-database");
     std::fs::create_dir_all(&game).unwrap();
-    let original = Collection { name: "Tournament".into(), hashes: vec!["a".repeat(32)] };
-    let kept = Collection { name: "Favorites".into(), hashes: vec!["b".repeat(32)] };
+    let original = Collection { origin: None, name: "Tournament".into(), hashes: vec!["a".repeat(32)] };
+    let kept = Collection { origin: None, name: "Favorites".into(), hashes: vec!["b".repeat(32)] };
     std::fs::write(game.join("collection.db"), crate::pool_collections::compose(20250101_i32.to_le_bytes(), &[original.clone(), kept.clone()])).unwrap();
     state.update(Message::Collections(vec![original, kept.clone()]), 100);
     state.update(Message::ImportCollection(0), 101);
@@ -564,9 +564,9 @@ fn deleting_a_game_collection_removes_the_database_entry_before_the_draft() {
         Effect::Uncollect(pool, name) if *pool == id => Some(name),
         _ => None,
     }).expect("deleting a game tile must remove its game copy");
-    assert_eq!(name, "Tournament");
+    assert_eq!(name.name, "Tournament");
     assert!(state.editing().is_some());
-    let removed = crate::pool_collections::remove(&game, name).unwrap();
+    let removed = crate::pool_collections::remove(&game, &name.name).unwrap();
     let effects = state.update(Message::Uncollected(id.clone(), Ok(removed)), 105);
     assert!(effects.iter().any(|effect| matches!(effect, Effect::ReadCollections)));
     let remaining = crate::pool_collections::parse(&std::fs::read(game.join("collection.db")).unwrap()).unwrap();
@@ -611,7 +611,7 @@ fn a_saved_collection_can_be_deleted_from_its_page() {
     for message in confirmed {
         effects.extend(state.update(message, 1_790_000_003));
     }
-    assert!(effects.iter().any(|effect| matches!(effect, Effect::Uncollect(pool, name) if *pool == id && name == "Their collection")), "the game's copy is taken out first: {effects:?}");
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::Uncollect(pool, target) if *pool == id && target.name == "Their collection")), "the game's copy is taken out first: {effects:?}");
     state.update(Message::Uncollected(id.clone(), Err("running".into())), 1_790_000_004);
     assert!(state.list.iter().any(|pool| pool.id == id), "with osu! open the collection stays");
     {
@@ -650,24 +650,25 @@ fn a_saved_pool_downloads_what_is_missing_and_then_asks_for_its_collection() {
     let Some(Effect::Fetch(second, hash, _)) = effects.iter().find(|effect| matches!(effect, Effect::Fetch(..))).cloned() else { panic!("{effects:?}") };
     assert_eq!((hash.as_str(), state.pull.as_ref().unwrap().done()), ("zz9", 1));
     let effects = state.update(Message::Step(second, "zz9".into(), crate::maps::Step::Nowhere), 104);
-    let Some(Effect::Collect(pool_id, name, hashes)) = effects.iter().find(|effect| matches!(effect, Effect::Collect(..))).cloned() else { panic!("{effects:?}") };
-    assert_eq!((pool_id.as_str(), name.as_str(), hashes), (id.as_str(), "Winter Cup", vec!["a1".to_owned(), "zz8".to_owned()]));
+    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Collect(..))), "a partial download must not replace a collection");
     let pull = state.pull.as_ref().unwrap();
-    assert_eq!((pull.lost, pull.running(), pull.over.clone()), (1, false, None));
-    state.update(Message::Collected(id.clone(), Err("running".into())), 105);
+    assert_eq!((pull.lost, pull.running(), pull.over.clone()), (1, false, Some(Err("incomplete".into()))));
     assert!(!state.list.iter().find(|pool| pool.id == id).unwrap().saved.as_ref().unwrap().collected);
-    assert_eq!(state.pull.as_ref().unwrap().over, Some(Err("running".into())));
     let effects = state.update(Message::Pull(id.clone()), 106);
     assert!(effects.iter().any(|effect| matches!(effect, Effect::Fetch(_, hash, _) if hash == "zz9")), "the lost map is tried again: {effects:?}");
     state.update(Message::StopPull, 107);
     let request = state.fetching.as_ref().unwrap().0;
-    state.update(Message::Step(request, "zz9".into(), crate::maps::Step::Stopped), 108);
+    let late = state.update(Message::Step(request, "zz9".into(), crate::maps::Step::Done(map("Late", "A", "B"))), 108);
+    assert!(!late.iter().any(|effect| matches!(effect, Effect::Collect(..))));
     assert!(state.pull.is_none());
     state.fetching = None;
     if let Some(songs) = state.songs.as_mut() { Arc::make_mut(songs).insert("zz9".into(), map("Late", "A", "B")); }
     let effects = state.update(Message::Pull(id.clone()), 109);
     assert!(matches!(effects.iter().find(|effect| matches!(effect, Effect::Collect(..))), Some(Effect::Collect(_, _, hashes)) if hashes.len() == 3), "with nothing missing the collection is asked for at once: {effects:?}");
-    state.update(Message::Collected(id.clone(), Ok(3)), 110);
+    state.update(Message::Collected(id.clone(), Err("running".into())), 110);
+    assert_eq!(state.pull.as_ref().unwrap().over, Some(Err("running".into())));
+    assert!(state.update(Message::Pull(id.clone()), 111).iter().any(|effect| matches!(effect, Effect::Collect(..))));
+    state.update(Message::Collected(id.clone(), Ok(3)), 112);
     assert!(state.list.iter().find(|pool| pool.id == id).unwrap().saved.as_ref().unwrap().collected);
     assert!(pools::load_all(&state.dir).iter().any(|pool| pool.id == id && pool.saved.as_ref().is_some_and(|saved| saved.collected)), "and it is remembered on disk");
 }
@@ -1324,7 +1325,7 @@ fn collections_add_local_maps_and_resolve_missing_hashes() {
     assert!(matches!(state.update(Message::AddPanel(true), 1_790_000_001).as_slice(), []));
     assert!(matches!(state.update(Message::Source(SourceTab::Collections), 1_790_000_002).as_slice(), [Effect::ReadCollections]));
     let missing = "0123456789abcdef0123456789abcdef".to_owned();
-    state.update(Message::Collections(vec![Collection { name: "Favorites".into(), hashes: vec!["a1".into(), missing.clone()] }]), 1_790_000_003);
+    state.update(Message::Collections(vec![Collection { origin: None, name: "Favorites".into(), hashes: vec!["a1".into(), missing.clone()] }]), 1_790_000_003);
     state.update(Message::Collection(Some(0)), 1_790_000_004);
     state.update(Message::CollectionHash("a1".into()), 1_790_000_005);
     assert_eq!(state.editing().unwrap().slots[0].hash.as_deref(), Some("a1"));
@@ -2030,7 +2031,7 @@ fn a_whole_collection_becomes_the_draft_when_the_start_asked_for_it() {
     let mut state = state_with_songs("start-collection");
     state.update(Message::New, 100);
     state.update(Message::Begin(Start::Collections), 101);
-    state.update(Message::Collections(vec![Collection { name: "Favorites".into(), hashes: vec!["a1".into(), "b2".into(), "a1".into(), "c3".into()] }]), 102);
+    state.update(Message::Collections(vec![Collection { origin: None, name: "Favorites".into(), hashes: vec!["a1".into(), "b2".into(), "a1".into(), "c3".into()] }]), 102);
     state.update(Message::Collection(Some(0)), 103);
     let hashes: Vec<Option<String>> = state.editing().unwrap().slots.iter().map(|slot| slot.hash.clone()).collect();
     assert_eq!(&hashes[..3], &[Some("a1".to_owned()), Some("b2".to_owned()), Some("c3".to_owned())], "every map of the collection, each once");

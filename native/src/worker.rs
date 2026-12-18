@@ -284,8 +284,8 @@ fn steps(
         true
     });
     DRAWING.store(false, Ordering::SeqCst);
-    let drawn_media = match last {
-        Some(render::Step::Saved(_, media)) => media,
+    let (raw, drawn_media) = match last {
+        Some(render::Step::Saved(path, media)) => (path, media),
         Some(render::Step::Failed(why)) => return Err(why),
         _ => return Err("the render was stopped".to_owned()),
     };

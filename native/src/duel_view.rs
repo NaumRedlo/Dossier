@@ -1549,29 +1549,45 @@ pub fn turn_label(w: &Words, state: &State, duel: &Duel) -> (String, Color, bool
     }
 }
 
-pub fn away_strip<'a>(state: &State, w: &Words, now: i64) -> Option<Element<'a, Message>> {
+pub const AWAY_FOOTER: f32 = 76.0;
+
+pub fn has_away_strip(state: &State) -> bool {
+    state.shown().is_some_and(|duel| phase_of(&duel.state) != Phase::Result)
+}
+
+pub fn away_strip<'a>(state: &State, w: &Words, now: i64, dock: Option<f32>) -> Option<Element<'a, Message>> {
     let now = state.server_now(now);
     let duel = state.shown().filter(|duel| phase_of(&duel.state) != Phase::Result)?;
     let (label, colour, yours) = turn_label(w, state, duel);
     let a = seat(duel, "A").and_then(|person| person.name.clone()).unwrap_or_default();
     let b = seat(duel, "B").and_then(|person| person.name.clone()).unwrap_or_default();
-    let mut line = row![
-        glyph(Icon::Swords, 18.0, colour),
-        stack![row![player_face(&a, seat(duel, "A").map(|p| p.osu_user_id), 28.0)], row![Space::new().width(20), player_face(&b, seat(duel, "B").map(|p| p.osu_user_id), 28.0)]].width(48).height(28),
-        score_or_clock(state, duel, now, 16.0),
-        strong(label, 15.0, colour),
-    ]
-    .spacing(14)
-    .align_y(Alignment::Center);
+    let compact = dock.is_some_and(|width| width < 410.0);
+    let mut line = row![glyph(Icon::Swords, 18.0, colour)]
+        .spacing(if compact { 8 } else { 14 })
+        .align_y(Alignment::Center);
+    if !compact {
+        line = line.push(stack![row![player_face(&a, seat(duel, "A").map(|p| p.osu_user_id), 28.0)], row![Space::new().width(20), player_face(&b, seat(duel, "B").map(|p| p.osu_user_id), 28.0)]].width(48).height(28));
+    }
+    line = line.push(score_or_clock(state, duel, now, 16.0));
+    line = if dock.is_some() {
+        line.push(ui::moving_text(label, theme::SANS_SEMI, 15.0, colour))
+    } else {
+        line.push(strong(label, 15.0, colour))
+    };
     line = line.push(ui::primary(w.t(if yours { "duels-return" } else { "duels-open" }), Some(Message::Open)));
     let lit = yours.then_some(colour);
     let strip = container(line).padding(Padding { top: 10.0, right: 12.0, bottom: 10.0, left: 16.0 }).style(move |theme| {
         let mut style = theme::slab(theme);
-        style.background = Some(Background::Color(Color::from_rgba(0.086, 0.04, 0.055, 0.94)));
+        style.background = Some(Background::Color(Color::from_rgb(0.086, 0.04, 0.055)));
         style.border = Border { color: Color { a: 0.7, ..lit.unwrap_or(OUTLINE) }, width: 1.5, radius: 16.0.into() };
         style
     });
-    let placed = column![Space::new().height(Length::Fill), container(iced::widget::opaque(strip)).center_x(Length::Fill), Space::new().height(22)];
+    let slot = container(iced::widget::opaque(strip));
+    let placed = match dock {
+        Some(width) => slot.padding([0, 12]).width(width).center_y(AWAY_FOOTER),
+        None => slot.center_x(Length::Fill).padding(Padding::ZERO.bottom(22)),
+    };
+    let placed = column![Space::new().height(Length::Fill), placed];
     let layer: Element<'a, Message> = match lit {
         Some(colour) => stack![
             container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| container::Style {
@@ -1599,7 +1615,7 @@ pub fn leaving<'a>(w: &Words) -> Element<'a, Message> {
     .width(480)
     .style(|theme| {
         let mut style = theme::slab(theme);
-        style.background = Some(Background::Color(Color::from_rgba(0.086, 0.04, 0.055, 0.97)));
+        style.background = Some(Background::Color(Color::from_rgb(0.086, 0.04, 0.055)));
         style
     });
     container(iced::widget::opaque(dialog))

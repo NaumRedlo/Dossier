@@ -21,6 +21,7 @@ pub fn render(
     settings: &video::Settings,
     scratch: Option<&Path>,
     hitsounds: &Hitsounds<'_>,
+    nightcore: Option<crate::nightcore::Nightcore<'_>>,
 ) -> Result<(), String> {
     let span = state.span_ms();
     let rate = state.playback_rate();
@@ -62,7 +63,7 @@ pub fn render(
         settings
             .events
             .clip(index + 1, clips.len(), clip.span.from_ms, &reason);
-        video::encode(scene, span, rate, &one, fail_at_ms)?;
+        video::encode(scene, span, rate, &one, fail_at_ms, nightcore)?;
         parts.push(Part {
             path,
             seconds: plan.video_seconds,

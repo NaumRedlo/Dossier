@@ -4,6 +4,7 @@ pub mod halt;
 pub mod hitsounds;
 pub mod json;
 pub mod locate;
+pub mod nightcore;
 pub mod notes;
 pub mod reel;
 pub mod render;

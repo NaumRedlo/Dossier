@@ -230,7 +230,8 @@ impl Tuning {
             },
             rate: ["DT", "NC", "HT", "DC"]
                 .iter()
-                .find_map(|m| stat(m, "speed_change")),
+                .find_map(|m| stat(m, "speed_change"))
+                .or_else(|| mods.iter().any(|m| m.acronym == "NC").then_some(1.5)),
             circle_size: stat("DA", "circle_size"),
             approach_rate: stat("DA", "approach_rate"),
             overall_difficulty: stat("DA", "overall_difficulty"),

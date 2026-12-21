@@ -2639,7 +2639,8 @@ fn exhibit_command(options: Options) -> ExitCode {
         settings.out.display()
     );
 
-    match reel::render(&scene, &state, &clips, &settings, scratch.as_ref(), &sounds) {
+    let nightcore = dossier_produce::nightcore::for_replay(&replay, &beatmap);
+    match reel::render(&scene, &state, &clips, &settings, scratch.as_ref(), &sounds, nightcore) {
         Ok(()) => {
             let size = std::fs::metadata(&settings.out)
                 .map(|m| m.len())

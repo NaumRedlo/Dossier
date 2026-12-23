@@ -221,6 +221,7 @@ pub enum Message {
     LaterSignIn,
     SignOut,
     Known(Result<bot::Me, Refused>),
+    LinkedOsuName(i64, String),
     Avatar(Option<image::Handle>),
     SendVideo,
     Sending(u64),
@@ -613,6 +614,7 @@ pub struct Main {
     pub notices: notices::Queue,
     pub toasts: Vec<Toast>,
     pub account: Option<bot::Me>,
+    linked_osu_name: Option<(i64, String)>,
     pub avatar: Option<image::Handle>,
     pub menu: Option<Tab>,
     pub error_shown: Option<u64>,
@@ -961,6 +963,7 @@ impl Main {
             notices: notices::Queue::load(),
             toasts: Vec::new(),
             account: None,
+            linked_osu_name: None,
             avatar: None,
             menu: None,
             error_shown: None,
@@ -3825,6 +3828,7 @@ impl Main {
             | Message::LaterSignIn
             | Message::SignOut
             | Message::Known(..)
+            | Message::LinkedOsuName(..)
             | Message::Avatar(..)
             | Message::Chats(..)
             | Message::ChatFace(..) => self.handle_account(message),
@@ -4249,7 +4253,7 @@ impl Main {
                     self.turn_to(overlay, now);
                     self.overlay = overlay;
                     self.rest_live(true);
-                    return Task::batch([sizes, stored, version, chats, skins, self.farm_task(), self.billing_asks(false)]);
+                    return Task::batch([sizes, stored, version, chats, skins, self.farm_task(), self.billing_asks(false), self.linked_osu_task()]);
                 }
                 let news = match overlay == Overlay::Community {
                     true => {
@@ -7603,6 +7607,7 @@ impl Main {
             ffmpeg: self.ffmpeg_version.clone(),
             ffmpeg_found: self.ffmpeg.is_some(),
             account: self.account.as_ref(),
+            osu_name: self.linked_osu_username(),
             badge: self.billing.badge(),
             avatar: self.avatar.as_ref(),
             chats: &self.chats,

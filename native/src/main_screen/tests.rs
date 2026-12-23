@@ -1604,6 +1604,24 @@ fn signed(name: &str) -> super::Main {
 }
 
 #[test]
+fn linked_osu_name_never_uses_telegram_or_a_previous_player() {
+    let mut main = signed("main-prefs");
+    main.community = None;
+    main.settings.linked_as = "@chat_handle".into();
+    main.account = Some(crate::bot::Me { telegram_id: 7, name: "Chat Name".into(), username: "chat_handle".into(), avatar: false, telegram: true, player: Some(42) });
+    assert_eq!(main.linked_osu_username(), None);
+    let _ = main.update(super::Message::LinkedOsuName(42, "  Game Name  ".into()));
+    assert_eq!(main.linked_osu_username(), Some("Game Name"));
+    main.account.as_mut().unwrap().player = Some(43);
+    let _ = main.update(super::Message::LinkedOsuName(42, "Previous".into()));
+    assert_eq!(main.linked_osu_username(), None);
+    let me = main.account.as_mut().unwrap();
+    me.telegram = false;
+    me.name = "Solo".into();
+    assert_eq!(main.linked_osu_username(), Some("Solo"));
+}
+
+#[test]
 fn opening_a_menu_puts_away_the_toasts_and_clearing_lets_every_notification_fade_before_it_goes() {
     let mut main = signed("main-menu-feed");
     main.menu = None;

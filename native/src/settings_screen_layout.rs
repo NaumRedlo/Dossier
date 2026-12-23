@@ -1275,8 +1275,7 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
         let under = if on { w.t("chat-pinned") } else { w.t("group-chat") };
         let line = row![
             mark,
-            column![label(chat.title.clone(), 14.5, INK), note(under)].spacing(1),
-            ui::grow(),
+            chat_caption(&chat.title, under),
         ]
         .spacing(10)
         .align_y(iced::Center);
@@ -1372,8 +1371,7 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
                 };
                 let line = row![
                     mark,
-                    column![label(chat.title.clone(), 14.5, INK), note(under)].spacing(1),
-                    ui::grow(),
+                    chat_caption(&chat.title, under),
                 ]
                 .spacing(10)
                 .align_y(iced::Center);
@@ -1464,6 +1462,17 @@ fn integration_badge<'a>(service: ui::Service, connected: bool) -> El<'a> {
         .center(36.0)
         .style(ui::box_faded(move |_| surface(tone, 10.0)))
         .into()
+}
+
+fn chat_caption<'a>(title: &str, detail: String) -> El<'a> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    column![
+        ui::moving_text(title, theme::SANS_SEMI, 14.5, INK),
+        note(detail),
+    ]
+    .spacing(1)
+    .width(Length::Fill)
+    .into()
 }
 
 fn community_group_title(chats: &[crate::bot::Chat], pinned: Option<i64>) -> Option<&str> {

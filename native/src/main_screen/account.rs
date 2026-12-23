@@ -23,12 +23,12 @@ impl Main {
             return Task::none();
         };
         let (server, token, device) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-        ui::in_thread(move || {
+        self.for_account(ui::in_thread(move || {
             let name = bot::player(&server, &token, &device, id).ok()
                 .filter(|profile| profile.person.player == Some(id))
                 .map(|profile| profile.person.name).unwrap_or_default();
             Message::LinkedOsuName(id, name)
-        })
+        }))
     }
 
     pub(super) fn ask_who(&self) -> Task<Message> {
@@ -36,7 +36,7 @@ impl Main {
             return Task::none();
         }
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-        ui::in_thread(move || Message::Known(bot::me(&server, &token, &name)))
+        self.for_account(ui::in_thread(move || Message::Known(bot::me(&server, &token, &name))))
     }
 
     pub(super) fn drop_events(&mut self) {
@@ -124,7 +124,7 @@ impl Main {
         }
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
         let chats = ui::in_thread(move || Message::Chats(crate::bot::chats(&server, &token, &name).unwrap_or_default()));
-        Task::batch([chats, self.pin_task()])
+        Task::batch([self.for_account(chats), self.pin_task()])
     }
 
     pub(super) fn community_chat(&self) -> Option<i64> {
@@ -234,14 +234,15 @@ impl Main {
             Message::SignIn => {
                 self.menu = None;
                 self.menu_open = Animation::new(false).duration(MENU_OPEN).easing(crate::motion::CURVE);
-                if self.signed_in() || matches!(self.pairing, Pairing::Waiting { .. }) {
+                if self.signed_in() || matches!(self.pairing, Pairing::Asking | Pairing::Waiting { .. }) {
                     return Task::none();
                 }
                 self.pairing = Pairing::Asking;
                 let server = self.settings.server.clone();
                 let name = self.settings.device.clone();
-                ui::in_thread(move || Message::PairAsked(bot::pair(&server, &name).map(|p| (p.code, p.osu))))
+                self.for_account(ui::in_thread(move || Message::PairAsked(bot::pair(&server, &name).map(|p| (p.code, p.osu)))))
             }
+            Message::PairAsked(_) | Message::TelegramAsked(_) if !matches!(self.pairing, Pairing::Asking) => Task::none(),
             Message::PairAsked(Ok((code, osu))) => {
                 self.pairing = if osu { Pairing::Waiting { code } } else { Pairing::Unavailable };
                 Task::none()
@@ -262,7 +263,7 @@ impl Main {
                 }
                 self.pairing = Pairing::Asking;
                 let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-                ui::in_thread(move || Message::TelegramAsked(bot::link_telegram(&server, &token, &name).map(|p| (p.code, p.link)).map_err(|e| e.to_string())))
+                self.for_account(ui::in_thread(move || Message::TelegramAsked(bot::link_telegram(&server, &token, &name).map(|p| (p.code, p.link)).map_err(|e| e.to_string()))))
             }
             Message::TelegramAsked(Ok((code, link))) => {
                 self.qr = crate::first_run::qr_for(&link);
@@ -332,13 +333,15 @@ impl Main {
                 Pairing::Waiting { code, .. } => {
                     let server = self.settings.server.clone();
                     let code = bot::tidy(code);
-                    ui::in_thread(move || Message::Polled(bot::paired(&server, &code)))
+                    self.for_account(ui::in_thread(move || Message::Polled(bot::paired(&server, &code))))
                 }
                 Pairing::Linking { .. } => self.ask_who(),
                 _ => Task::none(),
             },
+            Message::Polled(_) if !matches!(self.pairing, Pairing::Waiting { .. }) => Task::none(),
             Message::Polled(Ok(Paired::Linked { token, who })) => {
                 self.reset_billing();
+                self.forget_account();
                 self.settings.token = token;
                 self.sync_dossiers();
                 self.settings.linked_as = who;
@@ -367,6 +370,7 @@ impl Main {
                 Task::none()
             }
             Message::LaterSignIn => {
+                if !self.signed_in() { self.account_epoch = self.account_epoch.wrapping_add(1); }
                 self.pairing = Pairing::Idle;
                 Task::none()
             }
@@ -374,21 +378,12 @@ impl Main {
                 self.reset_billing();
                 self.settings.token.clear();
                 self.drop_events();
-                self.dossier_cache.clear();
-                self.people_dossiers.clear();
+                self.pairing = Pairing::Idle;
+                self.forget_account();
                 self.settings.linked_as.clear();
-                let _ = self.settings.save();
-                self.account = None;
-                self.linked_osu_name = None;
-                self.avatar = None;
-                self.sharing = sharing::State::default();
+                if !self.gallery { let _ = self.settings.save(); }
                 self.menu = None;
                 self.menu_open = Animation::new(false).duration(MENU_OPEN).easing(crate::motion::CURVE);
-                self.community = None;
-                self.community_card = None;
-                self.community_person = None;
-                self.community_asked = None;
-                self.everyone.clear();
                 if self.overlay == Overlay::Community && !self.gallery {
                     return self.update(Message::Show(Overlay::None));
                 }
@@ -415,6 +410,7 @@ impl Main {
                 }
                 let no_telegram = !me.telegram;
                 let chats = if me.telegram { self.chats_task() } else { Task::none() };
+                if !wants_avatar { self.avatar = None; }
                 self.account = Some(me);
                 self.offer_shared_source();
                 let feed = if no_telegram && self.overlay == Overlay::Community { self.community_task(true) } else { Task::none() };
@@ -425,10 +421,10 @@ impl Main {
                 let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
                 Task::batch([
                     inbox,
-                    ui::in_thread(move || {
+                    self.for_account(ui::in_thread(move || {
                         let bytes = bot::avatar(&server, &token, &name).ok();
                         Message::Avatar(bytes.and_then(|b| decoded_bytes(&b, AVATAR_SIDE)))
-                    }),
+                    })),
                 ])
             }
             Message::Known(Err(_)) => Task::none(),
@@ -448,7 +444,7 @@ impl Main {
                     return Task::none();
                 }
                 let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-                ui::streamed(move |push| {
+                self.for_account(ui::streamed(move |push| {
                     for id in wanted {
                         let handle = crate::bot::chat_avatar(&server, &token, &name, id)
                             .ok()
@@ -457,7 +453,7 @@ impl Main {
                             return;
                         }
                     }
-                })
+                }))
             }
             Message::ChatFace(id, handle) => {
                 if let Some(handle) = handle {

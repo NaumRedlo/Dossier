@@ -1187,6 +1187,16 @@ impl State {
                 self.post(Post::ExcludeBatch { name: batch.name, year: batch.year, beatmap, excluded, reason })
             }
             Message::Loaded(found) => {
+                if self.pending_batch.is_some() {
+                    self.posting = false;
+                    if found.is_err() {
+                        // The post succeeded. A failed refresh must not offer
+                        // to submit the same tournament a second time.
+                        self.pending_batch = None;
+                        self.adding = false;
+                        self.notice = Some(w.t("desk-batch-added"));
+                    }
+                }
                 if let Some(beatmap) = self.pending_review.take() {
                     self.posting = false;
                     if let Ok(desk) = &found {
@@ -1320,7 +1330,7 @@ impl State {
                         self.match_id.clear();
                         self.game_id.clear();
                         self.loading = true;
-                        self.posting = self.pending_review.is_some();
+                        self.posting = self.pending_review.is_some() || self.pending_batch.is_some();
                         let mut effects = vec![Effect::Load];
                         if let Some((slot, band)) = &self.band { effects.push(Effect::Cell(slot.clone(), *band)); }
                         effects
@@ -1760,7 +1770,7 @@ impl State {
                     return Vec::new();
                 }
                 let post = Post::Tournament { name: self.name.trim().to_owned(), year, pool, reason: w.with("desk-tournament-reason", &[("name", self.name.trim().to_owned())]) };
-                if self.posting { return Vec::new(); }
+                if self.posting || self.loading { return Vec::new(); }
                 self.pending_batch = Some((self.name.trim().chars().take(32).collect(), year));
                 self.notice = None;
                 self.post(post)
@@ -2948,7 +2958,7 @@ fn archive_picker<'a>(w: &Words, state: &'a State, k: f32) -> iced::widget::Colu
 fn tournament_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
     let found = read_pool(&state.pool.text());
     let lines = state.pool.filled();
-    let ready = !state.name.trim().is_empty() && (state.year_text.is_empty() || state.year_text.len() == 4) && !found.is_empty() && !state.posting;
+    let ready = !state.name.trim().is_empty() && (state.year_text.is_empty() || state.year_text.len() == 4) && !found.is_empty() && !state.posting && !state.loading;
     let editor = sheet(w, state, k);
     let archive = button(container(row![glyph(Icon::Download, 16.0 * k, INK), strong(w.t("desk-from-archive"), theme::BODY, INK)].spacing(8).align_y(Alignment::Center)).center_y(theme::CONTROL_HEIGHT - 2.0)).padding([0, 12]).style(quiet(false, theme::CONTROL_RADIUS)).on_press(Message::Archive);
     let wiki_ready = !state.wiki_loading && !state.posting && !state.wiki_url.trim().is_empty();
@@ -4689,7 +4699,10 @@ fn meta_pill<'a>(value: String, k: f32) -> Element<'a, Message> {
 
 fn process_button<'a>(w: &Words, state: &State, label: String, press: Option<Message>, k: f32) -> Element<'a, Message> {
     if state.posting {
-        button(container(busy(w, state, k)).center_x(Length::Fill).center_y(workspace::CONTROL * k)).padding([0, 12]).style(ui::button_faded(theme::primary)).into()
+        let progress = row![ui::loading(18.0 * k), tight(w.t("desk-loading"), 14.0 * k, INK)]
+            .spacing(8).align_y(Alignment::Center);
+        button(container(progress).center_x(Length::Fill).center_y((theme::CONTROL_HEIGHT + 6.0) * k))
+            .padding([0, 12]).style(ui::button_faded(theme::primary)).into()
     } else { main_button_k(label, press, k) }
 }
 
@@ -4827,7 +4840,14 @@ mod tests {
         assert_eq!(state.failed.as_deref(), Some(w.t("desk-batch-unsupported").as_str()));
         state.update(Message::AddTournament, &w);
         state.update(Message::Posted(Ok(())), &w);
+        assert!(state.posting && state.loading);
+        assert!(!state.update(Message::AddTournament, &w).iter().any(|e| matches!(e, Effect::Post(_))));
+        let mut offline = state.clone();
+        offline.update(Message::Loaded(Err("offline".into())), &w);
+        assert!(!offline.adding && !offline.posting && !offline.loading);
+        assert!(offline.pending_batch.is_none() && offline.notice.is_some());
         state.update(Message::Loaded(Ok(Desk { cells: vec![Cell { corpus: "own-v1".into(), year: 0, stage: "Samples".into(), ..Default::default() }], ..Default::default() })), &w);
+        assert!(!state.posting && !state.loading);
         assert!(!state.adding && state.tournament == Some(0) && state.notice.is_some());
     }
 

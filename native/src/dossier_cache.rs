@@ -118,9 +118,84 @@ pub fn save(root: &Path, request: &Request, entry: &Entry) {
     let _ = std::fs::remove_file(temporary);
 }
 
+/// The feed and local ranking are specific to both the account and its group.
+/// The public osu! profile follows the account across groups. Never read the
+/// old unscoped files as they carry no reliable owner information.
+pub struct CommunityFiles {
+    account: PathBuf,
+    group: PathBuf,
+}
+
+impl CommunityFiles {
+    pub fn new(root: &Path, settings: &crate::settings::Settings, chat: Option<i64>) -> Self {
+        let account = root.join("cache").join("community").join(scope(
+            &settings.server, &settings.token, &settings.device, 0,
+        ));
+        let group = account.join(chat.unwrap_or(0).to_string());
+        Self { account, group }
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(path: PathBuf) -> Option<T> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
+    fn write(path: PathBuf, value: &impl serde::Serialize) {
+        let Some(parent) = path.parent() else { return };
+        if std::fs::create_dir_all(parent).is_err() { return; }
+        let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent) else { return };
+        if serde_json::to_writer(&mut temp, value).is_ok() {
+            let _ = temp.persist(path);
+        }
+    }
+
+    pub fn feed(&self) -> Option<crate::community::wire::Community> {
+        Self::read(self.group.join("feed.json"))
+    }
+
+    pub fn save_feed(&self, feed: &crate::community::wire::Community) {
+        Self::write(self.group.join("feed.json"), feed);
+    }
+
+    pub fn card(&self) -> Option<crate::community::wire::Card> {
+        Self::read(self.group.join("card.json"))
+    }
+
+    pub fn save_card(&self, card: &crate::community::wire::Card) {
+        Self::write(self.group.join("card.json"), card);
+    }
+
+    pub fn osu(&self) -> Option<crate::community::wire::Card> {
+        Self::read(self.account.join("osu.json"))
+    }
+
+    pub fn save_osu(&self, card: &crate::community::wire::Card) {
+        Self::write(self.account.join("osu.json"), card);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn feed_and_card_belong_to_one_group_and_profile_belongs_to_one_account() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.token = "session-a".into();
+        let files = CommunityFiles::new(root.path(), &settings, Some(-1));
+        files.save_feed(&crate::community::wire::Community { chat: Some(-1), ..Default::default() });
+        files.save_card(&Default::default());
+        files.save_osu(&Default::default());
+        assert_eq!(files.feed().unwrap().chat, Some(-1));
+        assert!(files.card().is_some());
+
+        let moved = CommunityFiles::new(root.path(), &settings, Some(-2));
+        assert!(moved.feed().is_none() && moved.card().is_none());
+        assert!(moved.osu().is_some());
+        settings.token = "session-b".into();
+        let other = CommunityFiles::new(root.path(), &settings, Some(-1));
+        assert!(other.feed().is_none() && other.card().is_none() && other.osu().is_none());
+    }
+
     fn me(id: i64, points: u32) -> Me {
         Me { person: crate::community::wire::Person { id, name: "Player".into(), ..Default::default() }, points, ..Default::default() }
     }

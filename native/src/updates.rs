@@ -305,7 +305,9 @@ fn download(client: &reqwest::blocking::Client, release: &Release, into: &Path, 
         }
     }
     file.flush().map_err(|e| e.to_string())?;
-    report(Step::Downloading { done, total: Some(done) });
+    if !report(Step::Downloading { done, total: Some(done) }) {
+        return Err("stopped".to_owned());
+    }
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -324,30 +326,43 @@ fn stage(shelf: &Path, release: &Release, place: &Place, report: &mut dyn FnMut(
     if let Some(why) = refusal(place) {
         return Err(why.to_owned());
     }
-    let dir = shelf.join(&release.version);
-    let unpacked = dir.join("unpacked");
-    if dir.join("ready").is_file() {
-        if let Some(payload) = payload_in(&unpacked, place) {
-            return Ok(Staged { version: release.version.clone(), payload, dir });
-        }
+    if version(&release.version).is_none() {
+        return Err("invalid release version".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let version_dir = shelf.join(&release.version);
+    let dir = version_dir.join(channel(release.pre));
+    if let Some(staged) = ready_in(&dir, &release.version, place) {
+        return Ok(staged);
+    }
+    std::fs::create_dir_all(&version_dir).map_err(|e| format!("{}: {e}", version_dir.display()))?;
+    // Two checks can overlap while switching channels. Only expose a fully
+    // unpacked and verified release, and never write to another job's files.
+    let pending = tempfile::tempdir_in(&version_dir).map_err(|e| e.to_string())?;
+    let unpacked = pending.path().join("unpacked");
     let client = client(Duration::from_secs(1800))?;
     let expected = expected_sum(&client, release)?;
-    let archive = dir.join(&release.archive);
+    let archive = pending.path().join(&release.archive);
     let got = download(&client, release, &archive, report)?;
     if got != expected {
-        let _ = std::fs::remove_dir_all(&dir);
         return Err(DAMAGED.to_owned());
     }
-    report(Step::Unpacking);
+    if !report(Step::Unpacking) {
+        return Err("stopped".to_owned());
+    }
     unpack(&archive, &unpacked)?;
     let _ = std::fs::remove_file(&archive);
     let payload = payload_in(&unpacked, place).ok_or(EMPTY)?;
     runnable(&payload);
-    std::fs::write(dir.join("ready"), &release.version).map_err(|e| e.to_string())?;
-    Ok(Staged { version: release.version.clone(), payload, dir })
+    std::fs::write(pending.path().join("ready"), &release.version).map_err(|e| e.to_string())?;
+    static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _publish = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(staged) = ready_in(&dir, &release.version, place) {
+        return Ok(staged);
+    }
+    // A previous broken payload must not block a verified retry.
+    if dir.exists() { remove(&dir).map_err(|e| e.to_string())?; }
+    std::fs::rename(pending.path(), &dir).map_err(|e| e.to_string())?;
+    ready_in(&dir, &release.version, place).ok_or_else(|| EMPTY.to_owned())
 }
 
 fn remove(path: &Path) -> std::io::Result<()> {
@@ -388,7 +403,11 @@ fn aside_for(target: &Path) -> PathBuf {
     }
 }
 
-pub fn apply(staged: &Staged, place: &Place) -> Result<PathBuf, String> {
+fn replace_and_start(
+    staged: &Staged,
+    place: &Place,
+    start: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
     let target = match place {
         Place::Bundle(app) => app.clone(),
         Place::Binary(exe) => exe.clone(),
@@ -396,30 +415,40 @@ pub fn apply(staged: &Staged, place: &Place) -> Result<PathBuf, String> {
     };
     let aside = aside_for(&target);
     std::fs::rename(&target, &aside).map_err(|e| format!("{}: {e}", target.display()))?;
-    if let Err(why) = shift(&staged.payload, &target) {
-        let _ = remove(&target);
-        let _ = std::fs::rename(&aside, &target);
+    let installed = shift(&staged.payload, &target).and_then(|()| {
+        runnable(&target);
+        start(&target)
+    });
+    if let Err(why) = installed {
+        // Do not repeatedly auto-install a binary which just failed to start.
+        let _ = std::fs::remove_file(staged.dir.join("ready"));
+        if target.exists() { let _ = remove(&target); }
+        std::fs::rename(&aside, &target)
+            .map_err(|error| format!("{why}. Could not restore {} from {}: {error}", target.display(), aside.display()))?;
         return Err(why);
     }
-    runnable(&target);
     let _ = remove(&aside);
     let _ = std::fs::remove_dir_all(&staged.dir);
     Ok(target)
 }
 
-pub fn launch(what: &Path, quiet: bool) -> Result<(), String> {
-    let mut command = if what.extension().is_some_and(|e| e == "app") {
+pub fn apply_and_launch(staged: &Staged, place: &Place, quiet: bool) -> Result<(), String> {
+    replace_and_start(staged, place, |what| launch(what, quiet)).map(|_| ())
+}
+
+fn launch(what: &Path, quiet: bool) -> Result<(), String> {
+    if what.extension().is_some_and(|e| e == "app") {
         let mut open = std::process::Command::new("open");
         open.arg("-n");
         if quiet {
             open.arg("-g");
         }
-        open.arg(what);
-        open
+        let status = open.arg(what).status().map_err(|e| e.to_string())?;
+        if !status.success() { return Err(format!("open: {status}")); }
+        Ok(())
     } else {
-        std::process::Command::new(what)
-    };
-    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+        std::process::Command::new(what).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
 }
 
 pub fn leftover(name: &str, of: &str) -> bool {
@@ -448,40 +477,49 @@ pub fn tidy(place: &Place) {
     }
 }
 
-fn staged_newer(place: &Place) -> Option<Staged> {
+fn channel(preview: bool) -> &'static str {
+    if preview { "preview" } else { "stable" }
+}
+
+fn ready_in(dir: &Path, version: &str, place: &Place) -> Option<Staged> {
+    if std::fs::read_to_string(dir.join("ready")).ok()?.trim() != version {
+        return None;
+    }
+    let payload = payload_in(&dir.join("unpacked"), place)?;
+    Some(Staged { version: version.into(), payload, dir: dir.to_owned() })
+}
+
+fn staged_newer(shelf: &Path, place: &Place, preview: bool) -> Option<Staged> {
     let now = version(crate::bot::BUILD)?;
-    std::fs::read_dir(shelf())
+    std::fs::read_dir(shelf)
         .ok()?
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
             let at = version(&name).filter(|at| *at > now)?;
-            if !entry.path().join("ready").is_file() {
-                return None;
-            }
-            let payload = payload_in(&entry.path().join("unpacked"), place)?;
-            Some((at, Staged { version: name, payload, dir: entry.path() }))
+            // Old shelves have no channel metadata. A fresh check will
+            // re-stage those versions using the current preference.
+            let ready = |pre| ready_in(&entry.path().join(channel(pre)), &name, place);
+            let staged = ready(false).or_else(|| if preview { ready(true) } else { None })?;
+            Some((at, staged))
         })
         .max_by_key(|(at, _)| *at)
         .map(|(_, staged)| staged)
 }
 
-pub fn on_launch(quiet: bool) -> bool {
+pub fn on_launch(settings: &crate::settings::Settings) -> bool {
     let place = place();
     if refusal(&place).is_some() {
         return false;
     }
     tidy(&place);
-    if !quiet {
+    if !settings.quiet_updates {
         return false;
     }
-    let Some(staged) = staged_newer(&place) else {
+    let Some(staged) = staged_newer(&shelf(), &place, settings.preview_updates) else {
         return false;
     };
-    match apply(&staged, &place) {
-        Ok(what) => launch(&what, false).is_ok(),
-        Err(_) => false,
-    }
+    apply_and_launch(&staged, &place, false).is_ok()
 }
 
 fn epoch() -> Instant {
@@ -578,6 +616,47 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_only_offers_verified_updates_from_enabled_channels() {
+        let temp = tempfile::tempdir().unwrap();
+        let shelf = temp.path();
+        let place = Place::Binary(shelf.join("test"));
+        let stage = |dir: &Path, version: &str| {
+            std::fs::create_dir_all(dir.join("unpacked")).unwrap();
+            std::fs::write(dir.join("ready"), version).unwrap();
+            std::fs::write(dir.join("unpacked").join(binary_name()), b"payload").unwrap();
+        };
+        stage(&shelf.join("9.0.2"), "9.0.2"); // older app, unknown channel
+        stage(&shelf.join("9.0.1/preview"), "9.0.1");
+        stage(&shelf.join("9.0.3/stable"), "9.0.0"); // mismatched marker
+        assert!(staged_newer(shelf, &place, false).is_none());
+        assert_eq!(staged_newer(shelf, &place, true).unwrap().version, "9.0.1");
+        stage(&shelf.join("9.0.0/stable"), "9.0.0");
+        assert_eq!(staged_newer(shelf, &place, false).unwrap().version, "9.0.0");
+        stage(&shelf.join("9.0.1/stable"), "9.0.1");
+        assert!(staged_newer(shelf, &place, true).unwrap().dir.ends_with("stable"));
+    }
+
+    #[test]
+    fn an_unlaunchable_update_restores_the_installed_file_and_does_not_loop() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("app.exe");
+        let dir = root.path().join("update");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&exe, b"previous").unwrap();
+        std::fs::write(dir.join("ready"), b"9.9.9").unwrap();
+        let staged = Staged { version: "9.9.9".to_owned(), payload: dir.join("new"), dir };
+        std::fs::write(&staged.payload, b"new").unwrap();
+        let result = replace_and_start(&staged, &Place::Binary(exe.clone()), |target| {
+            assert_eq!(std::fs::read(target).unwrap(), b"new");
+            Err("launch failed".to_owned())
+        });
+        assert_eq!(result, Err("launch failed".to_owned()));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"previous");
+        assert!(!staged.dir.join("ready").exists());
+        assert!(!root.path().join("app.exe.old").exists());
+    }
+
+    #[test]
     fn an_update_swaps_the_binary_and_keeps_nothing_aside() {
         let root = std::env::temp_dir().join(format!("dossier-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -588,7 +667,12 @@ mod tests {
         std::fs::write(root.join("new").join("dossier-test"), b"new").unwrap();
         let staged = Staged { version: "9.9.9".to_owned(), payload: root.join("new").join("dossier-test"), dir: root.join("new") };
         let place = Place::Binary(exe.clone());
-        assert_eq!(apply(&staged, &place).unwrap(), exe);
+        let installed = replace_and_start(&staged, &place, |new| {
+            assert_eq!(std::fs::read(new).unwrap(), b"new");
+            assert_eq!(std::fs::read(root.join("app/dossier-test.old")).unwrap(), b"old");
+            Ok(())
+        }).unwrap();
+        assert_eq!(installed, exe);
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert!(!root.join("app").join("dossier-test.old").exists());
         let _ = std::fs::remove_dir_all(&root);
@@ -637,7 +721,7 @@ mod tests {
         unpack(&archive, &shelf.join("unpacked")).expect("the archive unpacks within its limits");
         let payload = payload_in(&shelf.join("unpacked"), &place).expect("the archive holds what this place runs");
         runnable(&payload);
-        let target = apply(&Staged { version: "rehearsal".into(), payload, dir: shelf.clone() }, &place).expect("the update applies");
+        let target = replace_and_start(&Staged { version: "rehearsal".into(), payload, dir: shelf.clone() }, &place, |_| Ok(())).expect("the update applies");
         assert_eq!(target, installed);
         assert!(!shelf.exists(), "the shelf is cleared");
         let binary = if cfg!(target_os = "macos") { installed.join("Contents/MacOS/dossier") } else { installed.clone() };
@@ -686,7 +770,7 @@ mod tests {
             let old = apps.join("Dossier.app");
             std::fs::create_dir_all(old.join("Contents").join("MacOS")).unwrap();
             std::fs::write(old.join("Contents").join("MacOS").join("dossier"), b"old").unwrap();
-            let put = apply(&staged, &Place::Bundle(old.clone())).unwrap();
+            let put = replace_and_start(&staged, &Place::Bundle(old.clone()), |_| Ok(())).unwrap();
             assert_eq!(put, old);
             let plist = std::fs::read_to_string(old.join("Contents").join("Info.plist")).unwrap();
             assert!(plist.contains(&format!("<string>{}</string>", release.version)), "the bundle is the new version");
@@ -706,7 +790,7 @@ mod tests {
         for (place, why) in [(Place::Source, FROM_SOURCE), (Place::Moved, MOVED), (Place::Quarantined, QUARANTINED)] {
             assert_eq!(stage(&shelf, &release, &place, &mut |_| true), Err(why.to_owned()));
             let staged = Staged { version: "9.9.9".into(), payload: shelf.clone(), dir: shelf.clone() };
-            assert_eq!(apply(&staged, &place), Err(why.to_owned()));
+            assert_eq!(replace_and_start(&staged, &place, |_| unreachable!()), Err(why.to_owned()));
         }
         assert!(!shelf.exists());
     }

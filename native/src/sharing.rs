@@ -141,7 +141,7 @@ impl Main {
         }
         self.sharing.asked = Some(now);
         let (server, token, name) = self.bot_keys();
-        ui::in_thread(move || Outer::Sharing(Message::Arrived(bot::inbox(&server, &token, &name).map_err(|e| e.to_string()))))
+        self.for_account(ui::in_thread(move || Outer::Sharing(Message::Arrived(bot::inbox(&server, &token, &name).map_err(|e| e.to_string())))))
     }
 
     pub(super) fn replays_state_task(&self) -> Task<Outer> {
@@ -149,7 +149,7 @@ impl Main {
             return Task::none();
         }
         let (server, token, name) = self.bot_keys();
-        ui::in_thread(move || Outer::Sharing(Message::Replays(bot::replays_state(&server, &token, &name).map_err(|e| e.to_string()))))
+        self.for_account(ui::in_thread(move || Outer::Sharing(Message::Replays(bot::replays_state(&server, &token, &name).map_err(|e| e.to_string())))))
     }
 
     pub(super) fn replays_give_task(&self) -> Task<Outer> {
@@ -178,7 +178,7 @@ impl Main {
             return Task::none();
         }
         let (server, token, name) = self.bot_keys();
-        ui::in_thread(move || Outer::Sharing(Message::ReplaysGiven(mixed::give(&server, &token, &name, &plays, &mixed::ledger(), |_| {}).unwrap_or(0))))
+        self.for_account(ui::in_thread(move || Outer::Sharing(Message::ReplaysGiven(mixed::give(&server, &token, &name, &plays, &mixed::ledger(), |_| {}).unwrap_or(0)))))
     }
 
     pub(super) fn replays_sync_task(&mut self, force: bool) -> Task<Outer> {
@@ -192,7 +192,7 @@ impl Main {
         self.sharing.replays_synced = Some(now);
         let (server, token, name) = self.bot_keys();
         let everyone = self.settings.people_everyone;
-        ui::in_thread(move || Outer::Sharing(Message::ReplaysSynced(mixed::sync(&server, &token, &name, everyone).map_err(|e| e.to_string()))))
+        self.for_account(ui::in_thread(move || Outer::Sharing(Message::ReplaysSynced(mixed::sync(&server, &token, &name, everyone).map_err(|e| e.to_string())))))
     }
 
     pub(super) fn offer_shared_source(&mut self) {
@@ -302,6 +302,16 @@ impl Main {
         self.cinema.go_mut(true, now);
     }
 
+    pub(crate) fn reset_shared_account(&mut self) {
+        mixed::allow(false);
+        if self.sharing.open.is_some() {
+            self.shut_received();
+        } else if let Some(getting) = &self.sharing.getting {
+            getting.stop.store(true, Ordering::SeqCst);
+        }
+        self.sharing = State::default();
+    }
+
     fn shut_received(&mut self) {
         if let Some(player) = self.player.take() {
             player.borrow_mut().close();
@@ -331,6 +341,14 @@ impl Main {
     }
 
     pub(super) fn sharing_update(&mut self, message: Message) -> Task<Outer> {
+        let epoch = self.account_epoch;
+        self.handle_sharing(message).map(move |reply| match reply {
+            Outer::Sharing(_) | Outer::Sending(_) => Outer::AccountReply(epoch, Box::new(reply)),
+            _ => reply,
+        })
+    }
+
+    fn handle_sharing(&mut self, message: Message) -> Task<Outer> {
         match message {
             Message::Quiet => Task::none(),
             Message::Tab(tab) => {
@@ -683,6 +701,9 @@ impl Main {
                 Task::none()
             }
             Message::Send => {
+                if self.sending.as_ref().is_some_and(|s| s.over.is_none()) {
+                    return Task::none();
+                }
                 let Some(picker) = self.sharing.picker.as_mut().filter(|picker| !picker.busy && !picker.picked.is_empty()) else {
                     return Task::none();
                 };

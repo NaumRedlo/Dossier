@@ -127,21 +127,6 @@ fn save_player(card: &Card) {
     }
 }
 
-pub fn cache_path() -> std::path::PathBuf {
-    crate::sources::own_root().join("osu-profile.json")
-}
-
-pub fn load() -> Option<Card> {
-    std::fs::read(cache_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
-}
-
-pub fn save(card: &Card) {
-    if let Ok(bytes) = serde_json::to_vec(card) {
-        let _ = std::fs::create_dir_all(crate::sources::own_root());
-        let _ = std::fs::write(cache_path(), bytes);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

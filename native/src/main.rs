@@ -174,7 +174,7 @@ fn main() -> iced::Result {
         return Ok(());
     }
     dossier_native::checks::lend_ffmpeg_to_path();
-    if dossier_native::REHEARSAL.get().is_none() && !settings::first_run() && dossier_native::updates::on_launch(settings::Settings::load().quiet_updates) {
+    if dossier_native::REHEARSAL.get().is_none() && !settings::first_run() && dossier_native::updates::on_launch(&settings::Settings::load()) {
         return Ok(());
     }
     let _alone = match (dossier_native::REHEARSAL.get().is_none() && std::env::var_os("DOSSIER_BESIDE").is_none()).then(dossier_native::instance::claim) {

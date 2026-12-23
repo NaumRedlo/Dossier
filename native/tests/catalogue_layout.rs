@@ -945,6 +945,8 @@ fn balance_star_range_handles_drag_and_saving_keeps_one_loading_indicator() {
     main.desk.update(desk_screen::Message::Posted(Ok(())), &main.words);
     let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(main.width, main.height), gallery::main_frame(&main, &backdrop));
     assert!(ui.find(main.words.t("desk-loading")).is_ok());
-    let dir = std::path::Path::new("/private/tmp/dossier-balance-refinement-gpu");
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = std::env::var_os("DOSSIER_BATCH_REVIEW").map(std::path::PathBuf::from)
+        .unwrap_or_else(|| scratch.path().to_owned());
     gallery::write_snapshot(&ui.snapshot(&dossier_native::theme::theme()).unwrap(), &dir.join("review-saving")).unwrap();
 }

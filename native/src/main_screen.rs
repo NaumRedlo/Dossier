@@ -227,6 +227,7 @@ pub enum Message {
     LinkedOsuName(i64, String),
     Avatar(Option<image::Handle>),
     SendVideo,
+    TelegramReady(u64),
     Sending(u64),
     Sent(Result<bot::Sent, String>),
     Sharing(sharing::Message),
@@ -3882,21 +3883,41 @@ impl Main {
                 if !self.has_telegram() {
                     return self.update(Message::LinkTelegram);
                 }
-                if self.sending.as_ref().is_some_and(|s| s.over.is_none()) {
+                if self.sending.as_ref().is_some_and(|s| s.over.is_none())
+                    || self.sharing.picker.as_ref().is_some_and(|picker| picker.busy)
+                {
                     return Task::none();
                 }
                 let Some(video) = self.open_video.and_then(|at| self.store.videos.get(at).cloned()) else {
                     return Task::none();
                 };
-                self.sending = Some(Sending { path: video.path.clone(), done: 0, total: video.size.max(1), over: None });
+                let total = if video.size > crate::telegram_video::MAX_BYTES { 0 } else { video.size.max(1) };
+                self.sending = Some(Sending { path: video.path.clone(), done: 0, total, over: None });
                 let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
                 let meta = self.send_meta(&video, self.settings.chat_id);
                 let path = video.path.clone();
-                ui::streamed(move |push| {
+                let ffmpeg = self.ffmpeg.clone();
+                self.for_account(ui::streamed(move |push| {
+                    let prepared = match crate::telegram_video::prepare(&path, ffmpeg.as_deref(), 0) {
+                        Ok(video) => video,
+                        Err(why) => {
+                            push(Message::Sent(Err(why)));
+                            return;
+                        }
+                    };
+                    if !push(Message::TelegramReady(prepared.bytes)) {
+                        return;
+                    }
                     let (tx, rx) = std::sync::mpsc::channel::<u64>();
-                    let worker = std::thread::spawn(move || bot::send(&server, &token, &name, &path, &meta, move |done| {
-                        let _ = tx.send(done);
-                    }));
+                    let worker = std::thread::spawn(move || {
+                        let video = prepared;
+                        bot::send(&server, &token, &name, &video.path, &meta, move |done| {
+                            let _ = tx.send(done);
+                        }).map(|mut sent| {
+                            sent.video = video.original_id(sent.video);
+                            sent
+                        })
+                    });
                     let mut last = Instant::now();
                     for done in rx {
                         if last.elapsed() > Duration::from_millis(80) {
@@ -3912,7 +3933,13 @@ impl Main {
                         Err(_) => Err("sending stopped".to_owned()),
                     };
                     push(Message::Sent(outcome));
-                })
+                }))
+            }
+            Message::TelegramReady(bytes) => {
+                if let Some(sending) = &mut self.sending {
+                    sending.total = bytes;
+                }
+                Task::none()
             }
             Message::Sending(done) => {
                 if let Some(sending) = &mut self.sending {
@@ -3941,7 +3968,7 @@ impl Main {
                 match (outcome, video) {
                     (Ok(_), Some(video)) => {
                         let detail = format!("{} — {}", video.player, video.map_line());
-                        let note = format!("{}  {}", who, self.words.mb(video.size));
+                        let note = format!("{}  {}", who, self.words.mb(bytes));
                         self.announce(notices::Mark::Done, self.words.t("sent-notice"), detail, note, video.map_hash.clone(), notices::Link::None);
                     }
                     (Err(why), video) => {
@@ -6591,6 +6618,7 @@ impl Main {
             size: self.settings.render_size(),
             fps: self.settings.render_fps,
             crf: self.settings.render_crf,
+            max_bytes: None,
             skin: self.settings.skin.clone().filter(|_| self.settings.skin_export),
             music_level: self.settings.music_level,
             duck_music: true,

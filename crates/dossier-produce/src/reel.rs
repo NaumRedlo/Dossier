@@ -196,6 +196,7 @@ fn clone_settings(settings: &video::Settings) -> video::Settings {
         to_ms: settings.to_ms,
         ffmpeg: settings.ffmpeg.clone(),
         crf: settings.crf,
+        max_bytes: settings.max_bytes,
         preset: settings.preset.clone(),
         music_level: settings.music_level,
         duck_music: settings.duck_music,

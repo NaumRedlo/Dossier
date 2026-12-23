@@ -148,7 +148,8 @@ impl Main {
         }
         if let Some(sending) = self.sending.as_ref().filter(|s| s.over.is_none()) {
             let title = self.store.videos.iter().find(|v| v.path == sending.path).map(|v| v.map_line()).unwrap_or_default();
-            tiles.push(self.tile(job(w.t("sending"), title, self.progress_shown)));
+            let label = if sending.total == 0 { "telegram-compress" } else { "sending" };
+            tiles.push(self.tile(job(w.t(label), title, self.progress_shown)));
         }
         if false {
             let clear = row![

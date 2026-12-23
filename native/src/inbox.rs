@@ -236,6 +236,7 @@ mod tests {
             size: (1280, 720),
             fps: 30,
             crf: 20,
+            max_bytes: None,
             skin: None,
             music_level: 0.5,
             duck_music: true,

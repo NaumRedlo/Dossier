@@ -292,7 +292,7 @@ fn steps(
     };
     let raw = folder.join("drawn.mp4");
     let play = job_play(&job.settings);
-    let rivals = if play.leaderboard && !job.leaderboard.is_empty() {
+    let rivals = if play.hud && play.leaderboard && !job.leaderboard.is_empty() {
         gone(push, stage("worker-avatars"))?;
         rivals_of(&job.leaderboard)
     } else {
@@ -307,6 +307,7 @@ fn steps(
         size: (job.settings.width.max(640), job.settings.height.max(360)),
         fps: job.settings.fps.clamp(24, 240),
         crf: 20,
+        max_bytes: Some(crate::telegram_video::limit(job.most)),
         skin,
         music_level: job.settings.music,
         duck_music: false,
@@ -366,30 +367,24 @@ fn steps(
     if let Ok(mut said) = progress.lock() {
         *said = serde_json::json!({"stage": "polishing"});
     }
-    let drawn_length = Duration::from_millis(drawn_media.length_ms.max(1_000) as u64);
-    let sent = if job.most > 0 && std::fs::metadata(&raw).map(|m| m.len()).unwrap_or(0) > job.most {
+    let limit = crate::telegram_video::limit(job.most);
+    if std::fs::metadata(&raw).map_err(|e| e.to_string())?.len() > limit {
         gone(push, stage("worker-fit"))?;
-        let fitted = folder.join("fitted.mp4");
-        fit(&setup.ffmpeg, &raw, &fitted, job.most, drawn_length)?;
-        fitted
-    } else {
-        let ready = folder.join("ready.mp4");
-        // Move the MP4 index up front for Telegram playback without re-encoding audio.
-        ffmpeg(&setup.ffmpeg, &["-i", &raw.to_string_lossy(), "-c", "copy", "-movflags", "+faststart", &ready.to_string_lossy()])?;
-        ready
-    };
+    }
+    let video = crate::telegram_video::prepare(&raw, Some(&setup.ffmpeg), limit)?;
+    let sent = &video.path;
     gone(push, stage("worker-verify"))?;
-    let sent_media = crate::videos::probe(&setup.ffmpeg, &sent)
+    let sent_media = crate::videos::probe(&setup.ffmpeg, sent)
         .ok_or_else(|| "could not read the final video's duration".to_owned())?;
     verify_video_length(replay_real_duration(&replay), drawn_media.length_ms, sent_media.length_ms)?;
     if let Ok(mut said) = progress.lock() {
         *said = serde_json::json!({"stage": "sending"});
     }
-    let size = std::fs::metadata(&sent).map_err(|e| e.to_string())?.len();
+    let size = video.bytes;
     gone(push, Step::Sending { title: title.to_owned(), done: 0, of: size })?;
-    let meta = serde_json::json!({"duration": sent_media.length_ms.max(0) / 1000, "width": job.settings.width, "height": job.settings.height});
+    let meta = serde_json::json!({"duration": sent_media.length_ms.max(0) / 1000, "width": sent_media.width, "height": sent_media.height});
     upload_with_progress(size, title, push, |tell| {
-        bot::deliver(&setup.server, &setup.token, &setup.name, &job.id, &sent, &meta, tell)
+        bot::deliver(&setup.server, &setup.token, &setup.name, job, sent, &meta, tell)
     }).map_err(|e| {
         match &e {
             bot::Refused::Said(code) => record_job(&job.id, "sending", &format!("upload {code}")),
@@ -938,42 +933,6 @@ pub(crate) fn verify_video_length(replay_real: Option<Duration>, drawn_ms: i64, 
     Ok(())
 }
 
-fn ffmpeg(binary: &Path, args: &[&str]) -> Result<(), String> {
-    let mut command = crate::checks::quiet(binary);
-    command.args(["-hide_banner", "-loglevel", "error", "-y"]);
-    match (render::threads().1, args.split_last()) {
-        (Some(n), Some((out, head))) => {
-            command.args(head).args(["-threads", &n.to_string()]).arg(out);
-        }
-        _ => {
-            command.args(args);
-        }
-    }
-    let done = command.output().map_err(|e| e.to_string())?;
-    if done.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&done.stderr).lines().last().unwrap_or("ffmpeg failed").to_owned())
-    }
-}
-
-pub fn bitrate_for(most: u64, length: Duration) -> u64 {
-    let seconds = length.as_secs_f64().max(1.0);
-    let room = (most as f64 * 0.92 * 8.0 / seconds) - 192_000.0;
-    room.max(300_000.0) as u64
-}
-
-fn fit(binary: &Path, from: &Path, into: &Path, most: u64, length: Duration) -> Result<(), String> {
-    let rate = bitrate_for(most, length);
-    let rate_said = format!("{rate}");
-    let buffer = format!("{}", rate * 2);
-    ffmpeg(
-        binary,
-        &["-i", &from.to_string_lossy(), "-c:v", "libx264", "-preset", "veryfast", "-b:v", &rate_said, "-maxrate", &rate_said, "-bufsize", &buffer, "-c:a", "copy", "-movflags", "+faststart", &into.to_string_lossy()],
-    )
-    .map_err(|why| format!("fitting the video: {why}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1093,16 +1052,6 @@ mod tests {
         skin.hash = "../abc".into();
         assert!(prepare_skin(&root, &skin, |_| panic!("invalid hashes must not reach the downloader")).is_err());
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_long_video_is_given_a_bitrate_that_fits_the_limit() {
-        let most = 48 * 1024 * 1024;
-        let rate = bitrate_for(most, Duration::from_secs(300));
-        let size = (rate + 192_000) as f64 * 300.0 / 8.0;
-        assert!(size <= most as f64);
-        assert!(rate > 1_000_000);
-        assert_eq!(bitrate_for(most, Duration::from_secs(100_000)), 300_000);
     }
 
     #[test]

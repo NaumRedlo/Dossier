@@ -75,6 +75,7 @@ fn main() -> iced::Result {
             size: ((height * 16 / 9 + 1) & !1, height),
             fps: std::env::var("DOSSIER_RENDER_FPS").ok().and_then(|f| f.parse().ok()).unwrap_or(60),
             crf: 20,
+            max_bytes: None,
             skin: said.skin.clone(),
             music_level: said.music_level,
             duck_music: true,

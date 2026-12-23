@@ -332,7 +332,7 @@ fn entry_of(replay: &dossier_replay::Replay, path: &Path, kind: Kind, index: &In
     };
     let counts = [replay.hits.count_300, replay.hits.count_100, replay.hits.count_50, replay.hits.count_miss];
     let failed = failed(&replay.life_bar);
-    let accuracy = if mania.is_some() { mania_accuracy(replay.hits) } else { replay.hits.accuracy_std() };
+    let accuracy = if mania.is_some() { mania_accuracy(replay.hits) } else { replay.accuracy_std() };
     let outcome = if failed {
         Outcome::Fail
     } else if replay.hits.count_miss > 0 {

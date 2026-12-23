@@ -402,6 +402,7 @@ rendered-count = Создано видео
 sent-count = Отправлено игрокам
 nothing-yet = Пока ничего нет
 sending = Отправка видео…
+telegram-compress = Сжатие до 128 МБ…
 sent-notice = Отправлено в Telegram
 send-failed = Не удалось отправить видео
 telegram-id = Telegram ID

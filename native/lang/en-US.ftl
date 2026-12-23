@@ -393,6 +393,7 @@ rendered-count = Videos created
 sent-count = Sent to players
 nothing-yet = Nothing yet
 sending = Sending…
+telegram-compress = Compressing to 128 MB…
 sent-notice = Sent to Telegram
 send-failed = Could not send the video
 telegram-id = Telegram ID

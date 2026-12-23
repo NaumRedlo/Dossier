@@ -95,6 +95,33 @@ impl Encoder {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bitrates {
+    pub video: u64,
+    pub audio: u64,
+}
+
+impl Bitrates {
+    /// Leave space for MP4 tables and the encoder's initial two-second buffer.
+    /// The caller still checks the final file size before uploading it.
+    pub fn for_size(bytes: u64, seconds: f64, audio: bool) -> Result<Self, String> {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return Err("cannot calculate a bitrate without a video duration".into());
+        }
+        let total = (bytes as f64 * 8.0 * 0.95 / (seconds + 2.0)) as u64;
+        let audio = if audio { (total / 5).clamp(48_000, 192_000) } else { 0 };
+        let video = total.saturating_sub(audio).min(100_000_000);
+        if video < 32_000 {
+            return Err("video duration exceeds the available upload budget".into());
+        }
+        Ok(Self { video, audio })
+    }
+
+    pub fn limits(self) -> [String; 4] {
+        ["-maxrate".into(), self.video.to_string(), "-bufsize".into(), (self.video * 2).to_string()]
+    }
+}
+
 pub struct Settings {
     pub encoder: Encoder,
     pub out: std::path::PathBuf,
@@ -105,6 +132,7 @@ pub struct Settings {
     pub to_ms: Option<f64>,
     pub ffmpeg: String,
     pub crf: u32,
+    pub max_bytes: Option<u64>,
 
     pub preset: String,
 
@@ -762,8 +790,12 @@ fn spawn(
         }
         (None, None) => {}
     }
+    let rates = settings.max_bytes
+        .map(|bytes| Bitrates::for_size(bytes, video_seconds, audio.is_some()))
+        .transpose()?;
     if audio.is_some() {
-        command.args(["-c:a", "aac", "-b:a", "192k"]);
+        let bitrate = rates.map_or(192_000, |rate| rate.audio);
+        command.args(["-c:a", "aac", "-b:a", &bitrate.to_string()]);
 
         command.arg("-shortest");
     }
@@ -777,10 +809,17 @@ fn spawn(
         }
     }
 
-    command
-        .args(["-c:v", settings.encoder.codec()])
-        .args(settings.encoder.quality(settings.crf, &settings.preset))
-        .args([
+    command.args(["-c:v", settings.encoder.codec()])
+        .args(settings.encoder.quality(settings.crf, &settings.preset));
+    if let Some(rate) = rates {
+        // Constrain the first x264 encode. Keep hardware quality modes intact
+        // and let the upload path handle any oversized hardware output.
+        if settings.encoder == Encoder::Software {
+            command.args(rate.limits());
+        }
+        command.args(["-movflags", "+faststart"]);
+    }
+    command.args([
             "-pix_fmt",
             settings.encoder.pixels(),
             "-colorspace",
@@ -871,6 +910,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bitrate_budget_includes_sound_and_buffer_even_for_long_replays() {
+        let bytes = 128_000_000;
+        for seconds in [1.0, 60.0, 245.0, 1800.0, 7200.0] {
+            let rates = Bitrates::for_size(bytes, seconds, true).unwrap();
+            assert!((48_000..=192_000).contains(&rates.audio));
+            assert!((rates.video + rates.audio) as f64 * (seconds + 2.0) <= bytes as f64 * 8.0 * 0.95);
+            let silent = Bitrates::for_size(bytes, seconds, false).unwrap();
+            assert_eq!(silent.audio, 0);
+            assert!(silent.video >= rates.video);
+        }
+        assert!(Bitrates::for_size(bytes, 245.0, true).unwrap().video < 4_000_000);
+    }
+
+    #[test]
+    fn invalid_or_impossible_budgets_are_refused() {
+        for duration in [0.0, -0.5, f64::INFINITY, f64::NAN] {
+            assert!(Bitrates::for_size(128_000_000, duration, true).is_err());
+        }
+        assert!(Bitrates::for_size(0, 1.0, false).is_err());
+        assert!(Bitrates::for_size(100, 1000.0, true).is_err());
+    }
+
+    #[test]
     fn translucent_white_on_white_does_not_turn_grey() {
         let film = Backdrop {
             path: Default::default(),
@@ -950,6 +1012,7 @@ mod tests {
             to_ms: None,
             ffmpeg: "ffmpeg".to_owned(),
             crf: 20,
+            max_bytes: None,
             preset: "veryfast".to_owned(),
             music_level: 1.0,
             duck_music: true,
@@ -1659,6 +1722,7 @@ mod fail_timing {
             to_ms: None,
             ffmpeg: "ffmpeg".into(),
             crf: 20,
+            max_bytes: None,
             preset: "veryfast".into(),
             music_level: 1.0,
             duck_music: true,

@@ -53,6 +53,23 @@ fn click(time_ms: i64, x: f32, y: f32) -> Vec<ReplayFrame> {
 }
 
 #[test]
+fn leaderboard_scale_follows_the_scoring_method_including_stable_v2() {
+    let map = beatmap("[HitObjects]\n256,192,1000,1,0\n");
+    let replay = replay_with(click(1000, 256.0, 192.0), 0);
+    let state = GameState::new(&map, &replay);
+    let judge = state.judge().unwrap();
+    for (client, mods, standardised) in [
+        (Ruleset::STABLE, 0, false),
+        (Ruleset::STABLE, bits::SCORE_V2, true),
+        (Ruleset::LAZER, 0, true),
+    ] {
+        let track = ScoreTrack::build(judge, &map, Mods::new(mods), client);
+        assert_eq!(track.standardised(), standardised);
+        assert_eq!(track.total(), if standardised { 1_000_000 } else { 300 });
+    }
+}
+
+#[test]
 fn score_v2_spinner_bonus_does_not_reduce_the_perfect_base_score() {
     let map = beatmap("[Difficulty]\nOverallDifficulty:5\n\n[HitObjects]\n256,192,1000,12,0,5000\n");
     let mut previous = 1_000_000;
@@ -192,6 +209,25 @@ fn nofail_halves_the_whole_score_and_not_just_the_combo_part() {
 }
 
 #[test]
+fn a_dropped_lazer_tail_does_not_pay_the_combo_bonus() {
+    let map = beatmap("[Difficulty]\nSliderMultiplier:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,2,0,L|200:100,1,100\n");
+    let mut replay = replay_with(click(1000, 100.0, 100.0), 0);
+    replay.game_version = 30_000_019;
+    let state = GameState::new(&map, &replay);
+    let judge = state.judge().unwrap();
+    let tail = judge.events().iter().find(|e| e.part == dossier_sim::Part::SliderTail).unwrap();
+    assert!(tail.result.is_miss());
+    assert_eq!(tail.combo_after, 1, "losing a tail keeps the combo");
+    let accuracy = 300.0_f64 / 450.0;
+    let combo_part = 300.0 / (300.0 + 150.0 * 2.0_f64.sqrt());
+    let expected = 500_000.0 * (accuracy * combo_part + accuracy.powi(5));
+    let track = state.score_track().unwrap();
+    assert_eq!(track.total(), expected.round_ties_even() as u64);
+    assert_eq!(track.lazer_accuracy_at(1100.0), Some(1.0));
+    assert_eq!(track.lazer_accuracy_at(1500.0), Some(accuracy));
+}
+
+#[test]
 fn lazers_score_is_capped_near_a_million_where_stables_is_not() {
     let map = beatmap(
         "[Difficulty]\nHPDrainRate:5\nCircleSize:5\nOverallDifficulty:5\n\n\
@@ -305,6 +341,8 @@ fn lazers_score_falls_when_a_note_is_missed() {
         after < before,
         "the miss cost nothing: {before} then {after}"
     );
+    let first = track.reached(before);
+    assert!(first.is_finite() && first <= 2500.0, "a later miss hid an earlier lead");
 }
 
 #[test]

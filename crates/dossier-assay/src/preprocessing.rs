@@ -118,12 +118,15 @@ impl DiffObject {
 }
 
 pub fn difficulty_objects(beatmap: &Beatmap, mods: Mods) -> Vec<DiffObject> {
-    let timeline = Timeline::build(beatmap, mods);
-    let clock_rate = mods.speed_multiplier();
+    prepare(beatmap, &Timeline::build(beatmap, mods)).0
+}
+
+pub(crate) fn prepare(beatmap: &Beatmap, timeline: &Timeline) -> (Vec<DiffObject>, Vec<Vec<NestedObject>>) {
+    let clock_rate = timeline.rate();
     let radius = timeline.difficulty.circle_radius();
 
     let preempt = timeline.difficulty.preempt_ms();
-    let hidden = mods.contains(dossier_replay::bits::HIDDEN);
+    let hidden = timeline.mods.contains(dossier_replay::bits::HIDDEN);
     let hit_window_great =
         2.0 * great_hit_window(timeline.difficulty.overall_difficulty) / clock_rate;
 
@@ -187,7 +190,7 @@ pub fn difficulty_objects(beatmap: &Beatmap, mods: Mods) -> Vec<DiffObject> {
         set_distances(&mut current, object, last, &out, &parts, clock_rate, radius);
         out.push(current);
     }
-    out
+    (out, parts)
 }
 
 fn compute_slider_cursor_position(

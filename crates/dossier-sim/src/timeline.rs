@@ -158,12 +158,18 @@ impl Timeline {
             .map(|(index, obj)| resolve(beatmap, &difficulty, index, obj, mirror, client))
             .collect();
 
-        crate::stacking::apply(
-            &mut objects,
+        // lazer keeps stacks from the original map. Random can spread a
+        // stack apart near an edge, but the per-note offsets still apply.
+        let heights = crate::stacking::heights(
+            &objects,
             &difficulty,
             beatmap.stack_leniency,
             beatmap.format_version,
         );
+        if let Some(random) = tuning.random {
+            crate::random::apply(&mut objects, beatmap, mirror, difficulty.circle_radius(), random);
+        }
+        crate::stacking::offset(&mut objects, &difficulty, heights);
 
         Self {
             objects,
@@ -200,11 +206,18 @@ pub struct Reflect {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Tuning {
     pub rate: Option<f64>,
+    pub random: Option<RandomSettings>,
     pub reflect: Reflect,
     pub circle_size: Option<f64>,
     pub approach_rate: Option<f64>,
     pub overall_difficulty: Option<f64>,
     pub drain_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RandomSettings {
+    pub seed: i32,
+    pub angle_sharpness: f32,
 }
 
 impl Tuning {
@@ -231,7 +244,14 @@ impl Tuning {
             rate: ["DT", "NC", "HT", "DC"]
                 .iter()
                 .find_map(|m| stat(m, "speed_change"))
+                .filter(|rate| rate.is_finite() && (0.25..=4.0).contains(rate))
                 .or_else(|| mods.iter().any(|m| m.acronym == "NC").then_some(1.5)),
+            random: stat("RD", "seed")
+                .filter(|n| n.is_finite() && n.fract() == 0.0 && *n >= i32::MIN as f64 && *n <= i32::MAX as f64)
+                .map(|seed| RandomSettings {
+                    seed: seed as i32,
+                    angle_sharpness: stat("RD", "angle_sharpness").unwrap_or(7.0).clamp(1.0, 10.0) as f32,
+                }),
             circle_size: stat("DA", "circle_size"),
             approach_rate: stat("DA", "approach_rate"),
             overall_difficulty: stat("DA", "overall_difficulty"),

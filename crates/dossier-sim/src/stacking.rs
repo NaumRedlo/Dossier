@@ -8,18 +8,17 @@ const STACK_SHIFT_PER_STEP: f64 = -6.4 / 64.0;
 
 const FIRST_MODERN_STACKING_VERSION: u32 = 6;
 
-pub(crate) fn apply(
-    objects: &mut [TimedObject],
+pub(crate) fn heights(
+    objects: &[TimedObject],
     difficulty: &Difficulty,
     stack_leniency: f64,
     format_version: u32,
-) {
+) -> Vec<i32> {
     if objects.len() < 2 {
-        return;
+        return vec![0; objects.len()];
     }
     if format_version < FIRST_MODERN_STACKING_VERSION {
-        apply_old(objects, difficulty, stack_leniency);
-        return;
+        return old_heights(objects, difficulty, stack_leniency);
     }
 
     let threshold = difficulty.preempt_ms() * stack_leniency;
@@ -87,18 +86,10 @@ pub(crate) fn apply(
         }
     }
 
-    let step = difficulty.circle_radius() * STACK_SHIFT_PER_STEP;
-    for (object, height) in objects.iter_mut().zip(heights) {
-        object.stack_height = height;
-        if height == 0 {
-            continue;
-        }
-        let shift = f64::from(height) * step;
-        object.translate(shift, shift);
-    }
+    heights
 }
 
-fn apply_old(objects: &mut [TimedObject], difficulty: &Difficulty, stack_leniency: f64) {
+fn old_heights(objects: &[TimedObject], difficulty: &Difficulty, stack_leniency: f64) -> Vec<i32> {
     let threshold = difficulty.preempt_ms() * stack_leniency;
     let starts: Vec<Point> = objects.iter().map(|o| o.pos).collect();
     let path_ends: Vec<Point> = objects.iter().map(path_end).collect();
@@ -126,6 +117,10 @@ fn apply_old(objects: &mut [TimedObject], difficulty: &Difficulty, stack_lenienc
         }
     }
 
+    heights
+}
+
+pub(crate) fn offset(objects: &mut [TimedObject], difficulty: &Difficulty, heights: Vec<i32>) {
     let step = difficulty.circle_radius() * STACK_SHIFT_PER_STEP;
     for (object, height) in objects.iter_mut().zip(heights) {
         object.stack_height = height;

@@ -48,7 +48,8 @@ impl Leaderboard {
                 continue;
             };
 
-            if name.eq_ignore_ascii_case(player) {
+            let name = name.trim();
+            if name.is_empty() || name.eq_ignore_ascii_case(player.trim()) {
                 continue;
             }
             let accuracy = fields.next().and_then(|a| a.trim().parse().ok());
@@ -92,62 +93,79 @@ impl Leaderboard {
         self.rivals.is_empty()
     }
 
-    pub fn standings(&self, player_score: u64, limit: usize) -> Vec<Row> {
-        let ordered = self.ordered(player_score);
-        let mine = ordered
-            .iter()
-            .position(|(_, is_player)| *is_player)
-            .unwrap_or(0);
+    // Keep the best score per player after converting it to the replay's scale.
+    // The local API, farm and TSV reader can all supply the player's own score.
+    pub(crate) fn prepare(&mut self) {
+        let mut names = std::collections::HashSet::new();
+        names.insert(self.player.trim().to_ascii_lowercase());
+        self.rivals.sort_by_key(|r| std::cmp::Reverse(r.score));
+        self.rivals.retain_mut(|r| {
+            r.name = r.name.trim().to_owned();
+            !r.name.is_empty() && names.insert(r.name.to_ascii_lowercase())
+        });
+    }
 
-        let span = limit.max(1).min(ordered.len());
-        let best = mine.saturating_sub(span - 1);
-        let worst = best + span - 1;
-        ordered[best..=worst]
-            .iter()
-            .enumerate()
-            .map(|(offset, (entry, is_player))| Row {
-                entry: entry.clone(),
-                is_player: *is_player,
-                place: best + offset,
-                slot: (worst - (best + offset)) as f32,
-                presence: 1.0,
-            })
-            .rev()
-            .collect()
+    pub fn standings(&self, player_score: u64, limit: usize) -> Vec<Row> {
+        self.moving(|_| player_score, 0.0, limit)
     }
 
     pub fn moving(&self, score_at: impl Fn(f64) -> u64, time_ms: f64, limit: usize) -> Vec<Row> {
-        let now = self.standings(score_at(time_ms), limit);
-        let place = |at: f64| self.place_of(score_at(at));
-        let here = place(time_ms);
-        let (mut earlier, mut passed) = (time_ms - MOVE_MS, time_ms);
-        if place(earlier) == here {
-            return now;
+        // Scenes are prepared once. Also support callers constructing a board by hand.
+        let mut rivals = std::borrow::Cow::Borrowed(self.rivals.as_slice());
+        if !rivals.is_sorted_by(|a, b| a.score >= b.score) {
+            rivals.to_mut().sort_by_key(|r| std::cmp::Reverse(r.score));
         }
-        for _ in 0..12 {
-            let middle = (earlier + passed) / 2.0;
-            if place(middle) == here { passed = middle } else { earlier = middle }
-        }
-        let share = (((time_ms - passed) / MOVE_MS).clamp(0.0, 1.0)) as f32;
-        let k = 1.0 - (1.0 - share).powi(3);
-        let was = self.standings(score_at(earlier), limit);
-        let same = |a: &Row, b: &Row| a.is_player == b.is_player && a.entry.name == b.entry.name;
-        let mut rows: Vec<Row> = Vec::with_capacity(now.len() + 1);
-        for old in &was {
-            if !now.iter().any(|row| same(row, old)) {
-                rows.push(Row { slot: old.slot - k, presence: 1.0 - k, ..old.clone() });
-            }
-        }
-        for row in now {
-            let (from, presence) = was.iter().find(|old| same(old, &row)).map_or((row.slot + 1.0, k), |old| (old.slot, 1.0));
-            rows.push(Row { slot: from + (row.slot - from) * k, presence, ..row });
-        }
-        rows.sort_by_key(|row| row.is_player);
-        rows
-    }
+        let place = |score| rivals.partition_point(|r| r.score >= score);
+        let score = score_at(time_ms);
+        let here = place(score);
+        let shown = eased_place(time_ms, here, |at| place(score_at(at)))
+            .clamp(0.0, rivals.len() as f64);
 
-    fn place_of(&self, player_score: u64) -> usize {
-        self.rivals.iter().filter(|rival| rival.score >= player_score).count()
+        // Only positions move. Give even the rows fading out their *current*
+        // rank so that the player and a passed rival never share a number.
+        let slots = limit.saturating_sub(1).min(rivals.len());
+        let offset = (shown - slots as f64).max(0.0);
+        let end = if slots == 0 { 0 } else { (offset.ceil() as usize + slots).min(rivals.len()) };
+        let mut rows = Vec::with_capacity(slots + 2);
+        for index in (offset.floor() as usize..end).rev() {
+            let at = index as f64 - offset;
+            let presence = (at + 1.0).min(slots as f64 - at).clamp(0.0, 1.0);
+            // Once the top of the list is visible, make space for the player.
+            let drop = if index < slots {
+                (index as f64 + 1.0 - shown).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            rows.push(Row {
+                entry: rivals[index].clone(),
+                is_player: false,
+                place: index + usize::from(index >= here),
+                slot: (slots as f64 - at - drop) as f32,
+                presence: presence as f32,
+            });
+        }
+        let player = Row {
+            entry: Entry {
+                name: self.player.clone(),
+                score,
+                stable: None,
+                standard: None,
+                accuracy: None,
+                mods: String::new(),
+                avatar: self.avatar.clone(),
+                cover: self.cover.clone(),
+            },
+            is_player: true,
+            place: here,
+            slot: (slots as f64 - shown).max(0.0) as f32,
+            presence: 1.0,
+        };
+        if shown == here as f64 {
+            rows.insert(slots.saturating_sub(here), player);
+        } else {
+            rows.push(player); // Paint the moving player over the other cards.
+        }
+        rows
     }
 
     pub fn pp_at(&self, time_ms: f64) -> Option<f32> {
@@ -166,31 +184,24 @@ impl Leaderboard {
         })
     }
 
-    fn ordered(&self, player_score: u64) -> Vec<(Entry, bool)> {
-        let mut rows: Vec<(Entry, bool)> = self
-            .rivals
-            .iter()
-            .cloned()
-            .map(|entry| (entry, false))
-            .collect();
-        rows.push((
-            Entry {
-                name: self.player.clone(),
-                score: player_score,
-                stable: None,
-                standard: None,
-                accuracy: None,
+}
 
-                mods: String::new(),
-                avatar: self.avatar.clone(),
-                cover: self.cover.clone(),
-            },
-            true,
-        ));
-
-        rows.sort_by_key(|row| std::cmp::Reverse(row.0.score));
-        rows
+// Integrate the recent ranks with cubic ease-out weights on a fixed time
+// grid. A second pass continues from the position already on screen, even
+// when frames are rendered out of order or the score drops after a miss.
+fn eased_place(time_ms: f64, here: usize, place_at: impl Fn(f64) -> usize) -> f64 {
+    const SAMPLES: usize = 34;
+    const STEP: f64 = MOVE_MS / SAMPLES as f64;
+    let latest = (time_ms / STEP).floor() * STEP;
+    let mut position = here as f64;
+    let mut remaining = 1.0;
+    for i in 0..=SAMPLES {
+        let at = latest - i as f64 * STEP;
+        let next = (1.0 - (time_ms - at) / MOVE_MS).max(0.0).powi(3);
+        position += (place_at(at) as f64 - here as f64) * (remaining - next);
+        remaining = next;
     }
+    position
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -326,6 +337,64 @@ mod tests {
         let fading: Vec<&Row> = rows.iter().filter(|row| row.presence < 1.0).collect();
         assert_eq!(fading.len(), 2, "{rows:?}");
         assert!(fading.iter().all(|row| row.presence > 0.0));
+    }
+
+    #[test]
+    fn overlapping_passes_do_not_jump_or_duplicate_live_places() {
+        let b = board("A\t400\nB\t300\nC\t200\nD\t100");
+        let score = |at: f64| match at {
+            t if t < 1000.0 => 0,
+            t if t < 1050.0 => 150,
+            t if t < 1115.0 => 250,
+            _ => 120, // a miss in a normalised scoring mode
+        };
+        let slot = |at| b.moving(score, at, 5).into_iter().find(|row| row.is_player).unwrap().slot;
+        for at in [1000.0, 1050.0, 1115.0] {
+            assert!((slot(at) - slot(at - 0.01)).abs() < 0.001, "jump at {at}");
+        }
+        assert!(slot(1050.0) > 0.0 && slot(1050.0) < 0.5);
+        for ms in 950..1500 {
+            let rows = b.moving(score, f64::from(ms), 5);
+            let mut ranks = rows.iter().map(|row| row.place).collect::<Vec<_>>();
+            ranks.sort_unstable();
+            assert_eq!(ranks, [0, 1, 2, 3, 4], "{ms}: {rows:?}");
+            let me = rows.iter().find(|row| row.is_player).unwrap();
+            assert_eq!(me.entry.score, score(f64::from(ms)));
+        }
+        assert_eq!(b.moving(score, 1500.0, 5), b.standings(120, 5));
+    }
+
+    #[test]
+    fn window_motion_is_bounded_and_independent_of_frame_order() {
+        let b = board(&(1..=40).map(|i| format!("p{i}\t{}\n", i * 1000)).collect::<String>());
+        let score = |at: f64| if (100.0..220.0).contains(&at) { 40_001 } else { 0 };
+        for ms in (0..600).rev() {
+            let t = f64::from(ms);
+            let rows = b.moving(score, t, 5);
+            assert!(rows.len() <= 6);
+            let mut ranks = std::collections::HashSet::new();
+            for row in &rows {
+                assert!(ranks.insert(row.place), "{ms}: {rows:?}");
+                assert!((0.0..=1.0).contains(&row.presence));
+                assert!((0.0..=5.0).contains(&row.slot));
+            }
+            assert_eq!(rows.iter().filter(|row| row.is_player).count(), 1);
+            assert_eq!(rows, b.moving(score, t, 5));
+            assert_eq!(b.moving(score, t, 1).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_farm_board_keeps_only_the_best_attempt_and_no_copy_of_the_player() {
+        let mut b = board("Chris\t20\n chris \t50\nME\t40\n \t70\nAlex\t30");
+        b.player = "  cHrIs  ".into();
+        b.prepare();
+        assert_eq!(b.rivals.len(), 1);
+        assert_eq!(b.rivals[0].name, "Alex");
+        let mut b = board("Chris\t20\nchris\t50\nAlex\t30");
+        b.prepare();
+        assert_eq!(b.rivals.len(), 2);
+        assert_eq!(b.rivals[0].score, 50);
     }
 
     #[test]

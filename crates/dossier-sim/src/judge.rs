@@ -894,7 +894,21 @@ fn build_slider_events(
     let mut parts_total = 1u32;
     let mut parts_hit = u32::from(head_hit);
 
-    let (parts, early) = slider_parts(object, ruleset);
+    let (mut parts, early) = slider_parts(object, ruleset);
+    if !ruleset.slider_runs_on_whole_ms() {
+        // lazer will not award nested points until the head is judged.
+        // This matters on short sliders whose tail opens during the hit window.
+        let mut ready = head_unseen;
+        for (at, part) in &mut parts {
+            if *part == Part::SliderTail {
+                // Replays record inputs on whole milliseconds. Never use
+                // the held state just before a fractional tail opens.
+                *at = at.ceil().min(object.end_ms);
+            }
+            ready = ready.max(*at);
+            *at = ready;
+        }
+    }
     let mut tracked = match window {
         Some(window) => track_slider_on_frames(
             cursor,
@@ -940,7 +954,7 @@ fn build_slider_events(
                 time_ms
             },
             scored_ms: if part == Part::SliderTail && !ruleset.slider_runs_on_whole_ms() && !hit {
-                object.end_ms
+                object.end_ms.max(time_ms)
             } else {
                 time_ms
             },
@@ -984,10 +998,10 @@ fn build_slider_events(
         slider_judgement(parts_hit, parts_total)
     };
 
-    let verdict_at = match head {
-        Head::Hit { press, .. } if ruleset.slider_verdict_from_head()
-            && !ruleset.slider_verdict_also_needs_its_pieces() => press.time_ms,
-        _ => object.end_ms,
+    let verdict_at = if ruleset.slider_verdict_from_head() && !ruleset.slider_verdict_also_needs_its_pieces() {
+        head_unseen
+    } else {
+        object.end_ms
     };
     let verdict_scored_at = if head_only_slider {
         head_unseen
@@ -1372,7 +1386,7 @@ fn track_slider(
 
     let swept_past = forgiving
         && head_press_ms.is_some_and(|at| {
-            match (object.ball_at(at), cursor.sample(at)) {
+            match (object.ball_at(at.min(object.end_ms)), cursor.sample(at)) {
                 (Some(ball), Some(sample)) => sample.pos.distance_to(ball) <= follow,
                 _ => false,
             }
@@ -1413,7 +1427,17 @@ fn track_slider(
             }
         }
 
-        let acceptable = match cursor.buttons_at(now) {
+        // A scoring update and a following release can have the same
+        // timestamp. Process the first sample when the tail window opens.
+        let opens_tail = !whole_ms && parts.get(judged) == Some(&(now, Part::SliderTail));
+        let buttons = if opens_tail {
+            let first = cursor.frames().partition_point(|frame| (frame.time_ms as f64) < now);
+            cursor.frames().get(first).filter(|frame| frame.time_ms as f64 == now)
+                .and_then(|_| cursor.buttons_on(first)).or_else(|| cursor.buttons_at(now))
+        } else {
+            cursor.buttons_at(now)
+        };
+        let acceptable = match buttons {
             Some(buttons) => {
                 let swap = buttons.down.any()
                     && !(buttons.last == Side::BOTH && buttons.last2 == buttons.down);
@@ -1438,7 +1462,9 @@ fn track_slider(
             }
             None => relax,
         };
-        let ball = if whole_ms && now.fract() == 0.0 {
+        let ball = if !whole_ms {
+            object.ball_at(now.min(object.end_ms))
+        } else if now.fract() == 0.0 {
             object.ball_on_whole_ms(now)
         } else {
             object.ball_at(now)
@@ -1631,7 +1657,7 @@ fn smoothed_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) 
     }
     let end_ms = end_ms.min(start_ms + MAX_SPINNER_SPAN_MS);
     let mut held = first.checked_sub(1).map(|before| frames[before].keys);
-    for sample in &frames[first..] {
+    for (offset, sample) in frames[first..].iter().enumerate() {
         let at = sample.time_ms as f64;
         if at > end_ms {
             break;
@@ -1639,7 +1665,20 @@ fn smoothed_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) 
         let pressed_or_let_go = held.is_some_and(|keys| keys != sample.keys);
         held = Some(sample.keys);
         let on_the_beat = sampled.is_none_or(|last| {
-            at > last && (!pressed_or_let_go || at - last >= period * SIXTY_SHARE)
+            if at <= last || !pressed_or_let_go {
+                return at > last;
+            }
+            // Stable records key transitions between its regular 60 Hz
+            // samples. A late press can be almost a full period from the
+            // previous sample. Prefer the regular frame if it is closer to
+            // the next tick, otherwise the spinner turns twice on one tick.
+            let expected = last + period;
+            at - last >= period * SIXTY_SHARE
+                && !frames.get(first + offset + 1).is_some_and(|next| {
+                    let later = next.time_ms as f64;
+                    later > at && later <= end_ms && next.keys == sample.keys
+                        && (later - expected).abs() < (at - expected).abs()
+                })
         });
         if !on_the_beat {
             continue;
@@ -1742,6 +1781,9 @@ fn spinner_sweep_signed(
 }
 
 fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -> (f64, Vec<f64>) {
+    // lazer applies the true gameplay rate to each angular delta before
+    // accumulating full rotations, including custom DT/NC and HT/DC rates.
+    let rate = if spin.rate.is_finite() && spin.rate > 0.0 { spin.rate } else { 1.0 };
     let centre = Point::CENTRE;
     let mut accumulated = 0.0f64;
     let mut at_last = 0.0f64;
@@ -1783,7 +1825,7 @@ fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -
             step = 0.0;
         }
         if step != 0.0 {
-            accumulated += step;
+            accumulated += step * rate;
             widest = widest.max((accumulated - at_last).abs());
             while widest.is_finite() && widest >= TAU {
                 let way = (accumulated - at_last).signum();

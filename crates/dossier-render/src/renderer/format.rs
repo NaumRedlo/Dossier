@@ -9,26 +9,6 @@ pub(super) fn name_size(name: &str, font: &crate::text::Font, size: f32) -> f32 
     size * room / measured
 }
 
-pub(super) fn compact(value: u64) -> String {
-    const STEPS: [(u64, char); 3] = [(1_000_000_000, 'b'), (1_000_000, 'm'), (1_000, 'k')];
-    if value < 10_000 {
-        return grouped(value);
-    }
-    for (unit, suffix) in STEPS {
-        if value >= unit {
-            let scaled = value as f64 / unit as f64;
-
-            let text = match scaled {
-                s if s < 10.0 => format!("{s:.2}"),
-                s if s < 100.0 => format!("{s:.1}"),
-                s => format!("{s:.0}"),
-            };
-            return format!("{text}{suffix}");
-        }
-    }
-    grouped(value)
-}
-
 pub(super) fn grouped(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -99,35 +79,6 @@ mod names {
                 "{name:?} came out at {factor:.2} of the size — too small to sit in a list"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod compacting {
-    use super::compact;
-
-    #[test]
-    fn a_score_is_said_in_three_figures_and_a_suffix() {
-        assert_eq!(compact(1_234_567), "1.23m");
-        assert_eq!(compact(12_345_678), "12.3m");
-        assert_eq!(compact(125_645_112), "126m");
-        assert_eq!(compact(987_654), "988k");
-        assert_eq!(compact(87_340), "87.3k");
-    }
-
-    #[test]
-    fn small_scores_are_left_as_they_are() {
-        assert_eq!(compact(0), "0");
-        assert_eq!(compact(950), "950");
-        assert_eq!(compact(9_994), "9 994");
-        assert_eq!(compact(10_000), "10.0k");
-    }
-
-    #[test]
-    fn both_scoring_systems_come_out_the_same_width() {
-        assert_eq!(compact(1_002_431).len(), compact(125_645_112).len() + 1);
-        assert!(compact(125_645_112).len() <= 5);
-        assert!(compact(1_002_431).len() <= 5);
     }
 }
 

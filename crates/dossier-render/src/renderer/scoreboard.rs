@@ -1,4 +1,4 @@
-use super::format::{compact, name_size};
+use super::format::{grouped, name_size};
 use super::paint::rounded_rect;
 use super::*;
 
@@ -22,9 +22,10 @@ impl Scene<'_> {
 
         let pp = self.leaderboard.pp_at(time_ms);
         let graph = !self.leaderboard.strains.is_empty();
-        let rows = match self.state.score_track() {
-            Some(track) if !self.leaderboard.is_empty() => self.leaderboard.moving(|at| track.at(at), time_ms, BOARD_ROWS),
-            _ => Vec::new(),
+        let rows = if !self.leaderboard.is_empty() && self.state.score_track().is_some() {
+            self.leaderboard.moving(|at| self.score_shown(at).unwrap_or_default(), time_ms, BOARD_ROWS)
+        } else {
+            Vec::new()
         };
         let gauges = if graph { step * GAUGE_GRAPH } else { 0.0 } + if pp.is_some() { step * GAUGE_PP } else { 0.0 };
         let drawn = if rows.is_empty() { 0.0 } else { BOARD_ROWS.min(self.leaderboard.rivals.len() + 1) as f32 };
@@ -49,10 +50,15 @@ impl Scene<'_> {
             y += step * GAUGE_GRAPH;
         }
         let top = y + (drawn - 1.0) * step;
-        let rank_room = rows.iter().map(|row| font.width(&format!("{}", row.place + 1), size * BOARD_RANK_SIZE)).fold(0.0, f32::max);
+        if rows.is_empty() {
+            return;
+        }
+        let digits = (self.leaderboard.rivals.len() + 1).to_string().len();
+        let rank_room = font.width(&"8".repeat(digits), size * BOARD_RANK_SIZE);
+        let player_slot = rows.iter().find(|r| r.is_player).map_or(0.0, |row| row.slot);
         for row in &rows {
             let baseline = top - row.slot * step + size * 1.15;
-            self.draw_board_row(pixmap, font, row, left, baseline, width, card_height, size, rank_room, time_ms);
+            self.draw_board_row(pixmap, font, row, left, baseline, width, card_height, size, rank_room, time_ms, player_slot);
         }
     }
 
@@ -135,8 +141,16 @@ impl Scene<'_> {
         size: f32,
         rank_room: f32,
         time_ms: f64,
+        player_slot: f32,
     ) {
-        let presence = row.presence;
+        let presence = if row.is_player {
+            row.presence
+        } else {
+            row.presence * (row.slot - player_slot).abs().min(1.0)
+        };
+        if presence <= 0.0 {
+            return;
+        }
         let top = baseline - size * 1.15;
         let Some(card) = rounded_rect(left, top, width, card_height, card_height * BOARD_RADIUS)
         else {
@@ -242,7 +256,7 @@ impl Scene<'_> {
             }
         } else if let Some(clip) = rounded_rect(face_x, face_y, face, face, face * 0.28) {
             let mut plain = Paint { anti_alias: true, ..Default::default() };
-            plain.set_color(with_alpha(self.skin.hud, 0.14));
+            plain.set_color(with_alpha(self.skin.hud, 0.14 * presence));
             pixmap.fill_path(&clip, &plain, FillRule::Winding, Transform::identity(), None);
             let initial: String = row.entry.name.chars().take(1).flat_map(char::to_uppercase).collect();
             let letter = face * 0.5;
@@ -253,7 +267,7 @@ impl Scene<'_> {
                     x: face_x + (face - font.width(&initial, letter)) / 2.0,
                     y: face_y + face * 0.68,
                     size: letter,
-                    colour: with_alpha(self.skin.hud, 0.85),
+                    colour: with_alpha(self.skin.hud, 0.85 * presence),
                     align: Align::Left,
                 },
             );
@@ -305,7 +319,13 @@ impl Scene<'_> {
         } else {
             font.draw(pixmap, name);
         }
-        let under = compact(row.entry.score);
+        let mut under = grouped(row.entry.score);
+        // Classic display scaling is an estimate, unlike an actual ScoreV1 total.
+        if row.entry.stable.is_none() && row.entry.standard.is_some()
+            && self.state.score_track().is_some_and(|track| !track.standardised())
+        {
+            under.insert(0, '~');
+        }
 
         let mut under_size = size * 0.78;
         let measured = font.width(&under, under_size);

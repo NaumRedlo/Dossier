@@ -1726,35 +1726,6 @@ pub mod wire {
         Some(format!("https://osu.ppy.sh/assets/images/flags/{}.svg", points.join("-")))
     }
 
-    pub fn card_path() -> std::path::PathBuf {
-        crate::sources::own_root().join("card.json")
-    }
-
-    pub fn load_card() -> Option<Card> {
-        std::fs::read(card_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    }
-
-    pub fn save_card(said: &Card) {
-        if let Ok(bytes) = serde_json::to_vec(said) {
-            let _ = std::fs::create_dir_all(crate::sources::own_root());
-            let _ = std::fs::write(card_path(), bytes);
-        }
-    }
-
-    pub fn cache_path() -> std::path::PathBuf {
-        crate::sources::own_root().join("community.json")
-    }
-
-    pub fn load() -> Option<Community> {
-        std::fs::read(cache_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    }
-
-    pub fn save(said: &Community) {
-        if let Ok(bytes) = serde_json::to_vec(said) {
-            let _ = std::fs::create_dir_all(crate::sources::own_root());
-            let _ = std::fs::write(cache_path(), bytes);
-        }
-    }
 }
 
 #[cfg(test)]

@@ -194,8 +194,9 @@ impl Main {
         if self.signed_in() {
             buttons = buttons.push(ui::quiet(w.t("to-player"), sending_this.is_none_or(|s| s.over.is_some()).then_some(Message::Sharing(sharing::Message::Pick))));
         }
-        if sending_this.is_some_and(|sending| sending.over.is_none()) {
-            buttons = buttons.push(ui::progress(w.t("sending"), self.progress_shown, None));
+        if let Some(sending) = sending_this.filter(|sending| sending.over.is_none()) {
+            let label = if sending.total == 0 { "telegram-compress" } else { "sending" };
+            buttons = buttons.push(ui::progress(w.t(label), self.progress_shown, None));
         } else if self.has_telegram() {
             buttons = buttons.push(ui::primary(w.t("to-telegram"), Some(Message::SendVideo)));
         }

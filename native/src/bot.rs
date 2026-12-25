@@ -402,7 +402,12 @@ pub(crate) fn client() -> Result<reqwest::blocking::Client, Refused> {
     static SHARED: std::sync::OnceLock<Result<reqwest::blocking::Client, String>> = std::sync::OnceLock::new();
     SHARED
         .get_or_init(|| {
-            reqwest::blocking::Client::builder()
+            let builder = reqwest::blocking::Client::builder();
+            // The test servers live on loopback, including deliberately
+            // closed ports. A system proxy can turn a refused socket into HTTP 503.
+            #[cfg(test)]
+            let builder = builder.no_proxy();
+            builder
                 .connect_timeout(CONNECT_PATIENCE)
                 .timeout(PATIENCE)
                 .tcp_keepalive(KEEP_ALIVE)
@@ -888,7 +893,10 @@ fn upload(
     loop {
         tries += 1;
         let opened = std::fs::File::open(file).map_err(|e| Refused::Network(e.to_string()))?;
-        let size = opened.metadata().map(|m| m.len()).unwrap_or(0);
+        let size = opened.metadata().map_err(|e| Refused::Network(e.to_string()))?.len();
+        if route == "send" {
+            crate::telegram_video::check_size(size, 0).map_err(Refused::Said)?;
+        }
         let told = tell.clone();
         let body = reqwest::blocking::Body::sized(Counted { inner: opened, done: 0, tell: Box::new(move |done| (told.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))(done)) }, size);
         let sent = reqwest::blocking::Client::builder()
@@ -1352,16 +1360,17 @@ pub fn deliver(
     server: &str,
     token: &str,
     name: &str,
-    job: &str,
+    job: &Job,
     file: &std::path::Path,
     meta: &serde_json::Value,
     tell: impl FnMut(u64) + Send + 'static,
 ) -> Result<(), Refused> {
     let opened = std::fs::File::open(file).map_err(|e| Refused::Network(e.to_string()))?;
-    let size = opened.metadata().map(|m| m.len()).unwrap_or(0);
+    let size = opened.metadata().map_err(|e| Refused::Network(e.to_string()))?.len();
+    crate::telegram_video::check_size(size, job.most).map_err(Refused::Said)?;
     let body = reqwest::blocking::Body::sized(Counted { inner: opened, done: 0, tell: Box::new(tell) }, size);
     let response = long(Duration::from_secs(1800))?
-        .post(format!("{server}/render/job/{job}/result"))
+        .post(format!("{server}/render/job/{}/result", job.id))
         .header("X-Render-Worker", crate::bot::worker(name))
         .header("X-Render-Meta", meta.to_string())
         .header("Content-Type", "video/mp4")

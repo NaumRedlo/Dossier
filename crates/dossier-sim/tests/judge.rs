@@ -387,6 +387,44 @@ fn lazer_can_hit_a_short_slider_head_after_the_path_has_ended() {
 }
 
 #[test]
+fn lazer_tail_uses_the_first_update_after_the_fractional_threshold() {
+    let map = beatmap(&SHORT_SLIDER.replace("L|140:0,1,140", "L|28:0,1,28.14"));
+    let tail = |held_on_update: bool| {
+        let mut frames = vec![frame(990, 0.0, 0.0, 0), frame(1000, 0.0, 0.0, Keys::K1)];
+        if held_on_update { frames.push(frame(1065, 18.0, 0.0, Keys::K1)); }
+        frames.push(frame(1065, 18.0, 0.0, 0));
+        let mut replay = replay_with(frames, 0);
+        replay.game_version = 30_000_019;
+        let state = GameState::new(&map, &replay);
+        assert!((state.timeline().objects[0].end_ms - 1100.5).abs() < 0.01);
+        state.judge().unwrap().events().iter().find(|e| e.part == Part::SliderTail).unwrap().result
+    };
+    assert_eq!(tail(false), Judgement::Miss);
+    assert_eq!(tail(true), Judgement::Great, "a release after the scoring frame does not undo it");
+}
+
+#[test]
+fn lazer_does_not_award_a_short_tail_before_a_missed_head_is_judged() {
+    let map = beatmap(&SHORT_SLIDER.replace("L|140:0,1,140", "L|28:0,1,28"));
+    // The old slider is still held over the ball at +64ms, then released
+    // before the new slider's head can be written off.
+    let mut replay = replay_with(vec![
+        frame(800, 200.0, 0.0, Keys::K1),
+        frame(1000, 0.0, 0.0, Keys::K1),
+        frame(1070, 18.0, 0.0, Keys::K1),
+        frame(1080, 24.0, 0.0, 0),
+        frame(1200, 28.0, 0.0, 0),
+    ], 0);
+    replay.game_version = 30_000_019;
+    let state = GameState::new(&map, &replay);
+    let judge = state.judge().unwrap();
+    let head = judge.events().iter().find(|e| e.part == Part::SliderHead).unwrap();
+    let tail = judge.events().iter().find(|e| e.part == Part::SliderTail).unwrap();
+    assert!(head.result.is_miss() && tail.result.is_miss());
+    assert!(tail.scored_ms >= head.scored_ms);
+}
+
+#[test]
 fn stable_slider_head_accepts_input_on_its_closing_update() {
     let mut chart = SHORT_SLIDER.replace("L|140:0,1,140", "L|14:0,1,14");
     for i in 0..24 {
@@ -945,6 +983,37 @@ fn lazer_rounds_spinner_completion_to_full_turns() {
 }
 
 #[test]
+fn recording_comparison_ignores_only_stable_end_padding() {
+    let map = beatmap(SPINNER);
+    let mut replay = replay_with(spin_frames(1000, 2000, 4.0), 0);
+    replay.hits.count_300 = 1;
+    replay.frames.extend([frame(0, 0.0, 0.0, 0), frame(0, 0.0, 0.0, 0)]);
+    let state = GameState::new(&map, &replay);
+    assert!(state.matches_recording(&replay));
+    replay.mods = Mods::new(dossier_replay::bits::DOUBLE_TIME);
+    assert!(!state.matches_recording(&replay));
+    replay.mods = Mods::new(0);
+    replay.frames[2].x += 1.0;
+    assert!(!state.matches_recording(&replay));
+}
+
+#[test]
+fn lazer_spinner_counts_the_clock_adjusted_angle_before_awarding_ticks() {
+    let map = beatmap(SPINNER);
+    let mut replay = replay_with(spin_frames(1000, 2000, 2.1), 0);
+    replay.game_version = 30_000_019;
+    let ticks = |mods| {
+        let mut r = replay.clone();
+        r.mods = Mods::new(mods);
+        let state = GameState::new(&map, &r);
+        state.judge().unwrap().events().iter().filter(|e| e.part == Part::SpinnerPoints).count()
+    };
+    assert_eq!(ticks(0), 2);
+    assert_eq!(ticks(dossier_replay::bits::DOUBLE_TIME), 3);
+    assert_eq!(ticks(dossier_replay::bits::HALF_TIME), 1);
+}
+
+#[test]
 fn lazer_spinner_thresholds_allow_duration_roundoff() {
     let difficulty = dossier_beatmap::Difficulty::default();
     assert_eq!(dossier_sim::required_spins(&difficulty, 399.99), 1.0);
@@ -953,6 +1022,28 @@ fn lazer_spinner_thresholds_allow_duration_roundoff() {
     // At OD5 the full-score rate is 380 RPM; keep a just-below-integer tick.
     let duration = 6.0 / difficulty.full_score_spins_per_second() * 1000.0 - 0.001;
     assert_eq!(dossier_sim::spare_spins(&difficulty, duration), 2.0);
+}
+
+#[test]
+fn a_key_change_just_before_the_dt_spinner_tick_is_not_an_extra_rotation_sample() {
+    // At 1.5x regular frames are 25 map ms apart. A press 20 ms into
+    // this period is recorded separately from the next regular sample.
+    let map = beatmap(LONG_SPINNER);
+    let sweep = |frames| {
+        let replay = replay_with(frames, dossier_replay::bits::DOUBLE_TIME);
+        let state = GameState::new(&map, &replay);
+        dossier_sim::spinner_half_turns(state.cursor_track(), 1000.0, 5000.0, state.spin())
+    };
+    let mut regular = vec![frame(981, 320.0, 192.0, 0)];
+    for n in 0..160 {
+        let angle = n as f32 * 0.53;
+        regular.push(frame(1006 + 25 * n, 256.0 + 80.0 * angle.cos(),
+            192.0 + 80.0 * angle.sin(), Keys::K1));
+    }
+    let expected = sweep(regular.clone());
+    assert!(expected > 20.0);
+    regular.insert(1, frame(1001, 256.0, 112.0, Keys::K1));
+    assert_eq!(sweep(regular), expected);
 }
 
 fn spin_frames(from: i64, to: i64, turns: f64) -> Vec<ReplayFrame> {

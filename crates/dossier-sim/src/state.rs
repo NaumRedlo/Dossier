@@ -311,6 +311,17 @@ impl GameState {
         self.played
     }
 
+    /// Recorded totals only describe the original run, not a resimulation
+    /// with a different mod combination or a different number of objects.
+    pub fn matches_recording(&self, replay: &Replay) -> bool {
+        self.played > 0
+            && replay.hits.total_hits() as usize == self.played
+            && self.mods() == replay.mods
+            && self.timeline.tuning == crate::Tuning::of_replay(replay)
+            && self.score_track().and_then(|track| track.ruleset()) == Some(Ruleset::of_replay(replay))
+            && self.cursor.frames() == CursorTrack::gameplay_frames(&replay.frames)
+    }
+
     pub fn ending(&self) -> Option<PlayEnd> {
         self.ending
     }

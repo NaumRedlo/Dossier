@@ -147,6 +147,7 @@ pub struct Ground<'a> {
     pub ffmpeg_found: bool,
     pub ffmpeg_install: &'a crate::first_run::Fetch,
     pub account: Option<&'a crate::bot::Me>,
+    pub osu_name: Option<&'a str>,
     pub badge: Option<&'a crate::bot::Badge>,
     pub avatar: Option<&'a iced::widget::image::Handle>,
     pub chats: &'a [crate::bot::Chat],

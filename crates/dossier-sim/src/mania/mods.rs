@@ -13,12 +13,13 @@ pub(super) struct ReplayOptions {
 impl ReplayOptions {
     pub fn from_replay(replay: &Replay) -> Result<Self, Error> {
         let mods = replay.lazer_mods();
+        let fast = bits::DOUBLE_TIME | bits::NIGHTCORE;
         if replay.game_version < 30_000_000 {
-            if replay.mods.0 & !(bits::DOUBLE_TIME | bits::HARD_ROCK) != 0 || !mods.is_empty() {
+            if replay.mods.0 & !(fast | bits::HARD_ROCK) != 0 || !mods.is_empty() {
                 return Err(Error::UnsupportedMods);
             }
             return Ok(Self {
-                clock_rate: if replay.mods.0 & bits::DOUBLE_TIME != 0 {
+                clock_rate: if replay.mods.0 & fast != 0 {
                     1.5
                 } else {
                     1.0
@@ -28,10 +29,10 @@ impl ReplayOptions {
                 stable: true,
             });
         }
-        if replay.mods.0 & !bits::DOUBLE_TIME != 0 {
+        if replay.mods.0 & !fast != 0 {
             return Err(Error::UnsupportedMods);
         }
-        let legacy_dt = replay.mods.0 & bits::DOUBLE_TIME != 0;
+        let legacy_dt = replay.mods.0 & fast != 0;
         let mut options = Self {
             clock_rate: if legacy_dt { 1.5 } else { 1.0 },
             accuracy_challenge: false,
@@ -41,7 +42,7 @@ impl ReplayOptions {
         let mut seen_dt = false;
         for modifier in mods {
             match modifier.acronym.as_str() {
-                "DT" if !seen_dt => {
+                "DT" | "NC" if !seen_dt => {
                     seen_dt = true;
                     options.clock_rate = 1.5;
                     for (name, value) in &modifier.settings {

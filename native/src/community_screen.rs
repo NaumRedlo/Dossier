@@ -1290,6 +1290,10 @@ pub(crate) fn people_window(total_rows: usize, offset: f32, view_high: f32) -> (
     let stride = PERSON_HIGH + PEOPLE_GAP;
     let view = view_high.max(400.0);
     let overscan = 3.0 * stride;
+    // Resizing from one column to two or dropping people during a refresh
+    // reduces the scroll range before the widget emits its next offset.
+    let last_page = (PEOPLE_HEAD_SPACE + total_rows as f32 * stride + 28.0 - view).max(0.0);
+    let offset = offset.min(last_page).max(0.0);
     let top = (offset - PEOPLE_HEAD_SPACE - overscan).max(0.0);
     let bottom = (offset - PEOPLE_HEAD_SPACE + view + overscan).max(0.0);
     let first = ((top / stride).floor() as usize).min(total_rows);
@@ -1469,7 +1473,11 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
         container(flag(ground, &country, 13.0)).width(side + 6.0).height(side + 2.0).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Bottom),
     ]
     .into();
-    let number = container(text(place.map(|place| place.to_string()).unwrap_or_default()).font(theme::SANS_SEMI).size(20.0).wrapping(text::Wrapping::None)
+    let place_text = place.map(|place| place.to_string()).unwrap_or_default();
+    let place_size = if place_text.len() <= 2 { 20.0 } else {
+        ui::fit_size(&place_text, theme::SANS_SEMI, 20.0, 9.0, PERSON_PLACE)
+    };
+    let number = container(text(place_text).font(theme::SANS_SEMI).size(place_size).wrapping(text::Wrapping::None)
         .line_height(1.0)
         .color(ui::faded(place.and_then(medal).unwrap_or(FAINT))))
         .width(PERSON_PLACE)
@@ -1489,7 +1497,11 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
         Someone::Friend(_) if crate::community::creator(osu_id) => crate::badge::name_colour(Some(CREATOR_TIER), CREATOR_STAGE),
         Someone::Friend(_) => INK,
     };
-    let said = text(one.name().to_owned()).font(theme::SANS_SEMI).size(19.0).line_height(1.1).wrapping(text::Wrapping::None).color(ui::faded(ink));
+    // Let badges and the PP column claim their space before sizing the name.
+    // Short names keep their badge next to the last letter.
+    let said = container(ui::moving_text(one.name().to_owned(), theme::SANS_SEMI, 19.0, ink))
+        .max_width(ui::text_width(one.name(), theme::SANS_SEMI, 19.0).ceil())
+        .width(Length::Fill);
     let mut name = row![match one {
         Someone::Member(_, person) => with_mark(ground, person, said, 17.0),
         Someone::Friend(_) if crate::community::creator(osu_id) => row![said, crate::badge::mark(Some(CREATOR_TIER), CREATOR_STAGE, 18.0)].spacing(5).align_y(iced::Center).into(),
@@ -1552,7 +1564,7 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
     ]
     .spacing(2)
     .align_x(iced::alignment::Horizontal::Right);
-    let inside = row![number, face, words, numbers].spacing(16).align_y(iced::Center);
+    let inside = row![number, face, container(words).width(Length::Fill).clip(true), numbers].spacing(16).align_y(iced::Center);
     let press = match one {
         Someone::Member(at, _) => Message::Person(Some(*at)),
         Someone::Friend(friend) => Message::Open(format!("https://osu.ppy.sh/users/{}", friend.name)),
@@ -2484,6 +2496,9 @@ mod tests {
     fn people_window_builds_only_visible_rows_and_preserves_total_height() {
         assert_eq!(people_window(0, 0.0, 800.0), (0, 0));
         assert_eq!(people_window(8, 0.0, 800.0), (0, 8), "small communities draw every row");
+        assert_eq!(people_window(8, 16_000.0, 800.0), (0, 8), "a shorter list never becomes an empty spacer");
+        let (first, last) = people_window(80, 16_000.0, 800.0);
+        assert!(first < 74 && last == 80, "the resized last page must contain visible players");
 
         let total = 250usize;
         let stride = PERSON_HIGH + PEOPLE_GAP;

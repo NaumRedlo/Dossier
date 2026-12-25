@@ -2587,6 +2587,7 @@ fn exhibit_command(options: Options) -> ExitCode {
         to_ms: None,
         ffmpeg: options.ffmpeg.clone(),
         crf: options.crf,
+        max_bytes: None,
         preset: options.preset.clone(),
         music_level: options.levels().0,
         duck_music: true,
@@ -2639,7 +2640,8 @@ fn exhibit_command(options: Options) -> ExitCode {
         settings.out.display()
     );
 
-    match reel::render(&scene, &state, &clips, &settings, scratch.as_ref(), &sounds) {
+    let nightcore = dossier_produce::nightcore::for_replay(&replay, &beatmap);
+    match reel::render(&scene, &state, &clips, &settings, scratch.as_ref(), &sounds, nightcore) {
         Ok(()) => {
             let size = std::fs::metadata(&settings.out)
                 .map(|m| m.len())
@@ -2833,6 +2835,7 @@ fn video_command(options: Options) -> ExitCode {
         to_ms: options.to_ms,
         ffmpeg: options.ffmpeg.clone(),
         crf: options.crf,
+        max_bytes: None,
         preset: options.preset.clone(),
         music_level: options.levels().0,
         duck_music: true,
@@ -2919,6 +2922,7 @@ fn mania_video(options: &Options, beatmap: &Beatmap, replay: &Replay, origin: &l
         to_ms: options.to_ms,
         ffmpeg: options.ffmpeg.clone(),
         crf: options.crf,
+        max_bytes: None,
         preset: options.preset.clone(),
         music_level: options.levels().0,
         duck_music: true,

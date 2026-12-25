@@ -172,7 +172,7 @@ fn run(ask: &Ask, control: &Control, push: &mut dyn FnMut(Frame) -> bool) -> Res
             let (strains, span_ms) = if play.strain_graph { crate::render::strains_of(&state) } else { Default::default() };
             scene.with_leaderboard(dossier_render::Leaderboard {
                 player: replay.player.clone(),
-                pace: if play.pp_counter { crate::render::pace_of(&found.text, &state, replay.mods.raw()) } else { Vec::new() },
+                pace: if play.pp_counter { crate::render::pace_of(&beatmap, &state, &replay) } else { Vec::new() },
                 strains, span_ms, ..Default::default()
             })
         }

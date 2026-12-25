@@ -4,6 +4,7 @@ pub struct TimingPoint {
 
     pub beat_length: f64,
     pub meter: u32,
+    pub omit_first_bar_line: bool,
 
     pub kiai: bool,
 }

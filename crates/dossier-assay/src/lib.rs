@@ -28,6 +28,7 @@ pub struct Attributes {
     pub speed_note_count: f64,
 
     pub overall_difficulty_raw: f64,
+    pub clock_rate: Option<f64>,
     pub reading_difficulty: f64,
     pub reading_difficult_note_count: f64,
     pub flashlight_difficulty: f64,
@@ -63,28 +64,103 @@ pub fn hit_windows(overall_difficulty: f64, clock_rate: f64) -> (f64, f64, f64) 
 }
 
 pub fn attributes(beatmap: &Beatmap, mods: Mods) -> Attributes {
+    DifficultyProgress::new(beatmap, &Timeline::build(beatmap, mods)).after(beatmap.objects.len())
+}
+
+#[derive(Clone, Copy, Default)]
+struct Totals {
+    circles: u32,
+    sliders: u32,
+    spinners: u32,
+    ticks: u32,
+    combo: u32,
+    nested: f64,
+    combo_points: f64,
+}
+
+/// Reuse the same geometry and clock for every PP sample. In particular,
+/// randomised notes near a boundary may depend on later objects, so cutting
+/// the map and rerunning the mod for every sample changes earlier positions.
+pub struct DifficultyProgress {
+    objects: Vec<preprocessing::DiffObject>,
+    totals: Vec<Totals>,
+    mods: Mods,
+    clock_rate: f64,
+    od: f64,
+    base_multiplier: f64,
+}
+
+impl DifficultyProgress {
+    pub fn new(beatmap: &Beatmap, timeline: &Timeline) -> Self {
+        let (objects, parts) = preprocessing::prepare(beatmap, timeline);
+        let base_multiplier = f64::from(legacy::difficulty_peppy_stars(beatmap));
+        let mut totals = Vec::with_capacity(timeline.objects.len() + 1);
+        let mut tally = Totals::default();
+        totals.push(tally);
+        for (object, parts) in timeline.objects.iter().zip(parts) {
+            match &object.kind {
+                TimedKind::Circle => tally.circles += 1,
+                TimedKind::Spinner => tally.spinners += 1,
+                TimedKind::Slider { .. } => {
+                    tally.sliders += 1;
+                    tally.ticks += parts.iter().filter(|part| {
+                        matches!(part.kind, slider::Nested::Tick | slider::Nested::Repeat)
+                    }).count() as u32;
+                }
+            }
+            tally.combo += if object.is_slider() { parts.len() as u32 } else { 1 };
+            tally.nested += legacy::nested_points(object, &parts);
+            tally.combo_points += legacy::combo_points(tally.combo, base_multiplier);
+            totals.push(tally);
+        }
+        Self {
+            objects, totals, mods: timeline.mods, clock_rate: timeline.rate(),
+            od: timeline.difficulty.overall_difficulty, base_multiplier,
+        }
+    }
+
+    pub fn after(&self, played: usize) -> Attributes {
+        let n = played.min(self.totals.len() - 1);
+        let totals = self.totals[n];
+        let parts = &self.objects[..n.saturating_sub(1)];
+        Attributes {
+            max_combo: totals.combo,
+            hit_circle_count: totals.circles,
+            slider_count: totals.sliders,
+            spinner_count: totals.spinners,
+            large_tick_count: totals.ticks,
+            nested_score_per_object: totals.nested / (n as f64).max(1.0),
+            legacy_score_base_multiplier: self.base_multiplier,
+            maximum_legacy_combo_score: totals.combo_points,
+            overall_difficulty_raw: self.od,
+            clock_rate: Some(self.clock_rate),
+            ..skills(parts, self.mods)
+        }
+    }
+}
+
+fn skills(objects: &[preprocessing::DiffObject], mods: Mods) -> Attributes {
     use dossier_replay::bits;
-    let objects = preprocessing::difficulty_objects(beatmap, mods);
     let relax = mods.contains(bits::RELAX);
     let touch = mods.contains(bits::TOUCH_DEVICE);
     let autopilot = mods.contains(bits::AUTOPILOT);
 
-    let mut with = aim::Aim::of(&objects, true, relax, touch, autopilot);
-    let mut without = aim::Aim::of(&objects, false, relax, touch, autopilot);
+    let mut with = aim::Aim::of(objects, true, relax, touch, autopilot);
+    let mut without = aim::Aim::of(objects, false, relax, touch, autopilot);
     let aim_value = with.difficulty_value();
     let aim_rating = aim::difficulty_rating(aim_value);
 
-    let mut speed = speed::Speed::of(&objects, relax);
+    let mut speed = speed::Speed::of(objects, relax);
     let speed_value = speed.difficulty_value();
 
     let hidden = mods.contains(bits::HIDDEN);
-    let mut reading = reading::Reading::of(&objects, hidden, relax, touch, autopilot);
+    let mut reading = reading::Reading::of(objects, hidden, relax, touch, autopilot);
     let reading_value = reading.difficulty_value();
     let reading_rating = reading::difficulty_rating(reading_value);
 
     let has_flashlight = mods.contains(bits::FLASHLIGHT);
     let torch = flashlight::Flashlight::of(
-        &objects,
+        objects,
         has_flashlight,
         hidden,
         relax,
@@ -123,18 +199,7 @@ pub fn attributes(beatmap: &Beatmap, mods: Mods) -> Attributes {
     let speed_top_weighted_slider_factor =
         speed_slider_count / (speed_strain_count - speed_slider_count).max(1.0);
 
-    let timeline = dossier_sim::Timeline::build(beatmap, mods);
-    let (mut circles, mut sliders, mut spinners) = (0, 0, 0);
-    for object in &timeline.objects {
-        match object.kind {
-            dossier_sim::TimedKind::Circle => circles += 1,
-            dossier_sim::TimedKind::Slider { .. } => sliders += 1,
-            dossier_sim::TimedKind::Spinner => spinners += 1,
-        }
-    }
-
     Attributes {
-        max_combo: max_combo(beatmap, mods),
         aim_difficulty: aim_rating,
         speed_difficulty: speed::difficulty_rating(speed_value),
         slider_factor: if aim_value > 0.0 {
@@ -148,34 +213,12 @@ pub fn attributes(beatmap: &Beatmap, mods: Mods) -> Attributes {
         speed_difficult_strain_count: speed.top_weighted_strains(speed_value),
         reading_difficult_note_count: reading.top_weighted_notes(reading_value),
         speed_note_count: speed.note_count(),
-        overall_difficulty_raw: timeline.difficulty.overall_difficulty,
         reading_difficulty: reading_rating,
         flashlight_difficulty: flashlight_rating,
         star_rating,
         aim_top_weighted_slider_factor,
         speed_top_weighted_slider_factor,
-        hit_circle_count: circles,
-        slider_count: sliders,
-        spinner_count: spinners,
-        large_tick_count: timeline
-            .objects
-            .iter()
-            .map(|object| {
-                slider_parts(beatmap, object)
-                    .iter()
-                    .filter(|part| {
-                        matches!(part.kind, slider::Nested::Tick | slider::Nested::Repeat)
-                    })
-                    .count() as u32
-            })
-            .sum(),
-        nested_score_per_object: legacy::nested_score_per_object(
-            beatmap,
-            mods,
-            circles + sliders + spinners,
-        ),
-        legacy_score_base_multiplier: f64::from(legacy::difficulty_peppy_stars(beatmap)),
-        maximum_legacy_combo_score: legacy::maximum_combo_score(beatmap, mods),
+        ..Attributes::default()
     }
 }
 

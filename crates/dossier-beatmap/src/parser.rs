@@ -299,10 +299,11 @@ fn parse_timing_point(line: &str, line_no: usize, timing: &mut Timing) -> Result
     if !time.is_finite() || (!beat_length.is_finite() && !disables_ticks) {
         return Err(bad());
     }
-    let kiai = parts
+    let effects = parts
         .get(7)
         .and_then(|s| s.parse::<i32>().ok())
-        .is_some_and(|v| v & 1 != 0);
+        .unwrap_or_default();
+    let kiai = effects & 1 != 0;
 
     timing.samples.push(SamplePoint {
         time_ms: time,
@@ -320,6 +321,7 @@ fn parse_timing_point(line: &str, line_no: usize, timing: &mut Timing) -> Result
             time_ms: time,
             beat_length: beat_length.abs(),
             meter,
+            omit_first_bar_line: effects & 8 != 0,
             kiai,
         });
     } else {

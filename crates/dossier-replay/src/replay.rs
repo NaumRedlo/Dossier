@@ -146,12 +146,46 @@ pub struct ScoreInfo {
 }
 
 impl ScoreInfo {
+    /// osu!standard accuracy (0..=1) when the replay includes the maximum
+    /// statistics for this play. Ignore nested bonuses and unplayed objects.
+    pub fn standard_accuracy(&self, hits: HitCounts) -> Option<f64> {
+        let objects = hits.total_hits();
+        if objects == 0 || self.maximum_statistics.get("great") != Some(&i64::from(objects)) {
+            return None;
+        }
+        let mut earned = 300.0 * f64::from(hits.count_300)
+            + 100.0 * f64::from(hits.count_100)
+            + 50.0 * f64::from(hits.count_50);
+        let mut possible = 300.0 * f64::from(objects);
+        for (key, weight) in [
+            ("slider_tail_hit", 150.0),
+            ("large_tick_hit", 30.0),
+            ("small_tick_hit", 10.0),
+        ] {
+            let count = u32::try_from(*self.statistics.get(key).unwrap_or(&0)).ok()?;
+            let max = u32::try_from(*self.maximum_statistics.get(key).unwrap_or(&0)).ok()?;
+            if count > max {
+                return None;
+            }
+            earned += weight * f64::from(count);
+            possible += weight * f64::from(max);
+        }
+        Some(earned / possible)
+    }
+
     pub fn mod_named(&self, acronym: &str) -> Option<&LazerMod> {
         self.mods.iter().find(|m| m.acronym == acronym)
     }
 }
 
 impl Replay {
+    /// osu!standard accuracy in percent, with lazer slider statistics when available.
+    pub fn accuracy_std(&self) -> f64 {
+        self.score_info.as_ref()
+            .and_then(|info| info.standard_accuracy(self.hits))
+            .map_or_else(|| self.hits.accuracy_std(), |value| value * 100.0)
+    }
+
     pub fn played_at_unix(&self) -> i64 {
         self.timestamp_ticks / TICKS_PER_SEC - TICKS_EPOCH_OFFSET_SECS
     }
@@ -483,6 +517,25 @@ mod decompress_tests {
             matches!(error, super::ReplayError::Lzma(_)),
             "expected an lzma error, got {error:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod accuracy_tests {
+    use super::{HitCounts, ScoreInfo};
+
+    #[test]
+    fn lazer_uses_the_maximum_even_when_no_tail_was_hit() {
+        let hits = HitCounts { count_300: 2, ..Default::default() };
+        let mut info = ScoreInfo::default();
+        for (key, count) in [("great", 2), ("slider_tail_hit", 1), ("large_tick_hit", 2)] {
+            info.maximum_statistics.insert(key.into(), count);
+        }
+        info.statistics.insert("large_tick_hit".into(), 1);
+        info.statistics.insert("large_bonus".into(), 9);
+        assert_eq!(info.standard_accuracy(hits), Some(630.0 / 810.0));
+        info.maximum_statistics.insert("great".into(), 5);
+        assert_eq!(info.standard_accuracy(hits), None, "unfinished play");
     }
 }
 

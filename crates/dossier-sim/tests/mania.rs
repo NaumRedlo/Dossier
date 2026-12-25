@@ -210,7 +210,7 @@ fn stable_mod_allowlist_does_not_accept_other_bits_or_lazer_settings() {
     r.game_version = 20251022;
     for i in 0..32 {
         let bit = 1u32 << i;
-        if bit & (bits::DOUBLE_TIME | bits::HARD_ROCK) != 0 {
+        if bit & (bits::DOUBLE_TIME | bits::NIGHTCORE | bits::HARD_ROCK) != 0 {
             continue;
         }
         r.mods = Mods::new(bit | bits::DOUBLE_TIME | bits::HARD_ROCK);
@@ -370,6 +370,26 @@ fn replay() -> Replay {
         rng_seed: None,
         score_info: None,
     }
+}
+
+#[test]
+fn nightcore_uses_one_speed_multiplier_for_stable_and_lazer() {
+    let m = map(4, "64,192,1000,1,0");
+    let mut r = replay();
+    r.score_info = Some(ScoreInfo {
+        mods: vec![LazerMod::plain("NC")],
+        ..Default::default()
+    });
+    assert_eq!(Playback::new(&m, &r).unwrap().clock_rate(), 1.5);
+    assert_eq!(dossier_sim::Tuning::of_replay(&r).rate, Some(1.5));
+    r.score_info.as_mut().unwrap().mods[0].settings
+        .insert("speed_change".into(), Setting::Number(1.25));
+    assert_eq!(Playback::new(&m, &r).unwrap().clock_rate(), 1.25);
+    assert_eq!(dossier_sim::Tuning::of_replay(&r).rate, Some(1.25));
+    r.score_info = None;
+    r.game_version = 20251022;
+    r.mods = Mods::new(bits::DOUBLE_TIME | bits::NIGHTCORE);
+    assert_eq!(Playback::new(&m, &r).unwrap().clock_rate(), 1.5);
 }
 
 #[test]

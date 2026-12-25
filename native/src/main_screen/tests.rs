@@ -308,6 +308,104 @@ fn every_player_comes_and_goes_with_the_setting_and_the_open_dossier_stays_open(
 }
 
 #[test]
+fn changing_update_channels_cancels_staged_and_in_flight_previews() {
+    use super::{Main, Message as M, UpdateState};
+    use crate::updates::{Release, Staged, Step};
+    let release = Release { version: "9.9.9".into(), pre: true, page: String::new(), archive: String::new(),
+        url: String::new(), size: 100, sums: String::new() };
+    let staged = Staged { version: release.version.clone(), payload: Default::default(), dir: Default::default() };
+    let mut main = Main::staged(crate::lang::Words::new(crate::lang::Lang::En), Default::default(), Default::default(), None);
+    main.settings.preview_updates = true;
+    main.update_wanted = true;
+    main.update = UpdateState::Ready { release: release.clone(), staged: staged.clone() };
+    let old = main.update_epoch;
+    let _ = main.change_update_channel(false);
+    assert!(!main.update_wanted && matches!(main.update, UpdateState::Unknown));
+    main.update = UpdateState::Checking;
+    let _ = main.update(M::UpdateChecked(old, Ok(crate::updates::Channels::from_release(release.clone()))));
+    assert!(matches!(main.update, UpdateState::Checking));
+    main.update = UpdateState::Getting { release: Release { pre: false, ..release }, done: 1, total: None };
+    let _ = main.update(M::UpdateGot(old, Step::Ready(staged)));
+    let _ = main.update(M::UpdateGot(old, Step::Failed("late".into())));
+    assert!(matches!(main.update, UpdateState::Getting { done: 1, .. }));
+}
+
+#[test]
+fn switching_groups_discards_old_scores_and_late_results_even_after_switching_back() {
+    use super::{Main, Message as M};
+    use crate::community::wire::{MapBoard, Pin};
+    let mut main = Main::staged(crate::lang::Words::new(crate::lang::Lang::En), Default::default(), Default::default(), None);
+    main.settings.token = "test".into();
+    main.settings.chat_id = Some(-100);
+    main.community = Some(chat_catalogue());
+    main.community_person = Some(1);
+    main.overlay_map = "map-a".into();
+    main.map_boards.insert(8, MapBoard::default());
+    main.map_boards_waiting.insert(7);
+    main.map_boards_failed.insert(9);
+    let old = main.group_epoch;
+    let request = main.feed_request;
+    let pin = |id| Pin { chat: Some(id), since: None, free_at: None, error: String::new() };
+    let _ = main.update(M::PinRead(Ok(pin(-200))));
+    assert_eq!(main.board_chat(), Some(-200));
+    assert_eq!(main.settings.chat_id, Some(-100));
+    assert!(main.map_boards.is_empty() && main.map_boards_waiting.is_empty() && main.map_boards_failed.is_empty());
+    assert!(main.overlay_map.is_empty() && main.community_person.is_none());
+    let _ = main.update(M::Pinned(Ok(pin(-100))));
+    main.map_boards_waiting.insert(7);
+    let _ = main.update(M::GroupReply(old, Box::new(M::MapBoard(7, true, Ok(MapBoard::default())))));
+    let _ = main.update(M::FeedReceived(request, Ok(Default::default())));
+    assert!(main.map_boards_waiting.contains(&7));
+    assert!(main.map_boards.is_empty() && main.community.is_none());
+}
+
+#[test]
+fn sign_out_drops_chat_destinations_and_ignores_outstanding_requests() {
+    use super::{Main, Message as M};
+    let mut main = Main::staged(crate::lang::Words::new(crate::lang::Lang::En), Default::default(), Default::default(), None);
+    main.settings.token = "test".into();
+    main.settings.chat_id = Some(-100);
+    main.settings.chat_title = "Old group".into();
+    main.community = Some(chat_catalogue());
+    main.chats = vec![crate::bot::Chat { id: -100, title: "Old group".into(), private: false, photo: true }];
+    main.pin = Some(crate::community::wire::Pin { chat: Some(-200), since: None, free_at: None, error: String::new() });
+    main.osu_card = Some(Default::default());
+    main.community_card = Some(Default::default());
+    main.remerge();
+    main.duels.roles = vec!["OWNER".into()];
+    main.settings.duel_running = Some("old duel".into());
+    main.desk.posting = true;
+    main.sharing.loaded = true;
+    main.community_section = crate::community_screen::Section::Balance;
+    let old = main.account_epoch;
+    let chats = main.chats.clone();
+    let _ = main.update(M::SignOut);
+    main.settings.token = "different".into();
+    let _ = main.update(M::AccountReply(old, Box::new(M::Chats(chats))));
+    let roles = crate::duels_screen::Message::Roles(Ok(vec!["OWNER".into()]));
+    let reply = M::Community(crate::community_screen::Message::Duels(roles));
+    let _ = main.update(M::AccountReply(old, Box::new(reply)));
+    assert!(main.duels.roles.is_empty() && main.settings.duel_running.is_none());
+    assert!(!main.sharing.loaded && !main.desk.posting);
+    assert_eq!(main.community_section, crate::community_screen::Section::Feed);
+    assert!(main.chats.is_empty() && main.pin.is_none());
+    assert!(main.settings.chat_id.is_none() && main.settings.chat_title.is_empty());
+    assert!(main.shown_card.is_none() && main.community.is_none());
+    assert!(main.board_chat().is_none());
+}
+
+#[test]
+fn cancelling_sign_in_prevents_a_late_success_from_reopening_the_account() {
+    use super::{Main, Message as M, Pairing};
+    let mut main = Main::staged(crate::lang::Words::new(crate::lang::Lang::En), Default::default(), Default::default(), None);
+    main.pairing = Pairing::Waiting { code: "123".into() };
+    let _ = main.update(M::LaterSignIn);
+    let _ = main.update(M::Polled(Ok(crate::bot::Paired::Linked { token: "ignored".into(), who: "Old".into() })));
+    assert!(!main.signed_in());
+    assert!(matches!(main.pairing, Pairing::Idle));
+}
+
+#[test]
 fn a_pin_refused_says_when_it_can_move_and_a_pin_moves_the_community() {
     use super::Message as M;
     use crate::community::wire::Pin;
@@ -1658,6 +1756,24 @@ fn signed(name: &str) -> super::Main {
 }
 
 #[test]
+fn linked_osu_name_never_uses_telegram_or_a_previous_player() {
+    let mut main = signed("main-prefs");
+    main.community = None;
+    main.settings.linked_as = "@chat_handle".into();
+    main.account = Some(crate::bot::Me { telegram_id: 7, name: "Chat Name".into(), username: "chat_handle".into(), avatar: false, telegram: true, player: Some(42) });
+    assert_eq!(main.linked_osu_username(), None);
+    let _ = main.update(super::Message::LinkedOsuName(42, "  Game Name  ".into()));
+    assert_eq!(main.linked_osu_username(), Some("Game Name"));
+    main.account.as_mut().unwrap().player = Some(43);
+    let _ = main.update(super::Message::LinkedOsuName(42, "Previous".into()));
+    assert_eq!(main.linked_osu_username(), None);
+    let me = main.account.as_mut().unwrap();
+    me.telegram = false;
+    me.name = "Solo".into();
+    assert_eq!(main.linked_osu_username(), Some("Solo"));
+}
+
+#[test]
 fn opening_a_menu_puts_away_the_toasts_and_clearing_lets_every_notification_fade_before_it_goes() {
     let mut main = signed("main-menu-feed");
     main.menu = None;
@@ -2811,7 +2927,7 @@ fn community_cache_cannot_replace_a_newer_feed_or_cross_accounts() {
         card: None,
         osu: None,
     }));
-    let epoch = main.billing_epoch;
+    let epoch = main.group_epoch;
     let _ = main.update(cached(epoch + 1, -100));
     let _ = main.update(cached(epoch, -200));
     assert!(main.community.is_none());

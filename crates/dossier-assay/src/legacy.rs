@@ -12,24 +12,21 @@ pub fn nested_score_per_object(beatmap: &Beatmap, mods: Mods, object_count: u32)
         return 0.0;
     }
     let timeline = Timeline::build(beatmap, mods);
-    let (mut big, mut small) = (0.0, 0.0);
-    let mut spinner_score = 0.0;
+    let sum: f64 = timeline.objects.iter()
+        .map(|obj| nested_points(obj, &crate::slider_parts(beatmap, obj)))
+        .sum();
+    sum / f64::from(object_count)
+}
 
-    for object in &timeline.objects {
-        match &object.kind {
-            TimedKind::Slider { slides, .. } => {
-                big += 2.0 + f64::from(slides.saturating_sub(1));
-                small += crate::slider_parts(beatmap, object)
-                    .iter()
-                    .filter(|part| part.kind == Nested::Tick)
-                    .count() as f64;
-            }
-            TimedKind::Spinner => spinner_score += spinner_score_of(object.duration_ms()),
-            TimedKind::Circle => {}
+pub(crate) fn nested_points(object: &dossier_sim::TimedObject, parts: &[crate::slider::NestedObject]) -> f64 {
+    match &object.kind {
+        TimedKind::Slider { slides, .. } => {
+            let ticks = parts.iter().filter(|part| part.kind == Nested::Tick).count();
+            (2.0 + f64::from(slides.saturating_sub(1))) * BIG_TICK_SCORE + ticks as f64 * SMALL_TICK_SCORE
         }
+        TimedKind::Spinner => spinner_score_of(object.duration_ms()),
+        TimedKind::Circle => 0.0,
     }
-
-    (big * BIG_TICK_SCORE + small * SMALL_TICK_SCORE + spinner_score) / f64::from(object_count)
 }
 
 fn spinner_score_of(duration_ms: f64) -> f64 {
@@ -57,8 +54,7 @@ pub fn difficulty_peppy_stars(beatmap: &Beatmap) -> i32 {
     let mut drain_length = 0i64;
 
     if objects > 0 {
-        let timeline = Timeline::build(beatmap, Mods::new(0));
-        let breaks: i64 = timeline
+        let breaks: i64 = beatmap
             .breaks
             .iter()
             .map(|(start, end)| end.round() as i64 - start.round() as i64)
@@ -117,33 +113,15 @@ pub fn maximum_combo_score(beatmap: &Beatmap, mods: Mods) -> f64 {
     let multiplier = f64::from(difficulty_peppy_stars(beatmap));
     let timeline = Timeline::build(beatmap, mods);
 
-    let mut combo: i64 = 0;
-    let mut combo_score: i64 = 0;
+    let mut combo = 0u32;
+    timeline.objects.iter().map(|object| {
+        combo += if object.is_slider() { crate::slider_parts(beatmap, object).len() as u32 } else { 1 };
+        combo_points(combo, multiplier)
+    }).sum()
+}
 
-    let score_at = |value: i64, combo: i64| -> i64 {
-        ((combo - 1).max(0) as f64 * ((value / 25) as f64 * multiplier)) as i64
-    };
-
-    for object in &timeline.objects {
-        match &object.kind {
-            TimedKind::Circle => {
-                combo += 1;
-                combo_score += score_at(300, combo);
-            }
-            TimedKind::Slider { .. } => {
-                for _ in crate::slider_parts(beatmap, object) {
-                    combo += 1;
-                }
-
-                combo_score += score_at(300, combo);
-            }
-            TimedKind::Spinner => {
-                combo += 1;
-                combo_score += score_at(300, combo);
-            }
-        }
-    }
-    combo_score as f64
+pub(crate) fn combo_points(combo: u32, multiplier: f64) -> f64 {
+    f64::from(combo.saturating_sub(1)) * (12.0 * multiplier)
 }
 
 pub fn score_based_miss_count(

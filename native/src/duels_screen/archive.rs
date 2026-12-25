@@ -961,7 +961,7 @@ impl Context<'_> {
                 }
                 if let Some(misses) = v.misses {
                     let miss_colour = if misses > 0 { LOST } else { Color { a: 0.8, ..WON } };
-                    stats_row = stats_row.push(strong(format!("✕ {misses}"), 12., miss_colour));
+                    stats_row = stats_row.push(strong(format!("{} {misses}", theme::CROSS), 12., miss_colour));
                 }
                 let mut block = column![head, stats_row]
                     .spacing(3)
@@ -1403,7 +1403,7 @@ impl Context<'_> {
                     .map(|n| format!("{}x", self.w.lang().group(n.max(0) as u64)))
                     .unwrap_or_else(|| "—".into()),
                 StatsMetric::Misses => side_miss
-                    .map(|n| format!("✕ {}", self.w.lang().group(n)))
+                    .map(|n| format!("{} {}", theme::CROSS, self.w.lang().group(n)))
                     .unwrap_or_else(|| "—".into()),
             }
         };

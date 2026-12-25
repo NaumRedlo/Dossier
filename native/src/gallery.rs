@@ -516,11 +516,20 @@ fn added(out: &mut Vec<(String, crate::main_screen::Main)>, name: String, build:
     out.push((name, build()));
 }
 
+/// Use the simulator clock rather than wall time between GPU readbacks.
+pub fn section_transition(main: &mut crate::main_screen::Main, section: crate::community_screen::Section) {
+    main.community_was = Some((main.community_section, main.now));
+    main.community_section = section;
+    main.section_at = main.now;
+}
+
 /// Drive the same profile transition in frame_cost without fetching a real player.
 pub fn profile_transition(main: &mut crate::main_screen::Main, opening: bool) {
-    main.person_fade = iced::Animation::new(!opening)
-        .duration(crate::main_screen::PANEL_SHOW)
-        .easing(crate::motion::CURVE).go(opening, main.now);
+    if let Some(at) = main.community_person.filter(|_| opening) {
+        main.open_profile_panel(at, main.now);
+    } else {
+        main.person_fade.go_mut(false, main.now);
+    }
 }
 
 // The gallery repeatedly builds the same screens from immutable bundled artwork.

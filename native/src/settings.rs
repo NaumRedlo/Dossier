@@ -82,6 +82,8 @@ pub struct Settings {
     #[serde(default)]
     pub tiles_bot: Vec<String>,
     pub map_backdrop: bool,
+    #[serde(default = "yes")]
+    pub winter_theme: bool,
     #[serde(default)]
     pub duel_running: Option<String>,
     #[serde(default)]
@@ -397,19 +399,15 @@ pub fn skin_allowed(path: &Path, removed: &[PathBuf], root: &Path) -> bool {
 
 pub fn skins_in_except(sources: &[Source], own: &[PathBuf], removed: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = sources.iter().filter(|source| source.on).filter_map(|source| source.skins.clone()).collect();
-    for found in crate::sources::find() {
-        if let Some(skins) = found.skins {
-            roots.push(skins);
-        }
-    }
+    roots.extend(crate::sources::skin_roots());
     roots.push(skins_root());
-    roots.sort();
-    roots.dedup();
     for source in sources {
         if let Some(exports) = source.root.join("exports").is_dir().then(|| source.root.join("exports")) {
             roots.push(exports);
         }
     }
+    roots.sort();
+    roots.dedup();
     let mut found: Vec<PathBuf> = own.iter().filter(|path| path.is_dir() || is_skin_file(path)).cloned().collect();
     for root in roots {
         let Ok(read) = std::fs::read_dir(&root) else {
@@ -1082,7 +1080,7 @@ impl Default for Settings {
             renders_dir: None,
             settings_tab: String::new(),
             start_page: 0,
-            preview_updates: false,
+            preview_updates: true,
             skin_replays: true,
             skin_watch: true,
             skin_export: true,
@@ -1092,6 +1090,7 @@ impl Default for Settings {
             tiles_app: Vec::new(),
             tiles_bot: Vec::new(),
             map_backdrop: true,
+            winter_theme: true,
             duel_running: None,
             desk_folded: Vec::new(),
             side_order: Vec::new(),
@@ -1489,6 +1488,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preview_updates_default_on_but_preserve_an_explicit_stable_channel() {
+        assert!(Settings::default().preview_updates);
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().preview_updates);
+        let saved = serde_json::from_str::<Settings>(r#"{"preview_updates":false}"#).unwrap();
+        assert!(!saved.preview_updates);
+    }
+
+    #[test]
     fn settings_survive_a_round_trip_through_json() {
         let mut said = Settings::default();
         said.lang = Lang::Ru;
@@ -1496,14 +1503,16 @@ mod tests {
         said.token = "abc".to_owned();
         said.worker_done = 42;
         said.worker_back = 3;
+        said.winter_theme = false;
         let text = serde_json::to_string(&said).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();
         assert_eq!(said, back);
         let mut legacy: serde_json::Value = serde_json::from_str(&text).unwrap();
         legacy.as_object_mut().unwrap().remove("worker_done");
         legacy.as_object_mut().unwrap().remove("worker_back");
+        legacy.as_object_mut().unwrap().remove("winter_theme");
         let old: Settings = serde_json::from_value(legacy).unwrap();
-        assert_eq!((old.worker_done, old.worker_back), (0, 0));
+        assert_eq!((old.worker_done, old.worker_back, old.winter_theme), (0, 0, true));
     }
 
     #[test]

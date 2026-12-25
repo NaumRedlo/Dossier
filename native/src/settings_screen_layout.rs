@@ -114,10 +114,11 @@ impl Page {
     }
 }
 
-const INK: Color = Color::from_rgb8(245, 238, 235);
-const RED: Color = Color::from_rgb8(237, 51, 68);
-const HOT: Color = Color::from_rgb8(255, 112, 122);
+const INK: Color = theme::INK;
+const RED: Color = theme::ACCENT;
+const HOT: Color = theme::ACCENT_HOT;
 const ITEM: Color = Color::from_rgb8(33, 30, 34);
+const ITEM_HOVER: Color = Color::from_rgb8(51, 45, 50);
 const SOFT: Color = Color::from_rgb8(188, 168, 169);
 const PAPER: Color = Color::from_rgb8(13, 9, 14);
 const LINE: Color = Color::from_rgb8(28, 22, 28);
@@ -175,7 +176,7 @@ pub(super) fn action<'a>(content: impl Into<El<'a>>, msg: Message) -> El<'a> {
         .style(ui::button_faded(|_, status| button::Style {
             background: Some(
                 if status == button::Status::Hovered {
-                    Color::from_rgb8(51, 45, 50)
+                    ITEM_HOVER
                 } else {
                     ITEM
                 }
@@ -195,9 +196,9 @@ fn accent_action<'a>(text_label: String, msg: Message) -> El<'a> {
         .style(ui::button_faded(|_, status| button::Style {
             background: Some(
                 if status == button::Status::Hovered {
-                    Color::from_rgb8(248, 72, 86)
+                    theme::CONTROL_FILL_HOVER
                 } else {
-                    RED
+                    theme::CONTROL_FILL
                 }
                 .into(),
             ),
@@ -229,7 +230,7 @@ fn option_row<'a>(inside: impl Into<El<'a>>, active: f32, h: f32, msg: Message) 
         .style(ui::button_faded(move |_, status| button::Style {
             background: Some(
                 if active > 0. {
-                    ui::dim(Color::from_rgb8(48, 17, 24), active)
+                    ui::dim(theme::ACCENT_TINT, active)
                 } else if status == button::Status::Hovered {
                     ITEM
                 } else {
@@ -345,20 +346,7 @@ fn q_setting<'a>(g: &Ground<'a>, name: String, detail: Option<String>, control: 
 }
 
 pub(super) fn switch<'a>(g: &Ground<'a>, id: &str, on: bool, msg: Option<Message>) -> El<'a> {
-    let track = iced::widget::canvas(ui::Track {
-        k: mark_at(g, id, on),
-        alpha: ui::fade(),
-    })
-    .width(42)
-    .height(24);
-    match msg {
-        Some(m) => button(track)
-            .padding(0)
-            .style(theme::bare)
-            .on_press(m)
-            .into(),
-        None => track.into(),
-    }
+    ui::setting_switch(mark_at(g, id, on), msg)
 }
 
 fn switch_setting<'a>(
@@ -761,6 +749,17 @@ fn appearance<'a>(g: &Ground<'a>) -> El<'a> {
         Some(Message::AutoFlip(!s.auto_flip)),
     ));
     let mut blocks = vec![
+        block(
+            w.t("pref-theme"),
+            vec![switch_setting(
+                g,
+                "winter-theme",
+                w.t("pref-winter-theme"),
+                Some(w.t("pref-winter-theme-note")),
+                s.winter_theme,
+                Some(Message::WinterTheme(!s.winter_theme)),
+            )],
+        ),
         block(w.t("replays"), replay_rows),
         block(
             w.t("pref-behavior"),
@@ -1028,7 +1027,7 @@ fn game_page<'a>(g: &Ground<'a>) -> El<'a> {
         let k = mark_at(g, &format!("source-{at}"), source.on);
         let left = row![
             ui::mark(badge, source.on, k, 28.0),
-            column![label(name, 15.0, INK), note(under)].spacing(2),
+            column![ui::moving_text(name, theme::SANS_SEMI, 15.0, INK), note(under)].spacing(2).width(Length::Fill),
         ]
         .spacing(12)
         .align_y(iced::Center)
@@ -2110,6 +2109,7 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
     };
     let (said, colour) = match g.update {
         U::Unknown | U::Checking => (w.t("update-checking"), SOFT),
+        U::PreviewAvailable { version } => (w.with("update-preview-available", &[("version", version.clone())]), SOFT),
         U::Latest { at } => (format!("{}  ·  {}", w.t("update-latest"), w.clock(*at)), SOFT),
         U::Found(release) => (
             format!("{} {}{}", w.t("update-found"), release.version, pre(release)),
@@ -2154,6 +2154,7 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
     };
     let mut deeds = row![].spacing(8);
     match g.update {
+        U::PreviewAvailable { .. } => deeds = deeds.push(accent_action(w.t("update-switch-preview"), Message::PreviewUpdates(true))),
         U::Found(_) | U::Failed { release: Some(_), .. } | U::Ready { .. } => {
             deeds = deeds.push(accent_action(w.t("update-now"), Message::Update));
         }
@@ -2162,10 +2163,23 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
         }
         _ => {}
     }
-    deeds = deeds
-        .push(chip_button(w.t("whats-new"), Message::WhatsNew, false))
-        .push(chip_button("FFmpeg".into(), Message::GetFfmpeg, false));
-    let sub = if g.ffmpeg_found {
+    deeds = deeds.push(chip_button(w.t("whats-new"), Message::WhatsNew, false));
+    use crate::first_run::Fetch;
+    let install = match g.ffmpeg_install {
+        Fetch::Going(crate::ffmpeg::Step::Downloading { done, total, .. }) => {
+            let size = total.map_or_else(|| w.mb(*done), |total| w.mb_of(*done, total));
+            small_note(format!("FFmpeg  {size}"), SOFT)
+        }
+        Fetch::Going(_) => small_note(w.t("unpacking"), SOFT),
+        Fetch::Failed(_) => chip_button(w.t("try-again"), Message::GetFfmpeg, false),
+        Fetch::Idle if g.ffmpeg_found => chip_button("FFmpeg".into(), Message::GetFfmpeg, false),
+        Fetch::Idle if crate::ffmpeg::builds().is_empty() => chip_button(w.t("where-to-get"), Message::GetFfmpeg, false),
+        Fetch::Idle => chip_button(w.t("install-ffmpeg"), Message::GetFfmpeg, false),
+    };
+    deeds = deeds.push(install);
+    let sub = if matches!(g.ffmpeg_install, Fetch::Failed(_)) {
+        format!("FFmpeg  {}", w.t("could-not-download"))
+    } else if matches!(g.ffmpeg_install, Fetch::Going(_)) || g.ffmpeg_found {
         said
     } else if said.is_empty() {
         w.t("no-ffmpeg")
@@ -2575,6 +2589,8 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
                 "builds",
             ],
             Page::Appearance => &[
+                "pref-theme",
+                "pref-winter-theme",
                 "replays",
                 "map-backdrop",
                 "live-replay",
@@ -2722,7 +2738,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
         nav = nav.push(option_row(
             row![
                 glyph(icon, 18., Color::from_rgb8(205, 201, 202)),
-                label(w.t(page.title()), 15., ui::mix(SOFT, HOT, active))
+                label(w.t(page.title()), 15., ui::mix(theme::live(SOFT), theme::live(HOT), active))
             ]
             .spacing(12)
             .align_y(iced::Center),

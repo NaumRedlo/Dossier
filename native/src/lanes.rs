@@ -7,7 +7,7 @@ use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{overlay, renderer, Clipboard, Shell};
 use iced::{mouse, Element, Length, Point, Rectangle, Size, Theme, Transformation, Vector};
 
-use crate::board::{Spot, FLOW};
+use crate::ui::panels::{Spot, FLOW};
 
 type Renderer = iced::Renderer;
 
@@ -77,7 +77,6 @@ struct Roll {
 
 struct State<K> {
     keys: Vec<K>,
-    shape: Vec<Vec<K>>,
     lanes: Vec<Lane<K>>,
     rolls: Vec<Roll>,
     targets: HashMap<K, (usize, Point)>,
@@ -87,7 +86,7 @@ struct State<K> {
 
 impl<K: Copy + Eq + Hash> State<K> {
     fn new(keys: Vec<K>) -> Self {
-        State { keys, shape: Vec::new(), lanes: Vec::new(), rolls: Vec::new(), targets: HashMap::new(), spots: HashMap::new(), last: None }
+        State { keys, lanes: Vec::new(), rolls: Vec::new(), targets: HashMap::new(), spots: HashMap::new(), last: None }
     }
 
     fn rolled(&self, key: &K) -> f32 {
@@ -99,15 +98,26 @@ impl<K: Copy + Eq + Hash> State<K> {
         Some(Point::new(spot.x, spot.y - self.rolled(key)))
     }
 
+    /// Drawing, hit testing, redraw requests and overlays must agree while
+    /// the profile is entering or a column has scrolled.
+    fn offset(&self, key: &K, frame: Rectangle, panel: Rectangle, inset: f32) -> Option<Vector> {
+        let mut by = self.shown(key)? + Vector::new(frame.x, frame.y) - panel.position();
+        if inset > 0.0 {
+            let shift = (frame.center() - (panel.center() + by)) * inset;
+            by += Vector::new(shift.x.round(), shift.y.round());
+        }
+        Some(by)
+    }
+
     fn replan(&mut self, lanes: Vec<Lane<K>>, targets: HashMap<K, (usize, Point)>, mosts: Vec<f32>) {
-        let shape: Vec<Vec<K>> = lanes.iter().map(|lane| lane.keys.clone()).collect();
-        if shape != self.shape {
+        let same_shape = self.lanes.len() == lanes.len()
+            && self.lanes.iter().zip(&lanes).all(|(old, new)| old.keys == new.keys && old.fill == new.fill);
+        if !same_shape {
             for (key, spot) in self.spots.iter_mut() {
                 let rolled = self.targets.get(key).and_then(|(lane, _)| self.rolls.get(*lane)).map_or(0.0, |roll| roll.at);
                 spot.moved_by(Vector::new(0.0, -rolled));
             }
             self.rolls = vec![Roll::default(); lanes.len()];
-            self.shape = shape;
         }
         for (roll, most) in self.rolls.iter_mut().zip(mosts) {
             roll.most = most;
@@ -122,11 +132,7 @@ impl<K: Copy + Eq + Hash> State<K> {
     }
 
     fn step(&mut self, now: Instant) -> bool {
-        let dt = match self.last {
-            Some(last) if now < last => return true,
-            Some(last) => now.duration_since(last).as_secs_f32().min(0.05),
-            None => 1.0 / 60.0,
-        };
+        let Some(dt) = crate::motion::frame_seconds(self.last, now) else { return true };
         let mut moving = false;
         for (key, spot) in self.spots.iter_mut() {
             if let Some((_, target)) = self.targets.get(key) {
@@ -183,21 +189,8 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
     }
 
     fn diff(&self, tree: &mut Tree) {
-        let keys = self.keys();
         let state = tree.state.downcast_mut::<State<K>>();
-        let before = std::mem::replace(&mut state.keys, keys);
-        let mut old: HashMap<K, Tree> = before.into_iter().zip(tree.children.drain(..)).collect();
-        tree.children = self
-            .pieces
-            .iter()
-            .map(|(key, piece)| match old.remove(key) {
-                Some(mut kept) => {
-                    kept.diff(piece);
-                    kept
-                }
-                None => Tree::new(piece),
-            })
-            .collect();
+        crate::ui::panels::reconcile(&mut state.keys, &mut tree.children, &self.pieces, false);
     }
 
     fn size(&self) -> Size<Length> {
@@ -246,9 +239,8 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
         let state = tree.state.downcast_ref::<State<K>>();
-        let shown: Vec<bool> = self.pieces.iter().map(|(key, _)| state.targets.contains_key(key)).collect();
-        for ((((_, piece), child), place), shown) in self.pieces.iter_mut().zip(tree.children.iter_mut()).zip(layout.children()).zip(shown) {
-            if shown {
+        for (((key, piece), child), place) in self.pieces.iter_mut().zip(tree.children.iter_mut()).zip(layout.children()) {
+            if state.targets.contains_key(key) {
                 piece.as_widget_mut().operate(child, place, renderer, operation);
             }
         }
@@ -266,7 +258,6 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let origin = Vector::new(bounds.x, bounds.y);
         let state = tree.state.downcast_mut::<State<K>>();
         if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
             if state.step(*now) {
@@ -274,17 +265,10 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
             }
         }
         let inside = if cursor.is_over(bounds) { cursor } else { mouse::Cursor::Unavailable };
-        let offsets: Vec<Option<Vector>> = self
-            .pieces
-            .iter()
-            .zip(layout.children())
-            .map(|((key, _), place)| state.shown(key).map(|at| at + origin - place.bounds().position()))
-            .collect();
-        for ((((_, piece), child), place), by) in self.pieces.iter_mut().zip(tree.children.iter_mut()).zip(layout.children()).zip(offsets) {
-            let Some(by) = by else {
-                continue;
-            };
-            piece.as_widget_mut().update(child, event, place, shifted(inside, by), renderer, clipboard, shell, viewport);
+        let clip = bounds.intersection(viewport).unwrap_or_default();
+        for (((key, piece), child), place) in self.pieces.iter_mut().zip(tree.children.iter_mut()).zip(layout.children()) {
+            let Some(by) = state.offset(key, bounds, place.bounds(), self.inset) else { continue };
+            piece.as_widget_mut().update(child, event, place, shifted(inside, by), renderer, clipboard, shell, &(clip - by));
         }
         if shell.is_event_captured() {
             return;
@@ -321,14 +305,13 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
             return mouse::Interaction::None;
         }
         let state = tree.state.downcast_ref::<State<K>>();
-        let origin = Vector::new(bounds.x, bounds.y);
         self.pieces
             .iter()
             .zip(tree.children.iter())
             .zip(layout.children())
             .filter_map(|(((key, piece), child), place)| {
-                let by = state.shown(key)? + origin - place.bounds().position();
-                Some(piece.as_widget().mouse_interaction(child, place, shifted(cursor, by), viewport, renderer))
+                let by = state.offset(key, bounds, place.bounds(), self.inset)?;
+                Some(piece.as_widget().mouse_interaction(child, place, shifted(cursor, by), &(*viewport - by), renderer))
             })
             .max()
             .unwrap_or_default()
@@ -341,35 +324,23 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
             return;
         };
         let state = tree.state.downcast_ref::<State<K>>();
-        let origin = Vector::new(bounds.x, bounds.y);
         let inside = if cursor.is_over(bounds) { cursor } else { mouse::Cursor::Unavailable };
-        let mut order: Vec<(u8, usize)> = self
-            .pieces
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (key, _))| {
-                let (lane, target) = state.targets.get(key)?;
-                let shown = state.shown(key)?;
-                let resting = (shown.x - target.x).abs() < 0.5 && (shown.y + state.rolled(key) - target.y).abs() < 0.5;
-                let fill = state.lanes.get(*lane).is_some_and(|lane| lane.fill);
-                Some((if fill { 0 } else if resting { 1 } else { 2 }, index))
-            })
-            .collect();
-        order.sort();
-        let children: Vec<Layout<'_>> = layout.children().collect();
+        let mut order = Vec::with_capacity(self.pieces.len());
+        for (index, ((key, _), place)) in self.pieces.iter().zip(layout.children()).enumerate() {
+            let Some((lane, target)) = state.targets.get(key) else { continue };
+            let Some(by) = state.offset(key, bounds, place.bounds(), self.inset) else { continue };
+            if !crate::ui::panels::visible(place.bounds() + by, &clip) {
+                continue;
+            }
+            let distance = state.spots[key].point() - *target;
+            let moving = distance.x.abs() >= 0.5 || distance.y.abs() >= 0.5;
+            let layer = if state.lanes[*lane].fill { 0 } else if moving { 2 } else { 1 };
+            order.push((layer, index, place, by));
+        }
+        order.sort_unstable_by_key(|&(layer, index, _, _)| (layer, index));
         renderer.with_layer(clip, |renderer| {
-            for (_, index) in order {
-                let (key, piece) = &self.pieces[index];
-                let place = children[index];
-                let Some(shown) = state.shown(key) else {
-                    continue;
-                };
-                let mut by = shown + origin - place.bounds().position();
-                if self.inset > 0. {
-                    let center = place.bounds().center() + by;
-                    let shift = (bounds.center() - center) * self.inset;
-                    by += Vector::new(shift.x.round(), shift.y.round());
-                }
+            for (_, index, place, by) in order {
+                let (_, piece) = &self.pieces[index];
                 let moved = Transformation::translate(by.x, by.y);
                 renderer.with_transformation(moved, |renderer| {
                     piece.as_widget().draw(&tree.children[index], renderer, theme, style, place, shifted(inside, by), &(clip * moved.inverse()));
@@ -387,21 +358,15 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
         let bounds = layout.bounds();
-        let origin = Vector::new(bounds.x, bounds.y);
         let state = tree.state.downcast_ref::<State<K>>();
-        let offsets: Vec<Option<Vector>> = self
-            .pieces
-            .iter()
-            .zip(layout.children())
-            .map(|((key, _), place)| state.shown(key).map(|at| at + origin - place.bounds().position()))
-            .collect();
-        let overlays: Vec<_> = self
-            .pieces
-            .iter_mut()
+        let inset = self.inset;
+        let overlays: Vec<_> = self.pieces.iter_mut()
             .zip(tree.children.iter_mut())
             .zip(layout.children())
-            .zip(offsets)
-            .filter_map(|((((_, piece), child), place), by)| piece.as_widget_mut().overlay(child, place, renderer, viewport, translation + by?))
+            .filter_map(|(((key, piece), child), place)| {
+                let by = state.offset(key, bounds, place.bounds(), inset)?;
+                piece.as_widget_mut().overlay(child, place, renderer, viewport, translation + by)
+            })
             .collect();
         (!overlays.is_empty()).then(|| overlay::Group::with_children(overlays).overlay())
     }
@@ -434,6 +399,17 @@ mod tests {
             state.step(start + std::time::Duration::from_millis(frame * 16));
         }
         assert_eq!(state.shown(&1), Some(Point::new(0.0, 140.0)), "the panel never arrived");
+    }
+
+    #[test]
+    fn profile_tiles_use_the_same_position_while_zooming_and_scrolling() {
+        let mut state = State::new(vec![0u8]);
+        state.replan(vec![Lane::stack(0., 200., [0u8])], targets(&[(0, 0, 0., 100.)]), vec![90.]);
+        state.rolls[0].at = 50.;
+        let frame = Rectangle::new(Point::new(30., 20.), Size::new(600., 400.));
+        let tile = Rectangle::new(Point::new(30., 120.), Size::new(200., 100.));
+        assert_eq!(state.offset(&0, frame, tile, 0.), Some(Vector::new(0., -50.)));
+        assert_eq!(state.offset(&0, frame, tile, 0.1), Some(Vector::new(20., -40.)));
     }
 
     #[test]

@@ -768,11 +768,19 @@ fn filters_align_with_the_right_edge_of_the_search() {
 fn a_batch_in_flight_shows_progress_and_cannot_be_submitted_twice() {
     let backdrop = dossier_native::ui::backdrop_handle();
     let (_, mut main) = gallery::main_states(Lang::Ru).into_iter().find(|(name, _)| name == "main-community-balance-tournament").unwrap();
+    let size = Size::new(main.width, main.height);
+    let before = {
+        let mut ui = Simulator::with_size(dossier_native::settings(), size, gallery::main_frame(&main, &backdrop));
+        ui.find(iced::widget::Id::new("desk-process-action")).unwrap().bounds()
+    };
     main.desk.posting = true;
     main.desk.busy_frame = 8;
     let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(main.width, main.height), gallery::main_frame(&main, &backdrop));
-    assert!(ui.find(main.words.t("desk-loading")).is_ok());
-    ui.click(main.words.t("desk-loading")).unwrap();
+    assert!(ui.find(iced::widget::Id::new("desk-process-spinner")).is_ok());
+    let after = ui.find(iced::widget::Id::new("desk-process-action")).unwrap().bounds();
+    assert_eq!(before, after);
+    ui.point_at(community_point(after, main.width));
+    ui.simulate(iced_test::simulator::click());
     if let Ok(dir) = std::env::var("DOSSIER_BATCH_REVIEW") {
         gallery::write_snapshot(&ui.snapshot(&dossier_native::theme::theme()).unwrap(), &std::path::Path::new(&dir).join("batch-loading")).unwrap();
     }
@@ -780,7 +788,7 @@ fn a_batch_in_flight_shows_progress_and_cannot_be_submitted_twice() {
 }
 
 
-const CATALOG_TABLE_WIDEST: f32 = 1240.0 - 320.0 - 16.0;
+const CATALOG_TABLE_WIDEST: f32 = 1380.0 - 320.0 - 16.0;
 
 #[test]
 fn balance_back_and_catalogue_panels_do_not_stretch_across_empty_space() {
@@ -941,10 +949,39 @@ fn balance_star_range_handles_drag_and_saving_keeps_one_loading_indicator() {
     ui.point_at(point);
     ui.simulate(iced_test::simulator::click());
     assert!(ui.into_messages().any(|message| matches!(message, Message::Main(main_screen::Message::Community(community_screen::Message::Desk(desk_screen::Message::StarsAt(_, true)))))));
+    let action = |main: &main_screen::Main| {
+        let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(main.width, main.height), gallery::main_frame(main, &backdrop));
+        ui.find(iced::widget::Id::new("desk-process-action")).unwrap().bounds()
+    };
+    let before = action(&main);
     main.desk.update(desk_screen::Message::Decide("APPROVE", None), &main.words);
     main.desk.update(desk_screen::Message::Posted(Ok(())), &main.words);
     let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(main.width, main.height), gallery::main_frame(&main, &backdrop));
-    assert!(ui.find(main.words.t("desk-loading")).is_ok());
+    assert!(ui.find(iced::widget::Id::new("desk-process-spinner")).is_ok());
+    assert_eq!(before, action(&main));
     let dir = std::path::Path::new("/private/tmp/dossier-balance-refinement-gpu");
     gallery::write_snapshot(&ui.snapshot(&dossier_native::theme::theme()).unwrap(), &dir.join("review-saving")).unwrap();
+}
+
+#[test]
+fn billing_keeps_the_last_two_tiers_together_below_the_first_three_on_small_windows() {
+    let backdrop = dossier_native::ui::backdrop_handle();
+    for lang in Lang::ALL {
+        let (_, mut main) = gallery::main_states(lang).into_iter().find(|(name, _)| name == "main-billing-plans").unwrap();
+        for width in [760.0, 1280.0] {
+            main.width = width;
+            main.height = 800.0;
+            let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(width, main.height), gallery::main_frame(&main, &backdrop));
+            let mut top = |key| ui.find(main.words.t(key)).unwrap().bounds().y;
+            let first = top("billing-tier-commissar");
+            let fourth = top("billing-tier-counselor");
+            let fifth = top("billing-tier-presidium");
+            assert!((fourth - fifth).abs() < 15.0);
+            if width == 760.0 {
+                assert!(fourth - first > 150.0);
+            } else {
+                assert!((fourth - first).abs() < 15.0);
+            }
+        }
+    }
 }

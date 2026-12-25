@@ -158,6 +158,9 @@ pub enum Screen {
 pub struct App {
     pub screen: Screen,
     pub backdrop: image::Handle,
+    backdrop_winter: image::Handle,
+    winter_anim: iced::Animation<bool>,
+    winter_now: std::time::Instant,
     viewport: Size,
     monitor: Option<Size>,
     opened: bool,
@@ -183,6 +186,7 @@ pub enum Message {
     Monitor(Option<Size>),
     Viewport(Size),
     IntroTick(std::time::Instant),
+    ThemeTick(std::time::Instant),
     BackgroundIndex,
 }
 
@@ -248,13 +252,23 @@ impl Rehearsal {
 pub static REHEARSAL: std::sync::OnceLock<Rehearsal> = std::sync::OnceLock::new();
 
 impl App {
+    fn winter_animation(on: bool) -> iced::Animation<bool> {
+        iced::Animation::new(on)
+            .duration(std::time::Duration::from_millis(420))
+            .easing(crate::motion::CURVE)
+    }
+
     pub fn boot() -> (App, Task<Message>) {
-        let backdrop = ui::backdrop_handle();
+        let backdrop = ui::backdrop_handle_for(false);
+        let backdrop_winter = ui::backdrop_handle_for(true);
+        let now = std::time::Instant::now();
         if let Some(rehearsal) = REHEARSAL.get() {
             let mut said = Settings::load();
             if let Some(source) = rehearsal.folder.as_deref().and_then(sources::folder_at) {
                 said.sources = vec![source];
             }
+            let winter = said.winter_theme;
+            theme::set_winter(winter);
             let (mut main, task) = Main::new(Words::new(said.lang), said);
             main.notices = notices::Queue::default();
             if rehearsal.prefs {
@@ -366,17 +380,21 @@ impl App {
                 Some(minutes) => ui::streamed(move |push| soak::run(minutes, &mut |step| push(Message::Main(step)))),
                 None => Task::none(),
             };
-            return (App { screen: Screen::Main(main), backdrop, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None }, Task::batch([task.map(Message::Main), snap, press, flood, soak]));
+            return (App { screen: Screen::Main(main), backdrop, backdrop_winter, winter_anim: Self::winter_animation(winter), winter_now: now, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None }, Task::batch([task.map(Message::Main), snap, press, flood, soak]));
         }
-        let intro = Some(intro::Intro::new(std::time::Instant::now()));
+        let intro = Some(intro::Intro::new(now));
         if settings::first_run() {
+            let winter = Settings::default().winter_theme;
+            theme::set_winter(winter);
             let (flow, task) = FirstRun::new();
-            (App { screen: Screen::FirstRun(flow), backdrop, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro }, task.map(Message::FirstRun))
+            (App { screen: Screen::FirstRun(flow), backdrop, backdrop_winter, winter_anim: Self::winter_animation(winter), winter_now: now, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro }, task.map(Message::FirstRun))
         } else {
             let said = Settings::load();
+            let winter = said.winter_theme;
+            theme::set_winter(winter);
             let (mut main, task) = Main::new(Words::new(said.lang), said);
             let launched = main.launched();
-            (App { screen: Screen::Main(main), backdrop, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro }, Task::batch([task, launched]).map(Message::Main))
+            (App { screen: Screen::Main(main), backdrop, backdrop_winter, winter_anim: Self::winter_animation(winter), winter_now: now, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro }, Task::batch([task, launched]).map(Message::Main))
         }
     }
 
@@ -438,6 +456,11 @@ impl App {
                 if let first_run::Done::Finished(mut said) = done {
                     said.news_channels = settings::channels_for(said.lang, std::mem::take(&mut said.news_channels));
                     let _ = said.save();
+                    let winter = said.winter_theme;
+                    let now = std::time::Instant::now();
+                    self.winter_now = now;
+                    self.winter_anim = Self::winter_animation(winter);
+                    theme::set_winter(winter);
                     let (mut main, task) = Main::new(Words::new(said.lang), said);
                     let launched = main.launched();
                     self.intro = Some(intro::Intro::new(std::time::Instant::now()));
@@ -452,8 +475,19 @@ impl App {
                     return Task::none();
                 };
                 let task = main.update(inner).map(Message::Main);
+                let wanted = main.settings.winter_theme;
+                if wanted != self.winter_anim.value() {
+                    let now = std::time::Instant::now();
+                    self.winter_now = now;
+                    self.winter_anim.go_mut(wanted, now);
+                }
                 self.keep_tray();
                 task
+            }
+            Message::ThemeTick(now) => {
+                self.winter_now = self.winter_now.max(now);
+                theme::set_winter_t(self.winter_anim.interpolate(0.0, 1.0, self.winter_now));
+                Task::none()
             }
             Message::Opened(size) => {
                 self.viewport = size;
@@ -593,6 +627,8 @@ impl App {
         if self.hidden {
             return iced::widget::Space::new().width(iced::Length::Fill).height(iced::Length::Fill).into();
         }
+        let wt = self.winter_anim.interpolate(0.0, 1.0, self.winter_now);
+        theme::set_winter_t(wt);
         let from = std::time::Instant::now();
         let front: Element<'_, Message> = match &self.screen {
             Screen::FirstRun(flow) => flow.view().map(Message::FirstRun),
@@ -616,7 +652,28 @@ impl App {
             }
             None => iced::widget::Space::new().width(Length::Fill).height(Length::Fill).into(),
         };
-        ui::scaled(stack![ui::backdrop(&self.backdrop), front, intro]
+        let snow = wt > 0.005
+            && !self.hidden
+            && match &self.screen {
+                Screen::FirstRun(_) => self.focused,
+                Screen::Main(main) => main.snow_active(self.focused),
+            };
+        let snow_layer: Element<'_, Message> = if wt > 0.005 {
+            ui::snowfall(snow, wt)
+        } else {
+            iced::widget::Space::new().width(Length::Fill).height(Length::Fill).into()
+        };
+        let backdrop_layer: Element<'_, Message> = if wt <= 0.001 {
+            ui::backdrop(&self.backdrop)
+        } else if wt >= 0.999 {
+            ui::backdrop(&self.backdrop_winter)
+        } else {
+            stack![ui::backdrop(&self.backdrop), ui::backdrop_faded(&self.backdrop_winter, wt)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+        ui::scaled(stack![backdrop_layer, snow_layer, front, intro]
             .width(Length::Fill)
             .height(Length::Fill), self.scale_factor()).into()
     }
@@ -643,7 +700,12 @@ impl App {
             (Some(_), false) => iced::window::frames().map(Message::IntroTick),
             _ => Subscription::none(),
         };
-        Subscription::batch([screen, window, closing, tray, intro, Subscription::run(instance::events).map(Message::Instance)])
+        let theme_tick = if !self.hidden && self.winter_anim.is_animating(self.winter_now) {
+            iced::window::frames().map(Message::ThemeTick)
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([screen, window, closing, tray, intro, theme_tick, Subscription::run(instance::events).map(Message::Instance)])
     }
 
     fn keep_tray(&mut self) {
@@ -696,7 +758,8 @@ mod workspace_tests {
         let mut main = Main::staged(Words::new(lang::Lang::Ru), Settings::default(), library::Library::default(), None);
         main.library = None;
         let mut app = App {
-            screen: Screen::Main(main), backdrop: ui::backdrop_handle(), viewport: WINDOW,
+            screen: Screen::Main(main), backdrop: ui::backdrop_handle(), backdrop_winter: ui::backdrop_handle(),
+            winter_anim: App::winter_animation(false), winter_now: start, viewport: WINDOW,
             monitor: None, opened: false, tray: None, hidden: false, focused: true,
             intro: Some(intro::Intro::new(start)),
         };
@@ -722,7 +785,8 @@ mod workspace_tests {
         let _restore = Restore(ui::auto_scale());
         ui::set_auto_scale(100);
         let main = Main::staged(Words::new(lang::Lang::En), Settings::default(), library::Library::default(), None);
-        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None };
+        let blank = image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+        let mut app = App { screen: Screen::Main(main), backdrop: blank.clone(), backdrop_winter: blank, winter_anim: App::winter_animation(false), winter_now: std::time::Instant::now(), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None };
         let _ = app.update(Message::Monitor(Some(Size::new(1920.0, 1080.0))));
         for window in [Size::new(1512.0, 840.0), Size::new(1920.0, 1080.0), Size::new(2560.0, 1440.0), WINDOW] {
             for _ in 0..3 {
@@ -762,7 +826,8 @@ mod workspace_tests {
         let _restore = Restore(ui::auto_scale());
         ui::set_auto_scale(100);
         let main = Main::staged(Words::new(lang::Lang::En), Settings::default(), library::Library::default(), None);
-        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: false, intro: None };
+        let blank = image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+        let mut app = App { screen: Screen::Main(main), backdrop: blank.clone(), backdrop_winter: blank, winter_anim: App::winter_animation(false), winter_now: std::time::Instant::now(), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: false, intro: None };
         let _ = app.update(Message::Monitor(Some(Size::new(2560.0, 1440.0))));
         assert_eq!(app.scale_factor(), 1.2, "the first measurement counts even before the window is in front");
         let _ = app.update(Message::Monitor(Some(Size::new(1280.0, 720.0))));
@@ -819,7 +884,8 @@ mod workspace_tests {
         let said = Settings { close_to_tray: false, ..Settings::default() };
         let main = Main::staged(Words::new(lang::Lang::Ru), said, library::Library::default(), None);
         let size = Size::new(1512.0, 840.0);
-        let mut app = App { screen: Screen::Main(main), backdrop: image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None };
+        let blank = image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+        let mut app = App { screen: Screen::Main(main), backdrop: blank.clone(), backdrop_winter: blank, winter_anim: App::winter_animation(false), winter_now: std::time::Instant::now(), viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None };
         for _ in 0..4 {
             let _ = app.update(Message::Opened(size));
             let _ = app.update(Message::Viewport(size));

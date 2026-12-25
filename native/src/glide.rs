@@ -184,9 +184,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Glide<'_, Message> {
                 return;
             }
             iced::Event::Window(iced::window::Event::RedrawRequested(now)) => {
-                let dt = state.last.map_or(1.0 / 60.0, |last| now.saturating_duration_since(last).as_secs_f32()).min(0.05);
-                state.last = Some(*now);
                 if state.pending.abs() > 0.25 {
+                    let dt = crate::ui::elapsed(&mut state.last, *now);
                     let step = eased(state.pending, dt);
                     state.pending -= step;
                     self.scroll(tree, layout, renderer, step);

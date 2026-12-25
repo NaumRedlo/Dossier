@@ -4,7 +4,7 @@ mod pictures;
 mod billing;
 mod video_control;
 mod settings_preview;
-use pictures::{cover_pixels, picture_limits, read_picture};
+use crate::ui::media::{cover_pixels, picture_limits, read_picture};
 
 mod video_view;
 const VIDEO_THUMB: (u32, u32) = (96, 54);
@@ -75,7 +75,9 @@ const THUMB: (u32, u32) = (176, 100);
 const POOL_COVER: (u32, u32) = (768, 432);
 const DESK_ROW_COVER: (u32, u32) = (256, 144);
 const THUMB_CACHE_BYTES: usize = 96 * 1024 * 1024;
-const NEWS_PICTURE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const SCENE_CACHE_BYTES: usize = 24 * 1024 * 1024;
+const NEWS_PICTURE_CACHE_BYTES: usize = 80 * 1024 * 1024;
+const IDLE_PICTURE_CACHE_BYTES: usize = 24 * 1024 * 1024;
 const MOVING_CACHE_LIMIT: usize = 8;
 const PICTURE_HELD_FOR: Duration = Duration::from_secs(10);
 const PICTURES_SEEN_MOST: usize = 4096;
@@ -107,7 +109,6 @@ pub enum Message {
     NewsPosts(String, Result<Vec<crate::news::Post>, String>),
     NewsPicture(String, Option<image::Handle>),
     NewsMoving(String, Moving),
-    PicturesMove,
     NewsFrost(String, crate::community_screen::Frost),
     LiveArrive,
     CommunityArrived(Result<crate::community::wire::Community, crate::bot::Refused>),
@@ -142,7 +143,7 @@ pub enum Message {
     Worked((Instant, crate::worker::Step)),
     FarmHeard(Option<crate::bot::Farm>),
     UpdateTick,
-    UpdateChecked(Result<Option<crate::updates::Release>, String>),
+    UpdateChecked(Result<crate::updates::Channels, String>),
     UpdateGot(crate::updates::Step),
     UpdateIdle,
     NewsTick,
@@ -186,6 +187,7 @@ pub enum Message {
     Sized(u64, u64, u64),
     Stored(prefs::Storage),
     Ffmpeg(Option<String>),
+    FfmpegInstall(crate::ffmpeg::Step),
     Adopted(Vec<videos::Video>),
     ToastLink(u64),
     ShowError(u64),
@@ -348,6 +350,7 @@ pub enum Tab {
 pub enum Pairing {
     Idle,
     Asking,
+    Opening,
     Waiting { code: String },
     Linking { code: String, link: String },
     Unavailable,
@@ -524,6 +527,7 @@ pub struct Main {
     thumb_order: VecDeque<String>,
     thumb_bytes: usize,
     pub scenes: HashMap<String, image::Handle>,
+    scene_order: VecDeque<String>,
     pub auto_fetched: std::collections::HashSet<String>,
     pub auto_fetch_quiet: bool,
     pub missed: maps::Missed,
@@ -598,7 +602,7 @@ pub struct Main {
     pub resting: Animation<bool>,
     rest_waiting: bool,
     last_input: Instant,
-    input_pointer: Option<Point>,
+    input_pointer: ui::activity::Pointer,
     pub widened: Animation<bool>,
     pub scrubbing: Option<f32>,
     pub controls: Animation<bool>,
@@ -660,6 +664,7 @@ pub struct Main {
     pub sizes: (u64, u64, u64),
     pub storage: prefs::Storage,
     pub ffmpeg_version: Option<String>,
+    pub ffmpeg_install: crate::first_run::Fetch,
     pub retype: Animation<bool>,
     pub menu_open: Animation<bool>,
     pub billing: crate::billing::State,
@@ -739,6 +744,7 @@ pub struct Main {
     pub news_pictures: HashMap<String, image::Handle>,
     news_picture_order: VecDeque<String>,
     news_picture_bytes: usize,
+    community_closing: bool,
     kept_pictures: KeptPictures,
     pictures_seen: std::cell::RefCell<crate::community_screen::Seen>,
     picture_sides: HashMap<String, u32>,
@@ -872,6 +878,7 @@ impl Main {
             thumb_order: VecDeque::new(),
             thumb_bytes: 0,
             scenes: HashMap::new(),
+            scene_order: VecDeque::new(),
             auto_fetched: std::collections::HashSet::new(),
             auto_fetch_quiet: false,
             missed: maps::Missed::default(),
@@ -946,7 +953,7 @@ impl Main {
             resting: Animation::new(false).duration(REST_FADE).easing(Easing::EaseInOutCubic),
             rest_waiting: false,
             last_input: Instant::now(),
-            input_pointer: None,
+            input_pointer: Default::default(),
             widened: Animation::new(false).duration(WIDEN).easing(crate::motion::CURVE),
             scrubbing: None,
             controls: Animation::new(true).duration(CONTROLS_FADE).easing(crate::motion::CURVE),
@@ -1008,6 +1015,7 @@ impl Main {
             sizes: (0, 0, 0),
             storage: prefs::Storage::default(),
             ffmpeg_version: None,
+            ffmpeg_install: crate::first_run::Fetch::Idle,
             retype: Animation::new(true),
             menu_open: Animation::new(false).duration(MENU_OPEN).easing(crate::motion::CURVE),
             billing: crate::billing::State::new(billing_email, billing_currency),
@@ -1091,6 +1099,7 @@ impl Main {
             news_pictures: HashMap::new(),
             news_picture_order: VecDeque::new(),
             news_picture_bytes: 0,
+            community_closing: false,
             kept_pictures: KeptPictures::default(),
             pictures_seen: std::cell::RefCell::new(crate::community_screen::Seen::default()),
             picture_sides: HashMap::new(),
@@ -1553,8 +1562,7 @@ impl Main {
             return Task::none();
         }
         self.update = UpdateState::Checking;
-        let preview = self.settings.preview_updates;
-        ui::in_thread(move || crate::updates::check_channel(preview)).map(Message::UpdateChecked)
+        ui::in_thread(crate::updates::check_channels).map(Message::UpdateChecked)
     }
 
     fn get_update(&mut self, wanted: bool) -> Task<Message> {
@@ -1624,6 +1632,7 @@ impl Main {
         crate::sources::stage();
         let (mut made, _) = Main::new(words, settings);
         made.gallery = true;
+        made.backdrops.snapshot = true;
         made.ffmpeg = Some(PathBuf::from("ffmpeg"));
         made.library = Some(library);
         made.chosen = chosen;
@@ -1635,7 +1644,11 @@ impl Main {
     }
 
     pub fn moving(&self) -> bool {
-        self.stirring() || (!self.resting.value() && self.glowing())
+        self.stirring() || self.ambient_motion()
+    }
+
+    fn ambient_motion(&self) -> bool {
+        !self.resting.value() && self.glowing()
     }
 
     pub fn stirring(&self) -> bool {
@@ -1716,9 +1729,6 @@ impl Main {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut parts = vec![iced::event::listen_with(|event, status, id| {
-            if let iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) = event {
-                return Some(Message::PointerActivity(position));
-            }
             let active = matches!(event,
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_) | iced::mouse::Event::ButtonReleased(_) | iced::mouse::Event::WheelScrolled { .. })
                 | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. } | iced::keyboard::Event::KeyReleased { .. })
@@ -1775,6 +1785,7 @@ impl Main {
         };
             if active { Some(Message::UserInput(action.map(Box::new))) } else { action }
         })];
+        parts.push(self.input_pointer.wakeups().map(|_| Message::UserInput(None)));
         if !self.settings.token.is_empty() && !self.gallery {
             if self.billing.waiting() {
                 parts.push(iced::time::every(crate::billing::EVERY).map(|_| Message::Billing(crate::billing::Message::Poll)));
@@ -1786,9 +1797,6 @@ impl Main {
             if self.witness_delivery.pending() > 0 {
                 parts.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::WitnessDeliveryTick));
             }
-        }
-        if !self.moving_pictures.is_empty() && !self.gallery && !self.hidden && !self.minimized && self.away.is_none() && self.overlay == Overlay::Community {
-            parts.push(iced::time::every(MOVING_EVERY).map(|_| Message::PicturesMove));
         }
         if self.overlay == Overlay::Community && (crate::mapper_faces::waiting() || self.community_section == crate::community_screen::Section::Duels) {
             let interval = if crate::mapper_faces::waiting() { Duration::from_millis(300) } else { Duration::from_secs(2) };
@@ -1863,8 +1871,9 @@ impl Main {
         if matches!(self.update, UpdateState::Ready { .. }) && (self.update_wanted || self.settings.quiet_updates) {
             parts.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::UpdateIdle));
         }
-        let moving = self.moving();
-        if self.stirring() || (self.resting.value() && self.reel.running() && !self.reel_held()) {
+        let stirring = self.stirring();
+        let moving = stirring || self.ambient_motion();
+        if stirring || (self.resting.value() && self.reel.running() && !self.reel_held()) {
             parts.push(window::frames().map(Message::Tick));
         } else if moving {
             parts.push(iced::time::every(GLOW_EVERY).map(Message::Tick));
@@ -2621,6 +2630,10 @@ impl Main {
                     crate::links::open(&url);
                     Task::none()
                 }
+                Effect::OpenMap(id) => {
+                    crate::links::open(&format!("https://osu.ppy.sh/b/{id}"));
+                    Task::none()
+                }
                 Effect::Invite(player, client) => ui::in_thread(move || {
                     let said = if offline { Err("offline".to_owned()) } else { crate::duels::invite(&account, player, client, &crate::duels::key()).map_err(|why| why.to_string()) };
                     D::Answered(said)
@@ -2919,14 +2932,17 @@ impl Main {
         }
         let named = |name: &'static str, (count, bytes): (usize, usize)| (name, count, bytes);
         let catalog = self.community.as_ref();
-        vec![
+        let mut weights = vec![
             named("thumbs", pictures(self.thumbs.values())),
             named("news_pictures", pictures(self.news_pictures.values())),
-            named("moving", (self.moving_pictures.len(), self.moving_pictures.values().map(|moving| pictures(moving.frames.iter()).1).sum())),
+            // The news shelf already accounts for the shared first frame.
+            named("moving", (self.moving_pictures.len(), self.moving_pictures.values().map(|moving| pictures(moving.frames.iter().skip(1)).1).sum())),
             named("frosts", (self.news_frosts.len(), self.news_frosts.values().map(|frost| frost.pixels.len()).sum())),
             named("scenes", pictures(self.scenes.values())),
             named("banners", pictures(self.banners.values())),
-            named("cover_frames", (self.cover_frames.borrow().len(), self.cover_frames.borrow().values().map(crate::film::Frame::bytes).sum())),
+            // Frame::of_handle shares the RGBA allocation with banners/thumbnail art.
+            named("cover_frames", (self.cover_frames.borrow().len(), 0)),
+            named("profile_backdrops", self.backdrops.usage()),
             named("skin_scenes", pictures(self.skin_scenes.values())),
             named("skin_faces", pictures(self.skin_faces.values())),
             named("chat_faces", pictures(self.chat_faces.values())),
@@ -2942,7 +2958,9 @@ impl Main {
             named("people", (catalog.map_or(0, |catalog| catalog.people.len()), 0)),
             named("replays", (self.entries().len(), 0)),
             named("videos", (self.store.videos.len(), 0)),
-        ]
+        ];
+        weights.extend(crate::crops::usage());
+        weights
     }
 
     pub(super) fn cover_shown(&self, hash: &str) -> f32 {
@@ -2951,6 +2969,25 @@ impl Main {
 
     pub(super) fn scene_shown(&self, hash: &str) -> f32 {
         if self.gallery { 1.0 } else { self.thumb_pictures.shown_of(&scene_fade_key(hash), self.now) }
+    }
+
+    fn cache_scene(&mut self, hash: &str, handle: image::Handle) {
+        self.scene_order.retain(|known| known != hash);
+        self.scene_order.push_back(hash.to_owned());
+        self.scenes.insert(hash.to_owned(), handle);
+        // Portrait backgrounds can be several times larger. Never evict the
+        // selected map when a previous decode finishes out of order.
+        let mut bytes: usize = self.scenes.values().map(image_bytes).sum();
+        let selected = self.chosen_entry().map(|entry| entry.map_hash.clone());
+        while self.scenes.len() > 12 || bytes > SCENE_CACHE_BYTES {
+            let Some(index) = self.scene_order.iter().position(|key| {
+                key != hash && selected.as_ref() != Some(key)
+            }) else { break };
+            let Some(key) = self.scene_order.remove(index) else { break };
+            if let Some(old) = self.scenes.remove(&key) {
+                bytes = bytes.saturating_sub(image_bytes(&old));
+            }
+        }
     }
 
     fn cache_thumb(&mut self, hash: String, handle: image::Handle) {
@@ -2986,17 +3023,28 @@ impl Main {
         }
     }
 
-    fn thumbs_task(&self) -> Task<Message> {
-        let wanted: Vec<(String, PathBuf)> = {
-            let mut seen = std::collections::HashSet::new();
-            self.entries()
-                .iter()
-                .filter_map(|e| {
-                    let bg = e.map.as_ref()?.background.clone()?;
-                    seen.insert(e.map_hash.clone()).then(|| (e.map_hash.clone(), bg))
-                })
-                .collect()
-        };
+    // The carousel streams sharp banners as its viewport moves. Only warm
+    // nearby rows and recent notices. Videos and pools load their own art.
+    fn initial_thumbs(&self) -> Vec<(String, PathBuf)> {
+        let mut wanted = self.near_banners();
+        wanted.retain(|(hash, _)| !self.banners.contains_key(hash) && !self.thumbs.contains_key(hash));
+        wanted.truncate(select::BANNERS_AT_ONCE * 2);
+        for notice in self.notices.notices.iter().take(12) {
+            let hash = &notice.map_hash;
+            if hash.is_empty() || self.thumbs.contains_key(hash) || wanted.iter().any(|(known, _)| known == hash) {
+                continue;
+            }
+            if let Some(path) = self.background_for(hash) {
+                wanted.push((hash.clone(), path));
+            }
+        }
+        wanted
+    }
+
+    fn thumbs_task(&mut self) -> Task<Message> {
+        self.banners_waiting = true;
+        let wanted = self.initial_thumbs();
+        if wanted.is_empty() { return Task::none(); }
         ui::streamed(move |push| {
             for (hash, path) in wanted {
                 if let Some(handle) = decoded(&path, THUMB.0, Some(THUMB)) {
@@ -3059,6 +3107,7 @@ impl Main {
             return;
         }
         self.away = Some(now);
+        self.trim_inactive_pictures(now);
         self.rest_live(true);
         if let Some((_, live)) = &self.reel.now {
             live.control.pause(true);
@@ -3070,6 +3119,7 @@ impl Main {
     }
 
     fn wake(&mut self, now: Instant) {
+        if self.rest_waiting || self.resting.value() { self.input_pointer.disarm(); }
         self.last_input = now;
         self.rest_waiting = false;
         if self.resting.value() {
@@ -3104,7 +3154,8 @@ impl Main {
         if self.resting.value() || self.rest_waiting {
             return second;
         }
-        let left = REST_AFTER.saturating_sub(now.saturating_duration_since(self.last_input));
+        let latest = self.input_pointer.latest().map_or(self.last_input, |at| at.max(self.last_input));
+        let left = REST_AFTER.saturating_sub(now.saturating_duration_since(latest));
         Duration::from_secs(left.as_secs() + 1).max(second)
     }
 
@@ -3137,7 +3188,10 @@ impl Main {
         }
         if !self.can_rest() {
             self.wake(now);
-        } else if !self.resting.value() && !self.rest_waiting && self.away.is_none() && now.saturating_duration_since(self.last_input) >= REST_AFTER {
+        } else if !self.resting.value() && !self.rest_waiting && self.away.is_none()
+            && now.saturating_duration_since(self.last_input) >= REST_AFTER
+            && self.input_pointer.arm_if_idle(now, REST_AFTER)
+        {
             self.rest_waiting = true;
             let task = self.reel_next();
             if !self.reel.running() { self.begin_rest(now); }
@@ -3169,6 +3223,7 @@ impl Main {
         if let Some(live) = &self.live { live.control.suspend(minimized); }
         if let Some((_, live)) = &self.reel.now { live.control.suspend(minimized); }
         if minimized {
+            self.trim_inactive_pictures(Instant::now());
             self.resume_player = self.player.as_ref().and_then(|player| {
                 (!player.borrow().paused).then(|| std::rc::Rc::downgrade(player))
             });
@@ -3192,6 +3247,31 @@ impl Main {
         if matches!(message, Message::PreviewPulse | Message::PreviewPicture(..)) {
             return self.handle(message);
         }
+        let task = self.update_screen(message);
+        match self.cover_job() {
+            Some(work) => Task::batch([task, ui::in_thread(work)]),
+            None => task,
+        }
+    }
+
+    fn cover_job(&mut self) -> Option<impl FnOnce() -> Message + Send + 'static> {
+        let work = self.backdrops.next()?;
+        Some(move || {
+            let (key, picture) = work();
+            Message::CoverReady(key, picture)
+        })
+    }
+
+    /// Animation probes run the same cover work as the app. Discard all other
+    /// effects, in particular network access to refresh the staged account.
+    pub fn animate_staged(&mut self, message: Message) -> Option<impl FnOnce() -> Message + Send + 'static> {
+        assert!(self.gallery);
+        self.backdrops.snapshot = false;
+        let _ = self.update_screen(message);
+        self.cover_job()
+    }
+
+    fn update_screen(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         if !self.preview_open() && self.sample.active() {
             self.sample.clear();
@@ -3207,13 +3287,6 @@ impl Main {
                 Task::batch([task, ui::in_thread(move || Message::ScoreStars(key, key.measure()))])
             } else { task }
         } else { task };
-        let task = match self.backdrops.next() {
-            Some(work) => Task::batch([task, ui::in_thread(move || {
-                let (key, picture) = work();
-                Message::CoverReady(key, picture)
-            })]),
-            None => task,
-        };
         let task = match self.missed_pictures_task() {
             Some(missed) => Task::batch([task, missed]),
             None => task,
@@ -3278,10 +3351,10 @@ impl Main {
             }
             Message::Minimized(None) => Task::none(),
             Message::PointerActivity(position) => {
-                if self.input_pointer != Some(position) {
-                    self.input_pointer = Some(position);
+                let now = Instant::now();
+                if self.input_pointer.moved(position, now) {
                     crate::updates::touched();
-                    self.wake(Instant::now());
+                    self.wake(now);
                 }
                 Task::none()
             }
@@ -3365,8 +3438,7 @@ impl Main {
                 self.hover_bounds = None;
                 self.hover_since = None;
                 self.lifts.clear();
-                let entries = self.entries().to_vec();
-                self.store.marry(&entries);
+                self.store.marry(self.library.as_ref().map_or(&[], |library| &library.entries));
                 let hushed = std::mem::take(&mut self.hush_next);
                 let own = self.community.as_ref().and_then(|catalog| catalog.people.iter().find(|p| p.you)).map(|you| you.name.to_lowercase());
                 let played = !hushed && !self.settings.token.is_empty() && fresh.iter().any(|e| own.as_ref().is_none_or(|own| e.player.to_lowercase() == *own));
@@ -3402,8 +3474,7 @@ impl Main {
                 self.picked.clear();
                 self.pick_anchor = None;
                 self.now_unix = unix_now();
-                let entries = self.entries().to_vec();
-                self.store.marry(&entries);
+                self.store.marry(self.library.as_ref().map_or(&[], |library| &library.entries));
                 if !self.index_background {
                     self.enter = Animation::new(false).duration(ENTER).easing(crate::motion::CURVE).go(true, Instant::now());
                 }
@@ -3432,11 +3503,7 @@ impl Main {
                     if !self.scenes.contains_key(&hash) {
                         self.thumb_pictures.came(&scene_fade_key(&hash), Instant::now());
                     }
-                    if self.scenes.len() > 24 {
-                        let shown = self.chosen_entry().map(|entry| entry.map_hash.clone());
-                        self.scenes.retain(|held, _| shown.as_ref() == Some(held));
-                    }
-                    self.scenes.insert(hash.clone(), handle);
+                    self.cache_scene(&hash, handle);
                 }
                 if self.swap_waits && self.chosen_entry().is_some_and(|e| e.map_hash == hash) {
                     self.swap_waits = false;
@@ -3718,7 +3785,7 @@ impl Main {
                     self.share_open = false;
                 } else if self.error_shown.is_some() && self.error_fade.value() {
                     self.error_fade.go_mut(false, Instant::now());
-                } else if matches!(self.pairing, Pairing::Asking | Pairing::Waiting { .. } | Pairing::Linking { .. } | Pairing::Unavailable) {
+                } else if matches!(self.pairing, Pairing::Asking | Pairing::Opening | Pairing::Waiting { .. } | Pairing::Linking { .. } | Pairing::Unavailable) {
                     self.pairing = Pairing::Idle;
                 } else if self.skin_delete.is_some() {
                     return self.prefs(prefs::Message::KeepSkin);
@@ -3913,6 +3980,19 @@ impl Main {
                 self.storage = storage;
                 Task::none()
             }
+            Message::FfmpegInstall(step) => {
+                use crate::first_run::Fetch;
+                match step {
+                    crate::ffmpeg::Step::Done(path) => {
+                        self.ffmpeg_install = Fetch::Idle;
+                        self.ffmpeg = Some(path.clone());
+                        return ui::in_thread(move || Message::Ffmpeg(crate::checks::ffmpeg_version(&path)));
+                    }
+                    crate::ffmpeg::Step::Failed(why) => self.ffmpeg_install = Fetch::Failed(why),
+                    step => self.ffmpeg_install = Fetch::Going(step),
+                }
+                Task::none()
+            }
             Message::Ffmpeg(version) => {
                 self.ffmpeg_version = version;
                 Task::none()
@@ -3970,8 +4050,7 @@ impl Main {
                 for video in found {
                     self.add_video(video);
                 }
-                let entries = self.entries().to_vec();
-                self.store.marry(&entries);
+                self.store.marry(self.library.as_ref().map_or(&[], |library| &library.entries));
                 Task::none()
             }
             Message::OpenVideo(..)
@@ -4036,7 +4115,11 @@ impl Main {
             }
             Message::SoakRest => Task::none(),
             Message::SoakWeigh(seconds, turn) => {
-                eprintln!("{}", crate::soak::line(seconds, turn, &self.weigh()));
+                let line = crate::soak::line(seconds, turn, &self.weigh());
+                match crate::soak::memory::bytes() {
+                    Some(bytes) => eprintln!("{line} {}_kib={}", crate::soak::memory::COUNTER, bytes / 1024),
+                    None => eprintln!("{line}"),
+                }
                 Task::none()
             }
             Message::SoakOver => iced::exit(),
@@ -4219,6 +4302,11 @@ impl Main {
                 self.prefs_menu = None;
                 let now = Instant::now();
                 if overlay != self.overlay {
+                    if overlay == Overlay::Community {
+                        self.community_closing = false;
+                    } else if self.overlay == Overlay::Community {
+                        self.community_closing = true;
+                    }
                     self.requested_clip = None;
                     self.feed_offset = 0.0;
                     self.people_offset = 0.0;
@@ -4535,20 +4623,13 @@ impl Main {
                         self.community_board = board;
                         self.enter_section(crate::community_screen::Section::Boards, now);
                     }
+                    C::PrepareProfile(at) => {
+                        self.prepare_profile(at);
+                        return Task::none();
+                    }
                     C::Person(Some(at)) => {
                         crate::frames::mark("profile", now, "open");
-                        if matches!(self.community_reading, Some(crate::community_screen::Reading::Title { .. })) {
-                            // Replace the holder grid instead of drawing two modal transitions together.
-                            self.community_reading = None;
-                            self.read_fade = Animation::new(false);
-                            self.read_over_person = false;
-                        } else if self.community_reading.is_some() && self.read_fade.value() {
-                            self.read_fade.go_mut(false, now);
-                        }
-                        self.community_person = Some(at);
-                        self.panel_from = self.community_tap;
-                        self.person_from = self.community_tap;
-                        self.person_fade = Animation::new(false).duration(PANEL_SHOW).easing(crate::motion::CURVE).go(true, now);
+                        self.open_profile_panel(at, now);
                         return self.person_task(at);
                     }
                     C::Person(None) => {
@@ -4764,42 +4845,28 @@ impl Main {
                 }
             }
             Message::NewsMoving(url, moving) => {
-                if !self.moving_pictures.contains_key(&url) {
-                    self.moving_order.push_back(url.clone());
-                }
-                self.moving_pictures.insert(url, moving);
-                while self.moving_pictures.len() > MOVING_CACHE_LIMIT {
-                    let Some(oldest) = self.moving_order.pop_front() else { break; };
-                    self.moving_pictures.remove(&oldest);
-                }
-                Task::none()
-            }
-            Message::PicturesMove => {
-                let now = moving_clock();
-                let mut changed = Vec::new();
-                for (url, moving) in &mut self.moving_pictures {
-                    let at = moving.at(now);
-                    if at != moving.shown {
-                        moving.shown = at;
-                        changed.push((url.clone(), moving.frames[at].clone()));
+                if let Some(still) = moving.frames.first().cloned() {
+                    if !self.moving_pictures.contains_key(&url) {
+                        self.moving_order.push_back(url.clone());
                     }
-                }
-                for (url, handle) in changed {
-                    self.cache_news_picture(url, handle);
+                    self.moving_pictures.insert(url.clone(), moving);
+                    while self.moving_pictures.len() > MOVING_CACHE_LIMIT {
+                        let Some(oldest) = self.moving_order.pop_front() else { break; };
+                        self.moving_pictures.remove(&oldest);
+                    }
+                    self.picture_arrived(url, still);
                 }
                 Task::none()
             }
             Message::NewsPicture(url, handle) => {
-                match handle {
-                    Some(handle) => {
-                        self.news_picture_failures.remove(&url);
-                        self.feed_pictures.came(&url, Instant::now());
-                        self.cache_news_picture(url, handle);
+                if let Some(handle) = handle {
+                    if self.moving_pictures.remove(&url).is_some() {
+                        self.moving_order.retain(|known| known != &url);
                     }
-                    None => {
-                        self.news_picture_failures.insert(url.clone(), Instant::now());
-                        self.feed_pictures.lost(&url, Instant::now());
-                    }
+                    self.picture_arrived(url, handle);
+                } else {
+                    self.news_picture_failures.insert(url.clone(), Instant::now());
+                    self.feed_pictures.lost(&url, Instant::now());
                 }
                 Task::none()
             }
@@ -5684,6 +5751,12 @@ impl Main {
                 if self.overlay_leaving.is_some() && !self.overlay_swap.is_animating(now) {
                     self.overlay_leaving = None;
                 }
+                if self.community_closing && !self.overlay_fade.is_animating(now) && !self.overlay_swap.is_animating(now) {
+                    self.community_closing = false;
+                    if self.overlay != Overlay::Community {
+                        self.trim_inactive_pictures(now);
+                    }
+                }
                 if self.lang_swap && !self.overlay_fade.value() && !self.overlay_fade.is_animating(now) {
                     self.lang_swap = false;
                     self.overlay_fade = Animation::new(false).duration(LANG_FADE).easing(crate::motion::CURVE).go(true, now);
@@ -5736,11 +5809,12 @@ impl Main {
                 Task::none()
             }
             Message::UpdateTick => self.check_update(),
-            Message::UpdateChecked(Ok(Some(release))) => {
-                if matches!(&self.update, UpdateState::Getting { release: known, .. } | UpdateState::Ready { release: known, .. } if known.version == release.version) {
+            Message::UpdateChecked(Ok(channels)) => {
+                if !matches!(self.update, UpdateState::Checking) {
                     return Task::none();
                 }
-                self.update = UpdateState::Found(release.clone());
+                self.update = channels.status(self.settings.preview_updates, crate::clock::now());
+                let UpdateState::Found(release) = self.update.clone() else { return Task::none() };
                 if self.settings.quiet_updates || self.update_wanted {
                     return self.get_update(false);
                 }
@@ -5749,10 +5823,6 @@ impl Main {
                     let detail = if release.pre { format!("Dossier {}  {}", release.version, self.words.t("prerelease")) } else { format!("Dossier {}", release.version) };
                     self.announce(notices::Mark::Plain, self.words.t("update-out"), detail, String::new(), String::new(), notices::Link::Update);
                 }
-                Task::none()
-            }
-            Message::UpdateChecked(Ok(None)) => {
-                self.update = UpdateState::Latest { at: crate::clock::now() };
                 Task::none()
             }
             Message::UpdateChecked(Err(why)) => {
@@ -6205,11 +6275,12 @@ impl Main {
         let scene = self.chosen_entry().and_then(|entry| self.scenes.get(&entry.map_hash)).and_then(ui::scene_top);
         match scene.filter(|_| behind > 0.001) {
             Some(top) => {
-                let shaded = ui::over_in_light(top, theme::GROUND, dim_at(0.14));
-                let veiled = ui::over_in_light(shaded, theme::GROUND, theme::GROUND_VEIL.a * self.ground_fade.interpolate(0.0, 1.0, self.now));
-                ui::over_in_light(ui::BACKDROP_TOP, veiled, behind)
+                let ground = theme::ground();
+                let shaded = ui::over_in_light(top, ground, dim_at(0.14));
+                let veiled = ui::over_in_light(shaded, ground, theme::GROUND_VEIL.a * self.ground_fade.interpolate(0.0, 1.0, self.now));
+                ui::over_in_light(ui::backdrop_top(), veiled, behind)
             }
-            None => ui::BACKDROP_TOP,
+            None => ui::backdrop_top(),
         }
     }
 
@@ -6232,7 +6303,7 @@ impl Main {
 
     fn own_cover_layer(&self, sheet: f32) -> Element<'_, Message> {
         let k = self.own_cover_fade.interpolate(0.0, 1.0, self.now) * sheet;
-        match self.own_cover().filter(|_| k > 0.001).and_then(|cover| crate::dossier::window_backdrop(&self.backdrops, self.gallery, cover, self.width)) {
+        match self.own_cover().filter(|_| k > 0.001).and_then(|cover| crate::dossier::window_backdrop(&self.backdrops, cover, self.width)) {
             Some(picture) => image(picture).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).opacity(k).into(),
             None => Space::new().width(Length::Fill).height(Length::Fill).into(),
         }
@@ -6261,6 +6332,15 @@ impl Main {
             .into();
         }
         ui::on_surface(surface, || self.select_body(k, s))
+    }
+
+    pub fn snow_active(&self, focused: bool) -> bool {
+        !self.gallery
+            && !self.hidden
+            && !self.minimized
+            && self.away.is_none()
+            && self.player.is_none()
+            && (!self.settings.pause_unfocused || focused)
     }
 
     fn community_allowed(&self) -> bool {
@@ -7257,7 +7337,38 @@ impl Main {
         self.pictures_task(wanted)
     }
 
+    fn prepare_profile(&self, at: usize) {
+        let Some(catalog) = &self.community else { return };
+        let Some(member) = catalog.people.get(at) else { return };
+        let person = self.people_dossiers.get(&member.id).map_or(member, |dossier| &dossier.person);
+        let card = self.shown_card.as_ref().filter(|_| member.you)
+            .or_else(|| self.people_cards.get(&member.name.to_lowercase()));
+        // A cancelled click must not fetch data, change selection or mark an image seen.
+        let pictures = crate::community_screen::Shelf::plain(&self.news_pictures);
+        if let Some(handle) = crate::dossier::profile_cover(pictures, catalog, person, card.map_or("", |c| c.cover_url.as_str())) {
+            self.backdrops.prepare_profile(handle, crate::community_screen::profile_width(self.width / COMMUNITY_SCALE));
+        }
+    }
+
+    pub(crate) fn open_profile_panel(&mut self, at: usize, now: Instant) {
+        // Also handles non-pointer navigation and images arriving during a press.
+        self.prepare_profile(at);
+        if matches!(self.community_reading, Some(crate::community_screen::Reading::Title { .. })) {
+            // Replace the holder grid instead of drawing two modal transitions together.
+            self.community_reading = None;
+            self.read_fade = Animation::new(false);
+            self.read_over_person = false;
+        } else if self.community_reading.is_some() && self.read_fade.value() {
+            self.read_fade.go_mut(false, now);
+        }
+        self.community_person = Some(at);
+        self.panel_from = self.community_tap;
+        self.person_from = self.community_tap;
+        self.person_fade = Animation::new(false).duration(PANEL_SHOW).easing(crate::motion::CURVE).go(true, now);
+    }
+
     fn person_task(&mut self, at: usize) -> Task<Message> {
+        if self.gallery { return Task::none(); }
         self.sync_dossiers();
         let Some(person) = self.community.as_ref().and_then(|catalog| catalog.people.get(at)).cloned() else {
             return Task::none();
@@ -7449,19 +7560,31 @@ impl Main {
                 (key.clone(), if self.feed_open.contains(key) { eased } else { 1.0 - eased })
             })
             .collect();
+        let section = self.section_leaving();
+        let person = self.community_person.filter(|_| self.person_fade.value() || self.person_fade.is_animating(self.now));
+        // The backdrop and the overlay each build a Ground. Only the overlay reads
+        // the open player's card, and a dismissed profile keeps its last index.
+        let (person_card, person_dossier, person_loading) = match person.filter(|_| person_only).and_then(|at| catalog.people.get(at)) {
+            Some(member) => {
+                let name = member.name.to_lowercase();
+                let loading = self.dossier_cache.loading(member.id) || self.people_asked.contains(&format!("card:{name}"));
+                (self.people_cards.get(&name), self.people_dossiers.get(&member.id), loading)
+            }
+            None => (None, None, false),
+        };
         crate::community_screen::Ground {
             words: &self.words,
             catalog,
             thumbs: &self.thumbs,
             section: self.community_section,
-            section_was: self.section_leaving().map(|(was, _)| was),
-            section_k: self.section_leaving().map_or(1.0, |(_, k)| k),
+            section_was: section.map(|(was, _)| was),
+            section_k: section.map_or(1.0, |(_, k)| k),
             board: self.community_board,
-            person: self.community_person.filter(|_| self.person_fade.value() || self.person_fade.is_animating(self.now)),
+            person,
             person_k: self.person_fade.interpolate(0.0, 1.0, self.now),
-            person_card: self.community_person.and_then(|at| self.community.as_ref()?.people.get(at)).and_then(|person| self.people_cards.get(&person.name.to_lowercase())),
-            person_dossier: self.community_person.and_then(|at| self.community.as_ref()?.people.get(at)).and_then(|person| self.people_dossiers.get(&person.id)),
-            person_loading: self.community_person.and_then(|at| self.community.as_ref()?.people.get(at)).is_some_and(|person| self.people_asked.contains(&format!("card:{}", person.name.to_lowercase())) || self.dossier_cache.loading(person.id)),
+            person_card,
+            person_dossier,
+            person_loading,
             now_unix: self.now_unix,
             news: &self.news,
             pictures: self.shelf(),
@@ -7602,6 +7725,7 @@ impl Main {
             storage: &self.storage,
             ffmpeg: self.ffmpeg_version.clone(),
             ffmpeg_found: self.ffmpeg.is_some(),
+            ffmpeg_install: &self.ffmpeg_install,
             account: self.account.as_ref(),
             badge: self.billing.badge(),
             avatar: self.avatar.as_ref(),
@@ -7858,6 +7982,12 @@ impl Main {
             P::MapBackdrop(on) => {
                 self.remember_mark("map-backdrop", on);
                 self.settings.map_backdrop = on;
+                keep(&self.settings);
+                Task::none()
+            }
+            P::WinterTheme(on) => {
+                self.remember_mark("winter-theme", on);
+                self.settings.winter_theme = on;
                 keep(&self.settings);
                 Task::none()
             }
@@ -8272,14 +8402,21 @@ impl Main {
                 }
             }
             P::GetFfmpeg => {
-                if self.ffmpeg.is_some() {
-                    let _ = open::that_detached(crate::ffmpeg::own_dir());
+                if let Some(folder) = self.ffmpeg.as_deref().and_then(std::path::Path::parent) {
+                    let _ = open::that_detached(folder);
                     return Task::none();
                 }
-                Task::run(crate::first_run::fetching_ffmpeg(), |step| match step {
-                    crate::ffmpeg::Step::Done(path) => Message::Ffmpeg(crate::checks::ffmpeg_version(&path)),
-                    _ => Message::Retype(Instant::now()),
-                })
+                if matches!(self.ffmpeg_install, crate::first_run::Fetch::Going(_)) {
+                    return Task::none();
+                }
+                let Some(build) = crate::ffmpeg::builds().first() else {
+                    crate::links::open(crate::ffmpeg::HOME);
+                    return Task::none();
+                };
+                self.ffmpeg_install = crate::first_run::Fetch::Going(crate::ffmpeg::Step::Downloading {
+                    from: build.from, done: 0, total: None,
+                });
+                Task::run(crate::first_run::fetching_ffmpeg(), Message::FfmpegInstall)
             }
             P::Chat(id) => {
                 let was = self.settings.chat_id.or(self.account.as_ref().map(|me| me.telegram_id));
@@ -8745,7 +8882,7 @@ pub fn fitted_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
     let picture = read_picture(std::io::Cursor::new(bytes))?;
     let picture = if picture.width() > widest || picture.height() > 4096 { picture.resize(widest, 4096, ::image::imageops::FilterType::Lanczos3) } else { picture };
     let (width, height) = (picture.width(), picture.height());
-    Some(image::Handle::from_rgba(width, height, picture.to_rgba8().into_raw()))
+    Some(image::Handle::from_rgba(width, height, picture.into_rgba8().into_raw()))
 }
 
 pub fn poster_bytes(bytes: &[u8]) -> Option<image::Handle> {
@@ -8759,13 +8896,13 @@ pub fn poster_bytes(bytes: &[u8]) -> Option<image::Handle> {
         picture.crop_imm(0, height.saturating_sub(tall) / 2, width, tall.min(height))
     };
     let (width, height) = (picture.width(), picture.height());
-    Some(image::Handle::from_rgba(width, height, picture.to_rgba8().into_raw()))
+    Some(image::Handle::from_rgba(width, height, picture.into_rgba8().into_raw()))
 }
 
 pub fn backdrop_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
     let picture = read_picture(std::io::Cursor::new(bytes))?;
     let picture = if picture.width() > widest || picture.height() > 4096 { picture.resize(widest, 4096, ::image::imageops::FilterType::Triangle) } else { picture };
-    let mut soft = picture.to_rgba8();
+    let mut soft = picture.into_rgba8();
     for pixel in soft.pixels_mut() {
         for channel in 0..3 {
             pixel.0[channel] = (f32::from(pixel.0[channel]) * 0.62) as u8;
@@ -8827,30 +8964,9 @@ pub fn covered_bytes(bytes: &[u8], width: u32, height: u32) -> Option<image::Han
 }
 
 pub const MOVING_FRAMES: usize = 24;
-pub const MOVING_EVERY: Duration = Duration::from_millis(40);
 const MOVING_DECODED: usize = 240;
 
-#[derive(Debug, Clone)]
-pub struct Moving {
-    pub frames: Vec<image::Handle>,
-    pub ends_ms: Vec<u32>,
-    pub shown: usize,
-}
-
-impl Moving {
-    pub fn at(&self, ms: u64) -> usize {
-        let Some(&total) = self.ends_ms.last().filter(|total| **total > 0) else {
-            return 0;
-        };
-        let into = (ms % u64::from(total)) as u32;
-        self.ends_ms.iter().position(|end| into < *end).unwrap_or(0)
-    }
-}
-
-fn moving_clock() -> u64 {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
-}
+pub use crate::ui::avatar::Moving;
 
 fn frame_ms(frame: &::image::Frame) -> u32 {
     let (numer, denom) = frame.delay().numer_denom_ms();
@@ -8870,7 +8986,7 @@ pub fn moving_bytes(bytes: &[u8], side: u32) -> Option<Moving> {
     // Large animations fall back to the static avatar instead of repeatedly
     // compositing a multi-megapixel canvas for a small tile.
     if u64::from(width) * u64::from(height) > 4_194_304 { return None; }
-    let mut moving = Moving { frames: Vec::new(), ends_ms: Vec::new(), shown: 0 };
+    let mut moving = Moving { frames: Vec::new(), ends_ms: Vec::new() };
     let mut stride = 1usize;
     let mut elapsed = 0u32;
     for (index, frame) in decoder.into_frames().take(MOVING_DECODED).enumerate() {

@@ -71,7 +71,7 @@ impl Main {
             row![ui::primary(w.t("open-telegram"), waiting.then_some(Message::OpenTelegram)),
                  ui::quiet(w.t("copy-link"), waiting.then_some(Message::CopyLink))]
         } else {
-            row![ui::primary(w.t("sign-in-osu"), matches!(self.pairing, Pairing::Waiting { .. }).then_some(Message::OpenOsu))]
+            row![ui::primary(w.t("sign-in-osu"), (!matches!(self.pairing, Pairing::Opening)).then_some(Message::OpenOsu))]
         }.spacing(4).align_y(iced::Center);
         let bottom = bottom
             .push(ui::grow())
@@ -213,16 +213,34 @@ impl Main {
                 let name = self.settings.device.clone();
                 ui::in_thread(move || Message::PairAsked(bot::pair(&server, &name).map(|p| (p.code, p.osu))))
             }
+            Message::PairAsked(_) if !matches!(self.pairing, Pairing::Asking | Pairing::Opening) => Task::none(),
             Message::PairAsked(Ok((code, osu))) => {
-                self.pairing = if osu { Pairing::Waiting { code } } else { Pairing::Unavailable };
-                Task::none()
-            }
-            Message::OpenOsu => {
-                if let Pairing::Waiting { code } = &self.pairing {
-                    crate::links::open(&bot::osu_link(&self.settings.server, code));
+                let open = matches!(self.pairing, Pairing::Opening);
+                self.pairing = if osu && !code.is_empty() { Pairing::Waiting { code } } else { Pairing::Unavailable };
+                if open && matches!(self.pairing, Pairing::Waiting { .. }) {
+                    Task::done(Message::OpenOsu)
+                } else {
+                    Task::none()
                 }
-                Task::none()
             }
+            Message::OpenOsu => match &self.pairing {
+                Pairing::Asking => {
+                    self.pairing = Pairing::Opening;
+                    Task::none()
+                }
+                Pairing::Unavailable => {
+                    let task = self.update(Message::SignIn);
+                    self.pairing = Pairing::Opening;
+                    task
+                }
+                Pairing::Waiting { code } => {
+                    if !crate::links::open(&bot::osu_link(&self.settings.server, code)) {
+                        self.pairing = Pairing::Unavailable;
+                    }
+                    Task::none()
+                }
+                _ => Task::none(),
+            },
             Message::LinkTelegram => {
                 self.menu = None;
                 if !self.signed_in() {

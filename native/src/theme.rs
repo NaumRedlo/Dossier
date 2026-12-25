@@ -1,7 +1,43 @@
 pub mod workspace;
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use iced::widget::{button, container, text_input, toggler};
 use iced::{color, font, Background, Border, Color, Font, Shadow, Theme};
+
+static WINTER_T: AtomicU32 = AtomicU32::new(0.0_f32.to_bits());
+
+pub fn winter_t() -> f32 {
+    f32::from_bits(WINTER_T.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+}
+
+pub fn set_winter_t(t: f32) {
+    WINTER_T.store(t.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+pub fn set_winter(on: bool) {
+    set_winter_t(if on { 1.0 } else { 0.0 });
+}
+
+pub fn winter() -> bool {
+    winter_t() >= 0.5
+}
+
+pub fn mix_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
 
 pub const GROUND: Color = color!(0x0d0508);
 pub const GROUND_TOP: Color = color!(0x3a1015);
@@ -9,6 +45,9 @@ pub const INK: Color = color!(0xece7e2);
 pub const MUTED: Color = color!(0xc9aaa6);
 pub const FAINT: Color = color!(0xa98689);
 pub const ACCENT: Color = color!(0xe93240);
+pub const ACCENT_LIGHT: Color = Color::from_rgb(0.941, 0.408, 0.408);
+pub const ACCENT_HOT: Color = Color::from_rgb8(255, 112, 122);
+pub const ACCENT_TINT: Color = Color::from_rgb8(48, 17, 24);
 pub const CONTROL_FILL: Color = color!(0xc62b38);
 pub const CONTROL_FILL_HOVER: Color = color!(0xd52f3d);
 pub const ON_ACCENT: Color = color!(0xffffff);
@@ -16,6 +55,141 @@ pub const DANGER: Color = ACCENT;
 pub const NOTICE_SUCCESS: Color = color!(0xa2b485);
 pub const NOTICE_INFO: Color = color!(0xa2a0ab);
 pub const NOTICE_META: Color = FAINT;
+
+const WINTER_GROUND: Color = color!(0x03070c);
+const WINTER_GROUND_TOP: Color = color!(0x10333e);
+const WINTER_INK: Color = color!(0xeaf4f6);
+const WINTER_MUTED: Color = color!(0xa6c4cc);
+const WINTER_FAINT: Color = color!(0x7f9fa8);
+const WINTER_ACCENT: Color = color!(0x3cd6d0);
+const WINTER_ACCENT_LIGHT: Color = color!(0x7bebe5);
+const WINTER_ACCENT_HOT: Color = color!(0x8ef2ec);
+pub(crate) const WINTER_ACCENT_TINT: Color = Color::from_rgb8(16, 46, 54);
+const WINTER_CONTROL_FILL: Color = color!(0x14828f);
+const WINTER_CONTROL_FILL_HOVER: Color = color!(0x1b99a8);
+
+fn same_rgb(a: Color, b: Color) -> bool {
+    (a.r - b.r).abs() < 0.002 && (a.g - b.g).abs() < 0.002 && (a.b - b.b).abs() < 0.002
+}
+
+pub fn live_at(colour: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0005 {
+        return colour;
+    }
+    let mapped = if same_rgb(colour, ACCENT) {
+        WINTER_ACCENT
+    } else if same_rgb(colour, CONTROL_FILL) {
+        WINTER_CONTROL_FILL
+    } else if same_rgb(colour, CONTROL_FILL_HOVER) {
+        WINTER_CONTROL_FILL_HOVER
+    } else if same_rgb(colour, ACCENT_LIGHT) {
+        WINTER_ACCENT_LIGHT
+    } else if same_rgb(colour, ACCENT_HOT) {
+        WINTER_ACCENT_HOT
+    } else if same_rgb(colour, ACCENT_TINT) {
+        WINTER_ACCENT_TINT
+    } else if same_rgb(colour, MUTED) {
+        WINTER_MUTED
+    } else if same_rgb(colour, FAINT) {
+        WINTER_FAINT
+    } else if same_rgb(colour, INK) {
+        WINTER_INK
+    } else if same_rgb(colour, GROUND) {
+        WINTER_GROUND
+    } else if same_rgb(colour, GROUND_TOP) {
+        WINTER_GROUND_TOP
+    } else if same_rgb(colour, GLASS_PICKED) {
+        Color::from_rgba(0.058, 0.205, 0.235, colour.a)
+    } else if same_rgb(colour, GLASS) {
+        Color::from_rgba(0.035, 0.058, 0.068, colour.a)
+    } else if same_rgb(colour, GLASS_LIT) {
+        Color::from_rgba(0.075, 0.115, 0.130, colour.a)
+    } else if same_rgb(colour, GROUND_VEIL) {
+        Color::from_rgba(0.024, 0.040, 0.050, colour.a)
+    } else if same_rgb(colour, workspace::SURFACE) {
+        Color::from_rgba(0.026, 0.045, 0.054, colour.a)
+    } else if same_rgb(colour, workspace::ITEM) {
+        Color::from_rgba(0.062, 0.098, 0.112, colour.a)
+    } else if same_rgb(colour, workspace::HOVER) {
+        Color::from_rgba(0.098, 0.150, 0.168, colour.a)
+    } else if same_rgb(colour, workspace::PANEL) {
+        Color::from_rgba(0.020, 0.036, 0.044, colour.a)
+    } else if same_rgb(colour, workspace::TILE_HOVER) {
+        Color::from_rgba(0.080, 0.125, 0.142, colour.a)
+    } else if same_rgb(colour, Color::from_rgb8(33, 30, 34)) {
+        Color::from_rgb8(24, 38, 44)
+    } else if same_rgb(colour, Color::from_rgb8(51, 45, 50)) || same_rgb(colour, Color::from_rgb8(48, 43, 50)) {
+        Color::from_rgb8(34, 54, 62)
+    } else if same_rgb(colour, Color::from_rgb8(188, 168, 169)) {
+        Color::from_rgb8(162, 194, 202)
+    } else if same_rgb(colour, Color::from_rgb8(13, 9, 14)) {
+        Color::from_rgb8(9, 17, 22)
+    } else if same_rgb(colour, Color::from_rgb8(28, 22, 28)) {
+        Color::from_rgb8(22, 36, 42)
+    } else if same_rgb(colour, Color::from_rgb8(205, 201, 202)) {
+        Color::from_rgb8(193, 216, 222)
+    } else if same_rgb(colour, Color::from_rgb8(22, 19, 25)) {
+        Color::from_rgb8(14, 26, 32)
+    } else if same_rgb(colour, Color::from_rgb8(75, 27, 37)) {
+        Color::from_rgb8(21, 65, 74)
+    } else if same_rgb(colour, Color::from_rgb8(55, 20, 29)) {
+        Color::from_rgb8(16, 48, 56)
+    } else {
+        return colour;
+    };
+    Color { a: colour.a, ..mix_color(colour, mapped, t) }
+}
+
+pub fn live(colour: Color) -> Color {
+    live_at(colour, winter_t())
+}
+
+pub fn live_background(background: Background) -> Background {
+    match background {
+        Background::Color(colour) => Background::Color(live(colour)),
+        other => other,
+    }
+}
+
+pub fn accent() -> Color {
+    mix_color(ACCENT, WINTER_ACCENT, winter_t())
+}
+
+pub fn accent_light() -> Color {
+    mix_color(ACCENT_LIGHT, WINTER_ACCENT_LIGHT, winter_t())
+}
+
+pub fn accent_hot() -> Color {
+    mix_color(ACCENT_HOT, WINTER_ACCENT_HOT, winter_t())
+}
+
+pub fn accent_tint() -> Color {
+    mix_color(ACCENT_TINT, WINTER_ACCENT_TINT, winter_t())
+}
+
+pub fn control_fill() -> Color {
+    mix_color(CONTROL_FILL, WINTER_CONTROL_FILL, winter_t())
+}
+
+pub fn control_fill_hover() -> Color {
+    mix_color(CONTROL_FILL_HOVER, WINTER_CONTROL_FILL_HOVER, winter_t())
+}
+
+pub fn ground() -> Color {
+    mix_color(GROUND, WINTER_GROUND, winter_t())
+}
+
+pub fn muted() -> Color {
+    mix_color(MUTED, WINTER_MUTED, winter_t())
+}
+
+pub fn accent_alpha(a: f32) -> Color {
+    Color {
+        a,
+        ..mix_color(Color::from_rgb(0.886, 0.282, 0.282), Color::from_rgb(0.235, 0.839, 0.816), winter_t())
+    }
+}
 
 pub fn luminance(colour: Color) -> f32 {
     let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
@@ -58,6 +232,17 @@ mod secondary_contrast {
         assert_eq!(secondary_on(INK, Color::WHITE), INK);
         assert_eq!(secondary_on(FAINT, GROUND), FAINT);
     }
+
+    #[test]
+    fn live_theme_interpolates_between_default_and_winter() {
+        assert_eq!(live_at(ACCENT, 0.0), ACCENT);
+        assert_eq!(live_at(ACCENT, 1.0), WINTER_ACCENT);
+        let mid = live_at(ACCENT, 0.5);
+        assert!((mid.r - (ACCENT.r + WINTER_ACCENT.r) * 0.5).abs() < 1e-4);
+        assert!((mid.g - (ACCENT.g + WINTER_ACCENT.g) * 0.5).abs() < 1e-4);
+        assert!((mid.b - (ACCENT.b + WINTER_ACCENT.b) * 0.5).abs() < 1e-4);
+        assert_eq!(live_at(Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.4), 1.0).a, 0.4);
+    }
 }
 
 pub const RAISED: Color = workspace::PANEL;
@@ -89,6 +274,9 @@ pub const SANS_SEMI: Font = Font {
 pub const MONO: Font = SANS;
 pub const MONO_BOLD: Font = SANS_SEMI;
 
+// Commissioner has U+00D7. U+2715 triggers cold font fallback on the first miss badge.
+pub const CROSS: &str = "×";
+
 pub const STAR_RATING: Font = Font { weight: font::Weight::ExtraBold, ..Font::with_name("Nunito") };
 
 pub const FONTS: [&[u8]; 4] = [
@@ -102,12 +290,12 @@ pub fn theme() -> Theme {
     Theme::custom(
         "Dossier",
         iced::theme::Palette {
-            background: GROUND,
-            text: INK,
-            primary: ACCENT,
-            success: ACCENT,
-            warning: MUTED,
-            danger: DANGER,
+            background: live(GROUND),
+            text: live(INK),
+            primary: accent(),
+            success: accent(),
+            warning: live(MUTED),
+            danger: accent(),
         },
     )
 }
@@ -177,8 +365,8 @@ pub fn tile(_: &Theme) -> container::Style {
 pub fn option(on: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: None,
-        background: Some(Background::Color(if on { ACCENT_SOFT } else { SUNK })),
-        border: border(if on { ACCENT } else { LINE }, CARD_RADIUS),
+        background: Some(Background::Color(if on { accent_alpha(ACCENT_SOFT.a) } else { SUNK })),
+        border: border(if on { accent() } else { LINE }, CARD_RADIUS),
         shadow: Shadow::default(),
         snap: true,
     }
@@ -243,11 +431,15 @@ fn plain(background: Option<Color>, text_color: Color, edge: Color) -> button::S
 }
 
 pub fn primary(_: &Theme, status: button::Status) -> button::Style {
+    let t = winter_t();
+    let active = mix_color(ACCENT, WINTER_CONTROL_FILL, t);
+    let hover = mix_color(color!(0xf34250), WINTER_CONTROL_FILL_HOVER, t);
+    let pressed = mix_color(CONTROL_FILL, color!(0x0f6b76), t);
     match status {
-        button::Status::Hovered => plain(Some(color!(0xf34250)), ON_ACCENT, Color::TRANSPARENT),
-        button::Status::Pressed => plain(Some(CONTROL_FILL), ON_ACCENT, Color::TRANSPARENT),
-        button::Status::Disabled => plain(Some(ACCENT_SOFT), FAINT, Color::TRANSPARENT),
-        button::Status::Active => plain(Some(ACCENT), ON_ACCENT, Color::TRANSPARENT),
+        button::Status::Hovered => plain(Some(hover), ON_ACCENT, Color::TRANSPARENT),
+        button::Status::Pressed => plain(Some(pressed), ON_ACCENT, Color::TRANSPARENT),
+        button::Status::Disabled => plain(Some(accent_alpha(0.0392)), live(FAINT), Color::TRANSPARENT),
+        button::Status::Active => plain(Some(active), ON_ACCENT, Color::TRANSPARENT),
     }
 }
 
@@ -264,16 +456,16 @@ pub fn choice(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let edge = match (on, status) {
-            (true, _) => ACCENT,
+            (true, _) => accent(),
             (false, button::Status::Hovered) => LINE_HIGH,
             _ => LINE,
         };
         let fill = if on {
-            ACCENT_SOFT
+            accent_alpha(ACCENT_SOFT.a)
         } else if lit {
-            workspace::HOVER
+            live(workspace::HOVER)
         } else {
-            workspace::ITEM
+            live(workspace::ITEM)
         };
         button::Style {
             background: Some(Background::Color(fill)),
@@ -301,11 +493,11 @@ pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
     };
     text_input::Style {
         background: Background::Color(SUNK),
-        border: border(edge, CONTROL_RADIUS),
-        icon: MUTED,
-        placeholder: FAINT,
-        value: INK,
-        selection: ACCENT_SOFT,
+        border: border(live(edge), CONTROL_RADIUS),
+        icon: live(MUTED),
+        placeholder: live(FAINT),
+        value: live(INK),
+        selection: accent_alpha(ACCENT_SOFT.a),
     }
 }
 
@@ -316,10 +508,10 @@ pub fn switch(_: &Theme, status: toggler::Status) -> toggler::Style {
         toggler::Status::Disabled { is_toggled } => is_toggled,
     };
     toggler::Style {
-        background: Background::Color(if on { ACCENT } else { KNOB_OFF }),
+        background: Background::Color(if on { accent() } else { live(KNOB_OFF) }),
         background_border_width: 0.0,
         background_border_color: Color::TRANSPARENT,
-        foreground: Background::Color(if on { GROUND } else { INK }),
+        foreground: Background::Color(live(if on { GROUND } else { INK })),
         foreground_border_width: 0.0,
         foreground_border_color: Color::TRANSPARENT,
         text_color: None,
@@ -348,6 +540,11 @@ pub fn grade_colour(letter: &str) -> Color {
         "C" => GRADE_C,
         _ => GRADE_D,
     }
+}
+
+pub fn grade_tile_colour(letter: &str) -> Color {
+    // A failed play stays red even when the seasonal accent changes.
+    if letter == "F" { DANGER } else { live(grade_colour(letter)) }
 }
 
 pub fn grade_shown(letter: &str) -> &str {
@@ -465,13 +662,13 @@ pub fn field_faded(alpha: f32) -> impl Fn(&Theme, text_input::Status) -> text_in
 
 pub fn progressing(_: &Theme, status: button::Status) -> button::Style {
     let background = match status {
-        button::Status::Hovered | button::Status::Pressed => Color::from_rgba(0.886, 0.282, 0.282, 0.07),
-        _ => ACCENT_SOFT,
+        button::Status::Hovered | button::Status::Pressed => accent_alpha(0.07),
+        _ => accent_alpha(0.0392),
     };
     button::Style {
         background: Some(Background::Color(background)),
-        text_color: INK,
-        border: border(Color::from_rgba(0.886, 0.282, 0.282, 0.18), CONTROL_RADIUS),
+        text_color: live(INK),
+        border: border(accent_alpha(0.18), CONTROL_RADIUS),
         shadow: Shadow::default(),
         snap: true,
     }
@@ -480,7 +677,7 @@ pub fn progressing(_: &Theme, status: button::Status) -> button::Style {
 pub fn bar(_: &Theme) -> container::Style {
     container::Style {
         text_color: None,
-        background: Some(Background::Color(ACCENT)),
+        background: Some(Background::Color(accent())),
         border: border(Color::TRANSPARENT, 1.0),
         shadow: Shadow::default(),
         snap: true,
@@ -488,13 +685,13 @@ pub fn bar(_: &Theme) -> container::Style {
 }
 
 pub fn pressed() -> Color {
-    Color::from_rgba(0.886, 0.282, 0.282, 0.06)
+    accent_alpha(0.06)
 }
 
 pub fn row(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let background = match (chosen, status) {
-            (true, _) => Some(Color::from_rgba(0.886, 0.282, 0.282, 0.08)),
+            (true, _) => Some(accent_alpha(0.08)),
             (false, button::Status::Hovered) => Some(RAISED),
             (false, button::Status::Pressed) => Some(pressed()),
             _ => None,
@@ -512,7 +709,7 @@ pub fn row(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 pub fn slot_choice(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let background = match (chosen, status) {
-            (true, _) => Some(Color::from_rgba(0.886, 0.282, 0.282, 0.1)),
+            (true, _) => Some(accent_alpha(0.1)),
             (false, button::Status::Hovered) => Some(RAISED),
             (false, button::Status::Pressed) => Some(pressed()),
             _ => None,
@@ -557,8 +754,12 @@ pub fn tab(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 pub fn tile_bad(_: &Theme) -> container::Style {
     container::Style {
         text_color: None,
-        background: Some(Background::Color(Color::from_rgba(0.18, 0.05, 0.06, 0.97))),
-        border: border(Color::from_rgba(0.886, 0.282, 0.282, 0.22), 10.0),
+        background: Some(Background::Color(mix_color(
+            Color::from_rgba(0.18, 0.05, 0.06, 0.97),
+            Color::from_rgba(0.05, 0.16, 0.19, 0.97),
+            winter_t(),
+        ))),
+        border: border(accent_alpha(0.22), 10.0),
         shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.45), offset: iced::Vector::new(0.0, 8.0), blur_radius: 24.0 },
         snap: true,
     }
@@ -646,8 +847,8 @@ pub fn pill(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let background = match (on, lit) {
-            (true, true) => Color::from_rgba(0.886, 0.282, 0.282, 0.26),
-            (true, false) => Color::from_rgba(0.886, 0.282, 0.282, 0.18),
+            (true, true) => accent_alpha(0.26),
+            (true, false) => accent_alpha(0.18),
             (false, true) => workspace::HOVER,
             (false, false) => workspace::ITEM,
         };
@@ -664,10 +865,17 @@ pub fn pill(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 pub fn side(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let t = winter_t();
         let (background, edge) = match (on, lit) {
-            (true, true) => (Some(color!(0x4a1c20)), color!(0x8f3234)),
-            (true, false) => (Some(color!(0x3b171a)), color!(0x6e2a2d)),
-            (false, true) => (Some(workspace::HOVER), Color::TRANSPARENT),
+            (true, true) => (
+                Some(mix_color(color!(0x4a1c20), color!(0x143e48), t)),
+                mix_color(color!(0x8f3234), color!(0x2b8f94), t),
+            ),
+            (true, false) => (
+                Some(mix_color(color!(0x3b171a), color!(0x10313a), t)),
+                mix_color(color!(0x6e2a2d), color!(0x226e73), t),
+            ),
+            (false, true) => (Some(live(workspace::HOVER)), Color::TRANSPARENT),
             (false, false) => (None, Color::TRANSPARENT),
         };
         button::Style {
@@ -686,12 +894,12 @@ pub fn filter_chip(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style
 
 pub fn small_hot(_: &Theme, status: button::Status) -> button::Style {
     let background = match status {
-        button::Status::Hovered | button::Status::Pressed => Color::from_rgba(0.886, 0.282, 0.282, 0.26),
-        _ => Color::from_rgba(0.886, 0.282, 0.282, 0.16),
+        button::Status::Hovered | button::Status::Pressed => accent_alpha(0.26),
+        _ => accent_alpha(0.16),
     };
     button::Style {
         background: Some(Background::Color(background)),
-        text_color: ACCENT,
+        text_color: accent(),
         border: border(Color::TRANSPARENT, 7.0),
         shadow: Shadow::default(),
         snap: true,
@@ -700,14 +908,19 @@ pub fn small_hot(_: &Theme, status: button::Status) -> button::Style {
 
 pub fn corner(bad: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let edge = if bad { Color::from_rgba(0.886, 0.282, 0.282, 0.22) } else { Color::from_rgba(1.0, 1.0, 1.0, 0.06) };
+        let t = winter_t();
+        let edge = if bad { accent_alpha(0.22) } else { Color::from_rgba(1.0, 1.0, 1.0, 0.06) };
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let fill = if bad {
-            if lit { Color::from_rgba(0.24, 0.09, 0.10, 0.96) } else { Color::from_rgba(0.18, 0.05, 0.06, 0.96) }
+            if lit {
+                mix_color(Color::from_rgba(0.24, 0.09, 0.10, 0.96), Color::from_rgba(0.08, 0.22, 0.25, 0.96), t)
+            } else {
+                mix_color(Color::from_rgba(0.18, 0.05, 0.06, 0.96), Color::from_rgba(0.05, 0.16, 0.19, 0.96), t)
+            }
         } else if lit {
-            workspace::HOVER
+            live(workspace::HOVER)
         } else {
-            workspace::ITEM
+            live(workspace::ITEM)
         };
         button::Style {
             background: Some(Background::Color(fill)),
@@ -722,7 +935,11 @@ pub fn corner(bad: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 pub fn notification(hovered: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let mut style = bubble(theme);
-        style.background = Some(Background::Color(if hovered { color!(0x282328) } else { color!(0x19161a) }));
+        style.background = Some(Background::Color(mix_color(
+            if hovered { color!(0x282328) } else { color!(0x19161a) },
+            if hovered { color!(0x1c333b) } else { color!(0x102127) },
+            winter_t(),
+        )));
         style.border = border(Color::from_rgba(1.0, 1.0, 1.0, if hovered { 0.18 } else { 0.1 }), CARD_RADIUS);
         style.shadow = Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.28), offset: iced::Vector::new(0.0, 5.0), blur_radius: 16.0 };
         style
@@ -744,7 +961,7 @@ pub fn notice_action(primary: bool) -> impl Fn(&Theme, button::Status) -> button
 pub fn segment_pill(_: &Theme) -> container::Style {
     container::Style {
         text_color: None,
-        background: Some(Background::Color(Color::from_rgba(0.886, 0.282, 0.282, 0.22))),
+        background: Some(Background::Color(accent_alpha(0.22))),
         border: border(Color::TRANSPARENT, 8.0),
         shadow: Shadow::default(),
         snap: true,

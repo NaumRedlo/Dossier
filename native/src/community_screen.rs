@@ -14,7 +14,7 @@ use crate::ui;
 pub const POOLS_OPEN: bool = true;
 pub const COMPARE_OPEN: bool = false;
 const PEOPLE_GAP: f32 = 12.0;
-const PEOPLE_RED: Color = Color::from_rgb(0.941, 0.408, 0.408);
+const PEOPLE_RED: Color = theme::ACCENT_LIGHT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -249,6 +249,7 @@ pub enum Message {
     Standing(Standing),
     Section(Section),
     Board(Board),
+    PrepareProfile(usize),
     Person(Option<usize>),
     Open(String),
     Refresh,
@@ -314,15 +315,25 @@ pub struct Watch<'a> {
 pub struct Shelf<'a> {
     held: &'a HashMap<String, image::Handle>,
     watch: Option<Watch<'a>>,
+    animations: Option<&'a HashMap<String, ui::avatar::Moving>>,
 }
 
 impl<'a> Shelf<'a> {
     pub fn plain(held: &'a HashMap<String, image::Handle>) -> Self {
-        Shelf { held, watch: None }
+        Shelf { held, watch: None, animations: None }
     }
 
     pub fn watched(held: &'a HashMap<String, image::Handle>, watch: Watch<'a>) -> Self {
-        Shelf { held, watch: Some(watch) }
+        Shelf { held, watch: Some(watch), animations: None }
+    }
+
+    pub(crate) fn with_animations(mut self, animations: &'a HashMap<String, ui::avatar::Moving>) -> Self {
+        self.animations = Some(animations);
+        self
+    }
+
+    pub(crate) fn animation(&self, url: &str) -> Option<&'a ui::avatar::Moving> {
+        self.animations?.get(url)
     }
 
     pub fn get(&self, url: &str) -> Option<&'a image::Handle> {
@@ -476,11 +487,12 @@ fn entering<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
 }
 
 pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
-    let left = Ground { section_t: 60.0, shift_t: 60.0, ..ground.clone() };
     let slots = SECTIONS.map(|section| {
         if section == ground.section {
             ui::inert(entering(ground), false)
         } else if ground.section_was == Some(section) {
+            // Keep section-specific controls in the outgoing layout until it fades out.
+            let left = Ground { section, section_t: 60.0, shift_t: 60.0, ..ground.clone() };
             ui::inert(ui::fading(1.0 - ground.section_k, || body_of(&left, section)), true)
         } else {
             Space::new().width(Length::Fill).height(Length::Fill).into()
@@ -540,7 +552,7 @@ fn notice_banner<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
     .height(40.0)
     .align_y(iced::Center)
     .style(ui::box_faded(|_| container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.886, 0.282, 0.282, 0.1))),
+        background: Some(Background::Color(theme::accent_alpha(0.1))),
         border: Border { color: crate::theme::outline(Color::from_rgba(1.0, 1.0, 1.0, 0.045)), width: 1.0, radius: 10.0.into() },
         ..container::Style::default()
     }));
@@ -609,26 +621,24 @@ pub(crate) fn avatar_colour(name: &str) -> Color {
     Color::from_rgb(r, g, b)
 }
 
-pub(crate) fn round<'a>(handle: Option<&image::Handle>, initial: &str, side: f32, shown: f32) -> Element<'a, Message> {
-    match handle {
-        Some(handle) => {
-            // The URL already fades once. A GIF frame has a new image handle on every tick.
-            let picture = iced::widget::image(crate::crops::circle(handle)).content_fit(iced::ContentFit::Cover).width(side).height(side).opacity(ui::fade() * shown);
-            if shown >= 0.999 { picture.into() } else { stack![ui::disc(initial, false, side), picture].width(side).height(side).into() }
-        }
-        None => ui::disc(initial, false, side),
-    }
+pub(crate) fn portrait<'a>(
+    ground: &Ground<'a>, url: &str, fallback: Option<&'a image::Handle>, side: f32,
+    initial: impl FnOnce() -> String,
+) -> Element<'a, Message> {
+    let fetched = ground.pictures.get(url);
+    let Some(handle) = fetched.or(fallback) else { return ui::disc(&initial(), false, side); };
+    let shown = if fetched.is_some() { ground.picture_shown(url) } else { 1.0 };
+    let animation = ground.pictures.animation(url);
+    let picture = ui::avatar::portrait(handle, animation, side, ui::fade() * shown);
+    if shown >= 0.999 { picture } else { stack![ui::disc(&initial(), false, side), picture].width(side).height(side).into() }
 }
 
 pub(crate) fn face<'a>(ground: &Ground<'a>, person: &Person, side: f32) -> Element<'a, Message> {
-    let fetched = ground.pictures.get(&person.avatar);
-    let shown = if fetched.is_some() { ground.picture_shown(&person.avatar) } else { 1.0 };
-    let handle = fetched.or(if person.you { ground.avatar } else { None });
-    round(handle, &person.initial(), side, shown)
+    portrait(ground, &person.avatar, if person.you { ground.avatar } else { None }, side, || person.initial())
 }
 
 pub(crate) fn friend_face<'a>(ground: &Ground<'a>, friend: &Friend, side: f32) -> Element<'a, Message> {
-    round(ground.pictures.get(&friend.avatar), &friend.initial(), side, ground.picture_shown(&friend.avatar))
+    portrait(ground, &friend.avatar, None, side, || friend.initial())
 }
 
 pub(crate) fn quiet_mods<'a>(list: &[String]) -> Element<'a, Message> {
@@ -1082,12 +1092,14 @@ pub(crate) fn channel_tools<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     for channel in ground.channels {
         let chip = row![
             ui::mono_small(format!("@{channel}"), MUTED),
-            button(text("✕").size(10.0).color(ui::faded(FAINT))).padding([0, 2]).style(ui::button_faded(theme::bare)).on_press(Message::ChannelRemove(channel.clone())),
+            button(text(theme::CROSS).size(10.0).color(ui::faded(FAINT))).padding([0, 2]).style(ui::button_faded(theme::bare)).on_press(Message::ChannelRemove(channel.clone())),
         ]
         .spacing(4)
         .align_y(iced::Center);
         chips = chips.push(container(chip).padding([2, 8]).style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05 * k))),
+            background: Some(Background::Color(ui::dim(theme::mix_color(
+                Color::from_rgba(1.0, 1.0, 1.0, 0.05), theme::WINTER_ACCENT_TINT, theme::winter_t(),
+            ), k))),
             border: Border { radius: 10.0.into(), ..Border::default() },
             ..container::Style::default()
         }));
@@ -1178,7 +1190,7 @@ fn reader<'a>(ground: &Ground<'a>, reading: &'a Reading) -> Element<'a, Message>
             Reading::Title { code, who } => crate::sheets::title(ground, code, *who),
             _ => Space::new().into(),
         });
-        return crate::unfold::unfold(sheet, None, panel_from(ground), k, Message::Unread).wide(crate::sheets::WIDE).room(STAGE_ROOM).look(look).fit().fixed_content().into();
+        return crate::unfold::unfold(sheet, None, panel_from(ground), k, Message::Unread).wide(crate::sheets::WIDE).room(STAGE_ROOM).look(look).fit().into();
     }
     let after = ui::fading(sheet_seen(k), || -> Element<'a, Message> {
         let picture = |url: &str| -> Element<'a, Message> {
@@ -1564,7 +1576,8 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
                 snap: true,
             }
         })
-        .on_press(press);
+        .on_press(press)
+        .prepare_with(Message::prepare_profile);
     card.into()
 }
 
@@ -1684,18 +1697,17 @@ struct StatusRing {
     band: f32,
 }
 
-impl<M> iced::widget::canvas::Program<M> for StatusRing {
-    type State = ();
+impl<M> canvas::Program<M> for StatusRing {
+    type State = ui::geometry::Drawing<(Color, f32)>;
 
-    fn draw(&self, _: &(), renderer: &iced::Renderer, _: &Theme, bounds: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
-        use iced::widget::canvas::{Frame, Path, Stroke};
-        let mut frame = Frame::new(renderer, bounds.size());
-        if self.colour.a > 0.01 {
-            let centre = iced::Point::new(bounds.width / 2.0, bounds.height / 2.0);
+    fn draw(&self, state: &Self::State, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
+        if self.colour.a <= 0.01 { return Vec::new(); }
+        let colour = theme::live(self.colour);
+        vec![state.draw(renderer, bounds.size(), (colour, self.band), |frame| {
+            let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
             let radius = (bounds.width.min(bounds.height) / 2.0 - self.band / 2.0 - 0.5).max(1.0);
-            frame.stroke(&Path::circle(centre, radius), Stroke::default().with_color(self.colour).with_width(self.band));
-        }
-        vec![frame.into_geometry()]
+            frame.stroke(&canvas::Path::circle(centre, radius), canvas::Stroke::default().with_color(colour).with_width(self.band));
+        })]
     }
 }
 
@@ -1852,14 +1864,15 @@ fn podium_card<'a>(ground: &Ground<'a>, list: &Standings, place: usize, who: usi
         inside = inside.push(ui::mono_small(said.sub, MUTED));
     }
     if let Some(note) = said.note {
-        inside = inside.push(text(note).font(theme::SANS).size(11.5).wrapping(text::Wrapping::None).color(ui::faded(Color::from_rgb(0.941, 0.408, 0.408))));
+        inside = inside.push(text(note).font(theme::SANS).size(11.5).wrapping(text::Wrapping::None).color(ui::faded(theme::ACCENT_LIGHT)));
     }
     let content = container(inside).width(Length::Fill).height(high).padding([16, 12]).center_x(Length::Fill).align_y(iced::alignment::Vertical::Bottom);
     let card = button(stack![cover_backdrop(ground, &person.cover, high, 14.0, colour, false), content])
         .padding(0)
         .width(Length::FillPortion(1))
         .style(ui::button_faded(ui::calm(row_style(person.you, Some(colour)))))
-        .on_press(Message::Person(Some(who)));
+        .on_press(Message::Person(Some(who)))
+        .prepare_with(Message::prepare_profile);
     ui::hover(card, ui::Glow::card(14.0).edge(Color { a: 0.4, ..if person.you { ACCENT } else { colour } }).shadow(Color { a: 0.14, ..colour }))
 }
 
@@ -1872,13 +1885,13 @@ fn board_row<'a>(ground: &Ground<'a>, list: &Standings, place: Option<usize>, wh
     };
     let value_colour = if ground.standing == Standing::Adaptive && place.is_some() { theme::HIT_100 } else { INK };
     let under: Element<'a, Message> = match &said.note {
-        Some(note) => text(note.clone()).font(theme::SANS).size(11.5).wrapping(text::Wrapping::None).color(ui::faded(Color::from_rgb(0.941, 0.408, 0.408))).into(),
+        Some(note) => text(note.clone()).font(theme::SANS).size(11.5).wrapping(text::Wrapping::None).color(ui::faded(theme::ACCENT_LIGHT)).into(),
         None => title_line(ground, person, 11.5),
     };
     let mut line = row![
-        container(text(place.map_or_else(|| "—".to_owned(), |p| p.to_string())).font(theme::MONO_BOLD).size(14.0).color(ui::faded(if person.you { ACCENT } else { MUTED }))).width(30.0).align_x(iced::alignment::Horizontal::Center),
+        container(ui::labels::wrapped(place.map_or_else(|| "—".to_owned(), |p| p.to_string()), theme::MONO_BOLD, 14.0, if person.you { ACCENT } else { MUTED })).width(30.0).align_x(iced::alignment::Horizontal::Center),
         ringed(ground, person, 36.0, online_ring(person.online)),
-        container(column![row![with_mark(ground, person, ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 15.0, name_colour(ground, person, if person.you { Color::from_rgb(0.941, 0.408, 0.408) } else { INK }))]).width(Length::Shrink), 15.0), flag(ground, &person.country, 11.0)].spacing(7).align_y(iced::Center), under].spacing(2))
+        container(column![row![with_mark(ground, person, ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 15.0, name_colour(ground, person, if person.you { theme::ACCENT_LIGHT } else { INK }))]).width(Length::Shrink), 15.0), flag(ground, &person.country, 11.0)].spacing(7).align_y(iced::Center), under].spacing(2))
             .width(Length::Fill)
             .clip(true),
     ]
@@ -1897,7 +1910,8 @@ fn board_row<'a>(ground: &Ground<'a>, list: &Standings, place: Option<usize>, wh
         .padding(0)
         .width(Length::Fill)
         .style(ui::button_faded(ui::calm(row_style(person.you, None))))
-        .on_press(Message::Person(Some(who)));
+        .on_press(Message::Person(Some(who)))
+        .prepare_with(Message::prepare_profile);
     ui::hover(card, ui::Glow::card(14.0).edge(Color { a: if person.you { 0.35 } else { 0.1 }, ..if person.you { ACCENT } else { Color::WHITE } }).shadow(Color::from_rgba(0.0, 0.0, 0.0, 0.35)))
 }
 
@@ -1921,7 +1935,7 @@ pub(crate) fn segmented<'a>(parts: Vec<(String, bool, Message)>) -> Element<'a, 
             ui::Glow::row(10.0),
         ));
     }
-    let pill = ui::Pill { fill: Color::from_rgba(0.886, 0.282, 0.282, 0.2), edge: Color::from_rgba(0.886, 0.282, 0.282, 0.5), radius: 10.0, underline: None };
+    let pill = ui::Pill { fill: theme::accent_alpha(0.2), edge: theme::accent_alpha(0.5), radius: 10.0, underline: None };
     container(ui::sliding(line, active, pill))
         .padding(4)
         .style(move |_| container::Style {
@@ -1951,7 +1965,7 @@ pub(crate) fn segmented_compact<'a>(parts: Vec<(String, bool, Message)>) -> Elem
             ui::Glow::row(10.0),
         ));
     }
-    let pill = ui::Pill { fill: Color::from_rgba(0.886, 0.282, 0.282, 0.2), edge: Color::from_rgba(0.886, 0.282, 0.282, 0.5), radius: 10.0, underline: None };
+    let pill = ui::Pill { fill: theme::accent_alpha(0.2), edge: theme::accent_alpha(0.5), radius: 10.0, underline: None };
     container(ui::sliding(line, active, pill))
         .padding(4)
         .style(move |_| container::Style {
@@ -2074,7 +2088,7 @@ fn comparing<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let label_part = 3;
     let mut heads = row![Space::new().width(Length::FillPortion(label_part))].spacing(12).align_y(iced::alignment::Vertical::Bottom);
     for person in &people {
-        let remove = button(text("✕").size(11.0).color(ui::faded(FAINT))).padding([2, 4]).style(ui::button_faded(theme::bare)).on_press(Message::CompareRemove(person.id));
+        let remove = button(text(theme::CROSS).size(11.0).color(ui::faded(FAINT))).padding([2, 4]).style(ui::button_faded(theme::bare)).on_press(Message::CompareRemove(person.id));
         let whose = column![
             ringed(ground, person, 52.0, if person.you { theme::ACCENT } else { Color::from_rgba(1.0, 1.0, 1.0, 0.22) }),
             row![with_mark(ground, person, container(ui::marquee(vec![ui::piece(person.name.clone(), theme::SANS_SEMI, 15.0, name_colour(ground, person, INK))]).width(Length::Shrink)).max_width(140.0), 15.0), flag(ground, &person.country, 11.0)].spacing(6).align_y(iced::Center),
@@ -2123,6 +2137,7 @@ fn faces<'a>(ground: &Ground<'a>, holders: &[usize]) -> Element<'a, Message> {
     shown.into()
 }
 
+#[derive(Clone, Copy, PartialEq)]
 struct TitleEdgeGlow {
     share: f32,
     colour: Color,
@@ -2131,19 +2146,19 @@ struct TitleEdgeGlow {
 }
 
 impl canvas::Program<Message> for TitleEdgeGlow {
-    type State = ();
+    type State = ui::geometry::Drawing<Self>;
 
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
+    fn draw(&self, state: &Self::State, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
+        if self.alpha <= 0.001 || (self.share <= 0.0 && !self.earned) || bounds.width <= 2. || bounds.height <= 2. {
+            return Vec::new();
+        }
+        vec![state.draw(renderer, bounds.size(), *self, |frame| self.paint(frame, bounds.width, bounds.height))]
+    }
+}
+
+impl TitleEdgeGlow {
+    fn paint(&self, frame: &mut canvas::Frame, w: f32, h: f32) {
         let a = self.alpha;
-        if a <= 0.001 || (self.share <= 0.0 && !self.earned) {
-            return vec![frame.into_geometry()];
-        }
-        let w = bounds.width;
-        let h = bounds.height;
-        if w <= 2.0 || h <= 2.0 {
-            return vec![frame.into_geometry()];
-        }
         let c = self.colour;
         let r = theme::CARD_RADIUS.min(w * 0.5).min(h * 0.5);
         let share = if self.earned { 1.0 } else { self.share.clamp(0.0, 1.0) };
@@ -2247,46 +2262,43 @@ impl canvas::Program<Message> for TitleEdgeGlow {
             .add_stop(0.0, Color { a: (if self.earned { 0.36 } else { 0.70 }) * a, ..c })
             .add_stop(1.0, Color { a: (if self.earned { 0.48 } else { 0.94 }) * a, ..tip });
         frame.fill(&ribbon(fill_w, line_h), bar_grad);
-
-        vec![frame.into_geometry()]
     }
 }
 
-fn title_earned(ground: &Ground<'_>, title: &Title) -> bool {
-    ground.catalog.you().is_some_and(|you| you.titles.iter().any(|code| code == &title.code))
+#[derive(Clone, Copy)]
+struct TitleTile<'a> {
+    title: &'a Title,
+    earned: bool,
+    share: f32,
 }
 
-fn title_share(ground: &Ground<'_>, title: &Title) -> f32 {
-    if title_earned(ground, title) {
-        return 1.0;
+impl<'a> TitleTile<'a> {
+    fn new(catalog: &Catalog, title: &'a Title) -> Self {
+        let earned = catalog.you().is_some_and(|you| you.titles.contains(&title.code));
+        let share = if earned {
+            1.0
+        } else {
+            catalog.locked_title_progress(title).map_or(0.0, |n| n as f32 / title.target as f32)
+        };
+        Self { title, earned, share }
     }
-    ground
-        .catalog
-        .locked_title_progress(title)
-        .filter(|current| *current > 0 && title.target > 0)
-        .map_or(0.0, |current| (current as f32 / title.target as f32).clamp(0.0, 1.0))
+
+    fn bucket(&self) -> u8 {
+        if self.earned { 1 } else if self.share > 0.0 { 0 } else { 2 }
+    }
 }
 
-fn title_card<'a>(ground: &Ground<'a>, title: &Title, holders: &[usize]) -> Element<'a, Message> {
+fn title_card<'a>(ground: &Ground<'a>, tile: TitleTile<'a>, holders: &[usize]) -> Element<'a, Message> {
+    let TitleTile { title, earned, share: progress_share } = tile;
     let w = ground.words;
-    let earned = title_earned(ground, title);
-    let progress_share = if earned {
-        0.0
-    } else {
-        ground
-            .catalog
-            .locked_title_progress(title)
-            .filter(|current| *current > 0 && title.target > 0)
-            .map_or(0.0, |current| (current as f32 / title.target as f32).clamp(0.0, 1.0))
-    };
     let rarity_colour = title.rarity.colour();
     let colour = if holders.is_empty() && !earned && progress_share <= 0.0 { FAINT } else { rarity_colour };
-    let name = title.name(w.lang()).to_owned();
-    let about = title.about(w.lang()).to_owned();
+    let name = title.name(w.lang());
+    let about = title.about(w.lang());
     let can_wear = ground.section == Section::Titles && earned && ground.catalog.you().is_some();
     let mut inner = column![
-        text(name).font(theme::SANS_SEMI).size(15.0).wrapping(text::Wrapping::None).color(ui::faded(colour)),
-        text(about).font(theme::SANS).size(12.0).color(ui::faded(MUTED)),
+        ui::labels::single(name, theme::SANS_SEMI, 15.0, colour),
+        ui::labels::wrapped(about, theme::SANS, 12.0, MUTED),
     ]
     .spacing(7);
     if !holders.is_empty() || can_wear {
@@ -2360,15 +2372,17 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let bar = row![filters, ui::grow(), order_button].spacing(12).align_y(iced::Center);
     let mut list = column![bar].spacing(22).width(Length::Fill);
 
-    let admits = |title: &Title| -> bool {
-        let earned = title_earned(ground, title);
-        match ground.title_filter {
+    // Calculate progress once, even when the sort compares a title many times.
+    let mut tiles: Vec<_> = ground.catalog.titles.iter()
+        .map(|title| TitleTile::new(ground.catalog, title))
+        .filter(|tile| match ground.title_filter {
             TitleFilter::All => true,
-            TitleFilter::Progress => !earned && title_share(ground, title) > 0.0,
-            TitleFilter::Earned => earned,
-            TitleFilter::Locked => !earned,
-        }
-    };
+            TitleFilter::Progress => !tile.earned && tile.share > 0.0,
+            TitleFilter::Earned => tile.earned,
+            TitleFilter::Locked => !tile.earned,
+        })
+        .collect();
+    let card = |tile: &TitleTile<'a>| title_card(ground, *tile, holders(tile.title));
 
     let t = ground.section_t.min(ground.shift_t);
     let cols = columns_for(ground, 360.0);
@@ -2376,8 +2390,8 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     if ground.title_sort == TitleSort::Rarity && ground.title_filter != TitleFilter::Progress {
         let mut shown = 0;
         for rarity in Rarity::ALL {
-            let defs: Vec<&Title> = ground.catalog.titles.iter().filter(|title| title.rarity == rarity && admits(title)).collect();
-            if defs.is_empty() {
+            let group = tiles.iter().filter(|tile| tile.title.rarity == rarity);
+            if group.clone().next().is_none() {
                 continue;
             }
             let at = shown;
@@ -2392,7 +2406,7 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
                 )
                 .center_x(Length::Fill)
                 .padding(Padding { top: 4.0, right: 0.0, bottom: 2.0, left: 0.0 });
-                let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title, holders(title))).collect();
+                let cards = group.map(card).collect();
                 column![head, grid(cards, cols, GRID_GAP)].spacing(10).into()
             }));
         }
@@ -2400,73 +2414,65 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             list = list.push(empty(w.t("titles-empty-filter")));
         }
     } else {
-        let mut defs: Vec<&Title> = ground.catalog.titles.iter().filter(|title| admits(title)).collect();
         match ground.title_sort {
             TitleSort::Progress | TitleSort::Rarity => {
-                defs.sort_by(|a, b| {
-                    let ea = title_earned(ground, a);
-                    let eb = title_earned(ground, b);
-                    let sa = title_share(ground, a);
-                    let sb = title_share(ground, b);
-                    // Active in-progress titles first (highest completion %), then earned, then unstarted by rarity
-                    let bucket = |earned: bool, share: f32| -> u8 {
-                        if !earned && share > 0.0 { 0 } else if earned { 1 } else { 2 }
-                    };
-                    bucket(ea, sa)
-                        .cmp(&bucket(eb, sb))
-                        .then_with(|| sb.total_cmp(&sa))
-                        .then_with(|| a.rarity.cmp(&b.rarity))
-                        .then_with(|| a.code.cmp(&b.code))
-                });
+                tiles.sort_by(|a, b| a.bucket().cmp(&b.bucket())
+                    .then_with(|| b.share.total_cmp(&a.share))
+                    .then_with(|| a.title.rarity.cmp(&b.title.rarity))
+                    .then_with(|| a.title.code.cmp(&b.title.code)));
             }
             TitleSort::Holders => {
-                let held_count = |title: &Title| -> u32 {
-                    ground
-                        .catalog
-                        .held
-                        .get(&title.code)
-                        .copied()
-                        .unwrap_or(0)
-                        .max(holders(title).len() as u32)
-                };
-                defs.sort_by(|a, b| {
-                    held_count(a)
-                        .cmp(&held_count(b))
-                        .then_with(|| b.rarity.cmp(&a.rarity))
-                        .then_with(|| a.code.cmp(&b.code))
-                });
+                let held_count = |title: &Title| ground.catalog.held.get(&title.code).copied()
+                    .unwrap_or(0).max(holders(title).len() as u32);
+                tiles.sort_by(|a, b| held_count(a.title).cmp(&held_count(b.title))
+                    .then_with(|| b.title.rarity.cmp(&a.title.rarity))
+                    .then_with(|| a.title.code.cmp(&b.title.code)));
             }
         }
-        if defs.is_empty() {
+        if tiles.is_empty() {
             list = list.push(empty(w.t("titles-empty-filter")));
         } else {
-            let cards: Vec<Element<'a, Message>> = defs.iter().map(|title| title_card(ground, title, holders(title))).collect();
+            let cards = tiles.iter().map(card).collect();
             list = list.push(ui::appearing(ui::appear(t, 0), || grid(cards, cols, GRID_GAP)));
         }
     }
     spread(list.into())
 }
 
+impl Message {
+    pub(crate) fn prepare_profile(&self) -> Option<Self> {
+        match self {
+            Self::Person(Some(at)) => Some(Self::PrepareProfile(*at)),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn profile_width(width: f32) -> f32 {
+    (width - STAGE_ROOM.left - STAGE_ROOM.right).clamp(640.0, 1560.0)
+}
+
 pub(crate) fn profile_panel<'a>(ground: &Ground<'a>, at: usize) -> Element<'a, Message> {
     let k = ground.person_k;
     let person = &ground.catalog.people[at];
-    let wide = (ground.width - STAGE_ROOM.left - STAGE_ROOM.right).clamp(640.0, 1560.0);
+    let wide = profile_width(ground.width);
     let after = ui::fading(sheet_seen(k), || -> Element<'a, Message> {
-        let own_card = if person.you { ground.card.cloned().or_else(|| ground.catalog.card_of()) } else { None };
+        let own_card = if person.you { crate::dossier::own_card(ground) } else { None };
         let person = ground.person_dossier.map(|me| &me.person).unwrap_or(person);
-        let card = own_card.or_else(|| ground.person_card.cloned()).unwrap_or_else(|| crate::dossier::card_from(person));
+        let card = own_card.or_else(|| ground.person_card.map(std::borrow::Cow::Borrowed))
+            .unwrap_or_else(|| std::borrow::Cow::Owned(crate::dossier::card_from(person)));
         let me = ground.person_dossier.or_else(|| if person.you { ground.catalog.me.as_ref() } else { None });
-        let whose = crate::dossier::Whose { at, person, card: card.freshened(person), me };
+        let whose = crate::dossier::Whose { at, person, card, me };
         let close = ui::close_square(Some(Message::Person(None)), ui::CLOSE_SIDE);
         let status: Element<'a, Message> = ui::turning_if(ground.person_loading, TURNING);
         let head = row![status, ui::grow(), close].spacing(10).align_y(iced::Center);
         let cover = crate::dossier::cover_of(ground, whose.person, &whose.card);
         let page = container(column![head, crate::dossier::columns(ground, &whose, wide - 44.0, 60., k)].spacing(10)).padding(Padding { top: 12.0, right: 22.0, bottom: 16.0, left: 22.0 }).width(Length::Fill).height(Length::Fill).into();
-        crate::dossier::backdropped(ground.backdrops, ground.pictures.watch.is_none(), cover, wide, 20.0, k, page)
+        crate::dossier::backdropped(ground.backdrops, cover, wide, crate::dossier::PROFILE_RADIUS, k, page)
     });
     let mut look = stage_look();
     look.veil = Color::TRANSPARENT;
-    look.radius = 20.0;
+    look.radius = crate::dossier::PROFILE_RADIUS;
     crate::unfold::unfold(after, None, panel_from(ground), k, Message::Person(None)).wide(wide).room(STAGE_ROOM).look(look).fixed_content().into()
 }
 

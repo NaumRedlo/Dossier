@@ -739,12 +739,68 @@ fn players<'a>(w: &Words, duel: &Duel) -> Element<'a, Message> {
     row![line("A"), line("B")].spacing(12).into()
 }
 
+fn lazer_mods_label(w: &Words, entry: &Entry) -> String {
+    if entry.slot == "TB" {
+        return w.t("duels-lazer-mods-tb");
+    }
+    let mods = if !entry.mods.is_empty() {
+        entry.mods.join(" + ")
+    } else if entry.slot.starts_with("HD") {
+        "NF + HD".to_owned()
+    } else if entry.slot.starts_with("HR") {
+        "NF + HR".to_owned()
+    } else if entry.slot.starts_with("DT") {
+        "NF + DT".to_owned()
+    } else {
+        "NF".to_owned()
+    };
+    w.with("duels-lazer-mods", &[("mods", mods)])
+}
+
 fn round_status<'a>(w: &Words, state: &State, duel: &Duel, _now: i64) -> Element<'a, Message> {
     let ready = duel.actions.iter().any(|action| action == "ready");
     match duel.state.as_str() {
+        "ROUND_SETUP" | "WAITING_READY" | "STARTING" if duel.client == crate::duels::Client::Lazer => {
+            if let Some(entry) = current_entry(duel) {
+                let top = row![
+                    strong(w.t("duels-lazer-start"), 17.0, INK),
+                    Space::new().width(Length::Fill),
+                    strong(lazer_mods_label(w, &entry), 14.0, theme::ACCENT_LIGHT),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center);
+                let copy = outlined(
+                    row![glyph(Icon::Copy, 14.0, INK), strong(w.t("duels-lazer-copy-id"), 13.5, INK)]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    Some(Message::Copy(entry.beatmap_id.to_string())),
+                );
+                let open = outlined(
+                    row![glyph(Icon::External, 14.0, INK), strong(w.t("duels-lazer-open-map"), 13.5, INK)]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    Some(Message::OpenMap(entry.beatmap_id)),
+                );
+                let bottom = row![
+                    ui::mono_small(format!("#{}", entry.beatmap_id), MUTED),
+                    Space::new().width(Length::Fill),
+                    copy,
+                    open,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+                return container(column![top, bottom].spacing(12))
+                    .padding(Padding { top: 14.0, right: 18.0, bottom: 14.0, left: 18.0 })
+                    .width(640)
+                    .style(slab_faded())
+                    .into();
+            }
+            status(w.t("duels-lazer-start"), Vec::new(), None, None)
+        }
         "ROUND_SETUP" | "WAITING_READY" | "STARTING" => {
             let heading = match duel.state.as_str() {
-                "STARTING" | "WAITING_READY" if duel.client == crate::duels::Client::Lazer => "duels-lazer-start",
                 "STARTING" => "duels-starting",
                 _ if ready => "duels-ready-asked",
                 _ => "duels-preparing",

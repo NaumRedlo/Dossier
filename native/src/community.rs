@@ -517,6 +517,16 @@ impl Catalog {
         order
     }
 
+    /// One player's position without allocating or sorting an entire leaderboard.
+    /// Equal values keep their input order, exactly like the stable sort in ranked.
+    pub(crate) fn position_on(&self, board: Board, at: usize) -> Option<usize> {
+        let value = board.value(self.people.get(at)?);
+        let ahead = self.people.iter().enumerate().filter(|(index, person)| {
+            value.total_cmp(&board.value(person)).then_with(|| index.cmp(&at)).is_lt()
+        }).count();
+        Some(ahead + 1)
+    }
+
     pub fn marked(&mut self, everyone: &[wire::Person]) {
         for person in &mut self.people {
             let said = everyone.iter().find(|said| match (person.player, said.player) {
@@ -952,36 +962,20 @@ impl Catalog {
     }
 
     pub fn front_pictures(&self, rows: usize) -> Vec<(String, u32)> {
-        let mut wanted: Vec<(String, u32)> = Vec::new();
-        let mut want = |url: &str, side: u32| {
-            if !url.is_empty() && !wanted.iter().any(|(kept, _)| kept == url) {
-                wanted.push((url.to_owned(), side));
-            }
-        };
-        if let Some(me) = &self.me {
-            want(&me.person.avatar, 256);
-            want(&me.person.cover, COVER);
-        }
-        for person in &self.people {
-            want(&person.avatar, 128);
-        }
-        for friend in &self.friends {
-            want(&friend.avatar, 128);
-        }
-        let mut newest: Vec<&LivePlay> = self.live.iter().collect();
-        newest.sort_by_key(|play| std::cmp::Reverse(play.at));
-        for play in newest.iter().take(rows) {
-            if let Some(card) = self.maps.get(play.map).and_then(MapRef::card) {
-                want(&card, 400);
-            }
-        }
-        wanted
+        self.collect_pictures(rows, true)
     }
 
     pub fn pictures_with(&self, rows: usize) -> Vec<(String, u32)> {
-        let mut wanted: Vec<(String, u32)> = Vec::new();
-        let mut want = |url: &str, side: u32| {
-            if !url.is_empty() && !wanted.iter().any(|(kept, _)| kept == url) {
+        self.collect_pictures(rows, false)
+    }
+
+    fn collect_pictures<'a>(&'a self, rows: usize, front_only: bool) -> Vec<(String, u32)> {
+        use std::collections::HashSet;
+        let mut wanted = Vec::new();
+        // First request wins, including the larger portrait of the signed-in user.
+        let mut profiles = HashSet::new();
+        let mut want = |url: &'a str, side: u32| {
+            if !url.is_empty() && profiles.insert(url) {
                 wanted.push((url.to_owned(), side));
             }
         };
@@ -992,34 +986,47 @@ impl Catalog {
         for person in &self.people {
             want(&person.avatar, 128);
         }
-        for person in &self.people {
-            want(&person.cover, BACKDROP);
+        if !front_only {
+            for person in &self.people {
+                want(&person.cover, BACKDROP);
+            }
         }
         for friend in &self.friends {
             want(&friend.avatar, 128);
         }
-        for friend in &self.friends {
-            want(&friend.cover, BACKDROP);
+        if !front_only {
+            for friend in &self.friends {
+                want(&friend.cover, BACKDROP);
+            }
         }
-        let mut newest: Vec<&LivePlay> = self.live.iter().collect();
+
+        // Several scores and difficulties can refer to one set. Deduplicate
+        // before formatting URLs, keeping feed order independent of hash order.
+        let mut sets = HashSet::new();
+        let mut want_map = |map: &MapRef, side: u32| {
+            let Some(set) = map.set else { return };
+            if !sets.insert((set, side)) { return; }
+            let url = if side == POSTER { map.poster() } else { map.card() };
+            if let Some(url) = url.filter(|url| !profiles.contains(url.as_str())) {
+                wanted.push((url, side));
+            }
+        };
+        let mut newest: Vec<_> = self.live.iter().collect();
         newest.sort_by_key(|play| std::cmp::Reverse(play.at));
         for play in newest.iter().take(rows) {
-            if let Some(card) = self.maps.get(play.map).and_then(MapRef::card) {
-                want(&card, 400);
+            if let Some(map) = self.maps.get(play.map) {
+                want_map(map, 400);
             }
         }
-        let later: std::collections::HashSet<usize> = newest.iter().skip(rows).map(|play| play.map).collect();
-        for (at, map) in self.maps.iter().enumerate() {
-            if !later.contains(&at) {
-                if let Some(card) = map.card() {
-                    want(&card, 400);
+        if !front_only {
+            let later: HashSet<_> = newest.iter().skip(rows).map(|play| play.map).collect();
+            for (at, map) in self.maps.iter().enumerate() {
+                if !later.contains(&at) { want_map(map, 400); }
+            }
+            for play in self.people.iter().filter(|person| person.you).flat_map(|person| &person.top) {
+                if let Some(map) = self.maps.get(play.map) {
+                    want_map(map, POSTER);
                 }
-            }
-        }
-        let tops: Vec<usize> = self.people.iter().filter(|person| person.you).flat_map(|person| person.top.iter().map(|play| play.map)).collect();
-        for at in tops {
-            if let Some(poster) = self.maps.get(at).and_then(MapRef::poster) {
-                want(&poster, POSTER);
             }
         }
         wanted
@@ -1520,30 +1527,6 @@ pub mod wire {
         pub hash: String,
     }
 
-    impl Card {
-        pub fn freshened(mut self, person: &super::Person) -> Card {
-            if person.pp > 0 {
-                self.pp = f64::from(person.pp);
-            }
-            if person.rank > 0 {
-                self.global_rank = f64::from(person.rank);
-            }
-            if person.accuracy > 0.0 {
-                self.accuracy = f64::from(person.accuracy);
-            }
-            if person.plays > 0 {
-                self.play_count = f64::from(person.plays);
-            }
-            if person.hours > 0 && (self.play_seconds / 3600.0).floor() != f64::from(person.hours) {
-                self.play_seconds = f64::from(person.hours) * 3600.0;
-            }
-            if person.score > 0 {
-                self.ranked_score = person.score as f64;
-            }
-            self
-        }
-    }
-
     pub fn enriched(bot: Option<&Card>, osu: Option<&Card>) -> Option<Card> {
         let (bot, osu) = match (bot, osu) {
             (Some(bot), Some(osu)) => (bot, osu),
@@ -1791,7 +1774,8 @@ mod tests {
         let wanted: Vec<String> = catalog.pictures_with(1).into_iter().map(|(url, _)| url).collect();
         assert_eq!(wanted, [catalog.maps[3].card().expect("a picture")], "the feed opens on the newest play");
         let wanted: Vec<String> = catalog.pictures_with(2).into_iter().map(|(url, _)| url).collect();
-        assert_eq!(wanted, [catalog.maps[3].card().expect("a picture"), catalog.maps[2].card().expect("a picture")]);        assert_eq!(catalog.front_pictures(1), [(catalog.maps[3].card().expect("a picture"), 400)], "before the feed is opened only its first rows are fetched");
+        assert_eq!(wanted, [catalog.maps[3].card().expect("a picture"), catalog.maps[2].card().expect("a picture")]);
+        assert_eq!(catalog.front_pictures(1), [(catalog.maps[3].card().expect("a picture"), 400)], "before the feed is opened only its first rows are fetched");
         catalog.people = Catalog::staged(vec![shape.clone()], "someone", 2000).people;
         for (at, person) in catalog.people.iter_mut().enumerate() {
             person.avatar = format!("https://a.ppy.sh/{at}");
@@ -1886,6 +1870,19 @@ mod tests {
             if let Kind::Title(code) = &happening.kind {
                 assert!(catalog.people[happening.who].titles.contains(code));
             }
+        }
+    }
+
+    #[test]
+    fn a_single_position_matches_every_leaderboard_including_ties() {
+        let mut catalog = Catalog::staged(Vec::new(), "", 0);
+        catalog.people.push(catalog.people[0].clone());
+        catalog.people.push(catalog.people[1].clone());
+        for board in Board::ALL {
+            for (index, player) in catalog.ranked(board).into_iter().enumerate() {
+                assert_eq!(catalog.position_on(board, player), Some(index + 1), "{board:?} / {player}");
+            }
+            assert_eq!(catalog.position_on(board, catalog.people.len()), None);
         }
     }
 

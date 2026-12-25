@@ -124,7 +124,7 @@ fn every_frame_is_the_size_of_its_window_and_stays_clear_of_the_bottom() {
 fn every_state_keeps_its_buttons_on_screen() {
     backend();
     use iced_test::Simulator;
-    let labels = ["Continue", "Use this", "Use both", "Browse…", "Open Dossier", "Check again", "Continue anyway", "Продолжить", "Выбрать", "Выбрать оба", "Обзор…", "Открыть Dossier", "Проверить снова", "Продолжить без него"];
+    let labels = ["Continue", "Use this", "Use both", "Browse", "Open Dossier", "Check again", "Continue anyway", "Продолжить", "Выбрать", "Выбрать оба", "Обзор", "Открыть Dossier", "Проверить снова", "Продолжить без него"];
     let mut lost = Vec::new();
     for (name, flow, size) in gallery::every_frame() {
         let backdrop = dossier_native::ui::backdrop_handle();

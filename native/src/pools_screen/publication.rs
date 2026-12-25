@@ -113,7 +113,7 @@ pub(super) fn publish_panel<'a>(state: &'a State, editor: &'a Editor, pool: &'a 
         .padding(24)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: k, ..Color::from_rgb(0.071, 0.027, 0.039) })),
+            background: Some(Background::Color(Color { a: k, ..pool_menu_fill() })),
             border: Border { color: crate::theme::outline(soft(0.16, k)), width: 1.0, radius: 16.0.into() },
             ..container::Style::default()
         })

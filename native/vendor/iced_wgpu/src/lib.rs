@@ -148,6 +148,7 @@ impl Renderer {
 
         self.quad.trim();
         self.triangle.trim();
+        self.engine.triangle_pipeline.trim_targets(viewport.physical_size());
         self.text.trim();
 
         // TODO: Provide window id (?)

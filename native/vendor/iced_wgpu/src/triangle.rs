@@ -10,9 +10,6 @@ use rustc_hash::FxHashMap;
 use std::collections::hash_map;
 use std::sync::Weak;
 
-const INITIAL_INDEX_COUNT: usize = 1_000;
-const INITIAL_VERTEX_COUNT: usize = 1_000;
-
 pub type Batch = Vec<Item>;
 
 pub fn group_count(batch: &Batch) -> usize {
@@ -160,7 +157,7 @@ impl Storage {
                 }
             }
             hash_map::Entry::Vacant(entry) => {
-                let mut layer = Layer::new(device, solid, gradient);
+                let mut layer = Layer::new(device, solid, gradient, cache.batch());
 
                 layer.prepare(
                     device,
@@ -251,6 +248,7 @@ impl State {
                             device,
                             &pipeline.solid,
                             &pipeline.gradient,
+                            meshes,
                         ));
                     }
 
@@ -419,6 +417,12 @@ impl State {
 }
 
 impl Pipeline {
+    pub fn trim_targets(&self, size: Size<u32>) {
+        if let Some(msaa) = &self.msaa {
+            msaa.trim(size);
+        }
+    }
+
     pub fn is_grouped(&self) -> bool {
         self.msaa.is_some()
     }
@@ -485,16 +489,28 @@ impl Layer {
         device: &wgpu::Device,
         solid: &solid::Pipeline,
         gradient: &gradient::Pipeline,
+        meshes: &[Mesh],
     ) -> Self {
+        // Each layer has separate solid and gradient buffers. Most UI layers
+        // only use one of them, including the cached canvas path.
+        let count = mesh::attribute_count_of(meshes);
         Self {
             index_buffer: Buffer::new(
                 device,
                 "iced_wgpu.triangle.index_buffer",
-                INITIAL_INDEX_COUNT,
+                count.indices,
                 wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             ),
-            solid: solid::Layer::new(device, &solid.constants_layout),
-            gradient: gradient::Layer::new(device, &gradient.constants_layout),
+            solid: solid::Layer::new(
+                device,
+                &solid.constants_layout,
+                count.solid_vertices,
+            ),
+            gradient: gradient::Layer::new(
+                device,
+                &gradient.constants_layout,
+                count.gradient_vertices,
+            ),
         }
     }
 
@@ -807,11 +823,12 @@ mod solid {
         pub fn new(
             device: &wgpu::Device,
             constants_layout: &wgpu::BindGroupLayout,
+            vertex_count: usize,
         ) -> Self {
             let vertices = Buffer::new(
                 device,
                 "iced_wgpu.triangle.solid.vertex_buffer",
-                triangle::INITIAL_VERTEX_COUNT,
+                vertex_count,
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             );
 
@@ -960,11 +977,12 @@ mod gradient {
         pub fn new(
             device: &wgpu::Device,
             constants_layout: &wgpu::BindGroupLayout,
+            vertex_count: usize,
         ) -> Self {
             let vertices = Buffer::new(
                 device,
                 "iced_wgpu.triangle.gradient.vertex_buffer",
-                triangle::INITIAL_VERTEX_COUNT,
+                vertex_count,
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             );
 

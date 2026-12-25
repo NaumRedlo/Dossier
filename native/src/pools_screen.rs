@@ -1664,13 +1664,13 @@ fn hatched_cover<'a>() -> Element<'a, Message> {
 }
 
 fn tinted(colour: Color, share: f32, k: f32) -> Color {
-    Color { a: k, ..ui::mix(theme::GROUND, colour, share) }
+    Color { a: k, ..ui::mix(theme::ground(), theme::live(colour), share) }
 }
 
 const WARM: Color = Color::from_rgb(0.98, 0.80, 0.80);
 
 fn soft(share: f32, k: f32) -> Color {
-    tinted(WARM, share * 0.8, k)
+    tinted(theme::mix_color(WARM, Color::from_rgb8(171, 231, 237), theme::winter_t()), share * 0.8, k)
 }
 
 fn number_badge<'a>(number: usize, lit: bool) -> Element<'a, Message> {
@@ -1705,14 +1705,14 @@ fn row_style(selected: bool) -> impl Fn(&iced::Theme, button::Status) -> button:
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if selected {
-                Color::from_rgba(0.886, 0.282, 0.282, 0.035)
+                theme::accent_alpha(0.035)
             } else if lit {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.012)
             } else {
                 Color::TRANSPARENT
             })),
             text_color: INK,
-            border: Border { color: crate::theme::outline(if selected { Color::from_rgba(0.886, 0.282, 0.282, 0.6) } else { Color::TRANSPARENT }), width: 1.0, radius: 12.0.into() },
+            border: Border { color: crate::theme::outline(if selected { theme::accent_alpha(0.6) } else { Color::TRANSPARENT }), width: 1.0, radius: 12.0.into() },
             shadow: iced::Shadow::default(),
             snap: true,
         }
@@ -1730,6 +1730,10 @@ fn surface_style(lit: bool) -> impl Fn(&iced::Theme, button::Status) -> button::
             snap: true,
         }
     }
+}
+
+fn pool_menu_fill() -> Color {
+    theme::mix_color(Color::from_rgb(0.071, 0.027, 0.039), Color::from_rgb8(9, 19, 25), theme::winter_t())
 }
 
 fn panel_box<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
@@ -1755,7 +1759,7 @@ fn sheet_box<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
         .padding(22)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.075, 0.035, 0.045, k))),
+            background: Some(Background::Color(ui::dim(theme::mix_color(Color::from_rgb(0.075, 0.035, 0.045), Color::from_rgb8(10, 22, 28), theme::winter_t()), k))),
             border: Border { color: crate::theme::outline(soft(0.07, k)), width: 1.0, radius: 16.0.into() },
             shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5 * k), offset: iced::Vector::new(0.0, 12.0), blur_radius: 32.0 },
             ..container::Style::default()
@@ -1859,8 +1863,8 @@ fn conflict_banner<'a>(state: &State, pool: &Pool, words: &'a Words, width: f32)
         .padding([14, 18])
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.886, 0.282, 0.282, 0.05 * k))),
-            border: Border { color: crate::theme::outline(Color::from_rgba(0.886, 0.282, 0.282, 0.4 * k)), width: 1.0, radius: 12.0.into() },
+            background: Some(Background::Color(theme::accent_alpha(0.05 * k))),
+            border: Border { color: crate::theme::outline(theme::accent_alpha(0.4 * k)), width: 1.0, radius: 12.0.into() },
             ..container::Style::default()
         })
         .into()
@@ -2053,7 +2057,7 @@ fn view_at<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, i
         }
         if let Some(pool) = footed.filter(|_| !(editor.choosing && !editor.marked.is_empty())) {
             layers.push(ui::fading(ui::appear(t, 5), || {
-                let strip = container(container(pool_foot(state, pool, words)).max_width(max_width)).center_x(Length::Fill).padding(Padding { top: 8.0, right: 24.0, bottom: 18.0, left: 24.0 }).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..theme::GROUND })), ..container::Style::default() });
+                let strip = container(container(pool_foot(state, pool, words)).max_width(max_width)).center_x(Length::Fill).padding(Padding { top: 8.0, right: 24.0, bottom: 18.0, left: 24.0 }).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..theme::ground() })), ..container::Style::default() });
                 container(column![ui::rise(theme::GROUND, 28.0), strip]).height(Length::Fill).align_y(iced::alignment::Vertical::Bottom).into()
             }));
         }
@@ -2088,7 +2092,7 @@ fn view_at<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<String, i
                     container(scrollable(side).height(Length::Shrink).style(ui::thin_scroll).direction(ui::hidden_bar()))
                         .width(wide)
                         .height(Length::Shrink)
-                        .style(move |_| container::Style { background: Some(Background::Color(Color { a: seen, ..theme::GROUND })), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() })
+                        .style(move |_| container::Style { background: Some(Background::Color(Color { a: seen, ..theme::ground() })), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() })
                         .into()
                 });
                 layers.push(ui::inert(veil, still));

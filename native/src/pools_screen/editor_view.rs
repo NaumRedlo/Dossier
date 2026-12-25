@@ -48,7 +48,7 @@ pub(super) fn slot_menu<'a>(at: usize, words: &'a Words) -> Element<'a, Message>
         line("pool-menu-remove", "Delete", WARNED, Message::Clear(at)),
     ]
     .spacing(2);
-    menu_box(lines.into(), 300.0, 8.0, 12.0, Color::from_rgb(0.114, 0.043, 0.059))
+    menu_box(lines.into(), 300.0, 8.0, 12.0, theme::mix_color(Color::from_rgb(0.114, 0.043, 0.059), Color::from_rgb8(14, 31, 38), theme::winter_t()))
 }
 
 pub fn commands(state: &State, editor: &Editor, pool: &Pool) -> Vec<(&'static str, String, Option<Message>)> {
@@ -76,7 +76,7 @@ pub fn commands(state: &State, editor: &Editor, pool: &Pool) -> Vec<(&'static st
 
 pub(super) fn palette<'a>(state: &'a State, editor: &'a Editor, pool: &'a Pool, words: &'a Words) -> Element<'a, Message> {
     let k = ui::fade();
-    let ground = Color::from_rgb(0.071, 0.027, 0.039);
+    let ground = pool_menu_fill();
     if editor.history {
         let mut lines = column![menu_line(words.t("pool-history-back"), String::new(), MUTED, Some(Message::History(false)), false, 40.0)].spacing(2);
         for held in state.versions.iter().filter(|held| held.id == pool.id) {
@@ -156,7 +156,7 @@ pub(super) fn editor_toolbar<'a>(state: &'a State, editor: &'a Editor, pool: &'a
             let k = ui::fade();
             let field = text_input(&words.t("pool-find"), &editor.find).on_input(Message::Find).font(theme::SANS).size(14.0).padding(0).style(ui::bare_input(ui::fade())).width(Length::Fill);
             left = left.push(container(row![glyph(Icon::Search, 14.0, MUTED), field].spacing(8).align_y(iced::Center)).padding([0, 12]).width((width - 730.0).clamp(140.0, 260.0)).center_y(CONTROL).style(move |_| container::Style {
-                background: Some(Background::Color(Color { a: k, ..ui::mix(theme::GROUND, Color::BLACK, 0.26) })),
+                background: Some(Background::Color(Color { a: k, ..ui::mix(theme::ground(), Color::BLACK, 0.26) })),
                 border: Border { color: crate::theme::outline(soft(0.08, k)), width: 1.0, radius: 8.0.into() },
                 ..container::Style::default()
             }));
@@ -281,7 +281,7 @@ pub(super) fn editor_tools<'a>(state: &'a State, editor: &'a Editor, pool: &'a P
     if editor.history {
         return ui::under_leaning(line, Some(palette(state, editor, pool, words)), Message::History(false), ui::Lean::Left(0.0), 8.0);
     }
-    let made = || menu_box(categories_panel(pool, editor, words), 560.0, 16.0, 14.0, Color::from_rgb(0.071, 0.027, 0.039));
+    let made = || menu_box(categories_panel(pool, editor, words), 560.0, 16.0, 14.0, pool_menu_fill());
     let sheet = if pool.collection {
         None
     } else if editor.categories {
@@ -345,7 +345,7 @@ pub(super) fn backdrop_panel<'a>(state: &'a State, pool: &'a Pool, words: &'a Wo
             .height(44.0)
             .style(ui::button_faded(move |_: &iced::Theme, status: button::Status| {
                 let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style { background: Some(Background::Color(Color::from_rgb(0.051, 0.02, 0.031))), text_color: INK, border: Border { color: crate::theme::outline(if on { ACCENT } else { soft(if hot { 0.3 } else { 0.12 }, 1.0) }), width: if on { 2.0 } else { 1.0 }, radius: 8.0.into() }, shadow: iced::Shadow::default(), snap: true }
+                button::Style { background: Some(Background::Color(theme::ground())), text_color: INK, border: Border { color: crate::theme::outline(if on { ACCENT } else { soft(if hot { 0.3 } else { 0.12 }, 1.0) }), width: if on { 2.0 } else { 1.0 }, radius: 8.0.into() }, shadow: iced::Shadow::default(), snap: true }
             }))
             .on_press(press)
             .into()
@@ -393,7 +393,7 @@ pub(super) fn backdrop_panel<'a>(state: &'a State, pool: &'a Pool, words: &'a Wo
     ]
     .spacing(20);
     container(inside).padding(24).width(400.0).style(move |_| container::Style {
-        background: Some(Background::Color(Color { a: k, ..Color::from_rgb(0.071, 0.027, 0.039) })),
+        background: Some(Background::Color(Color { a: k, ..pool_menu_fill() })),
         border: Border { color: crate::theme::outline(soft(0.08, k)), width: 1.0, radius: 14.0.into() },
         ..container::Style::default()
     }).into()
@@ -426,8 +426,8 @@ pub(super) fn catalogue_toast<'a>(error: &str, words: &'a Words) -> Element<'a, 
     .spacing(14)
     .align_y(iced::Center);
     iced::widget::opaque(container(inside).padding([18, 18]).width(400.0).style(move |_| container::Style {
-        background: Some(Background::Color(Color { a: k, ..Color::from_rgb(0.114, 0.043, 0.059) })),
-        border: Border { color: crate::theme::outline(Color::from_rgba(0.886, 0.282, 0.282, 0.4 * k)), width: 1.0, radius: 14.0.into() },
+        background: Some(Background::Color(Color { a: k, ..theme::mix_color(Color::from_rgb(0.114, 0.043, 0.059), Color::from_rgb8(14, 31, 38), theme::winter_t()) })),
+        border: Border { color: crate::theme::outline(crate::theme::accent_alpha(0.4 * k)), width: 1.0, radius: 14.0.into() },
         ..container::Style::default()
     }))
 }
@@ -642,7 +642,7 @@ pub(super) fn editor_view<'a>(state: &'a State, editor: &'a Editor, pool: &'a Po
             .grab_from(0.0)
             .grab_high(ROW_HIGH + 16.0)
             .radius(TILE_ROUND)
-            .solid(theme::GROUND)
+            .solid(theme::ground())
             .into()
     };
     let list: Element<'a, Message> = if pool.slots.is_empty() {

@@ -47,8 +47,8 @@ fn every_ledger_name_starts_on_the_same_line() {
     for lang in Lang::ALL {
         let mut ui = frame_of("device", lang);
         let names: Vec<&str> = match lang {
-            Lang::En => vec!["Language", "osu! folder", "Bot"],
-            Lang::Ru => vec!["Язык", "Папка osu!", "Бот"],
+            Lang::En => vec!["Language", "osu! folder", "Dossier account"],
+            Lang::Ru => vec!["Язык", "Папка osu!", "Аккаунт Dossier"],
         };
         let lefts: Vec<f32> = names.iter().map(|n| bounds(&mut ui, n).x).collect();
         for left in &lefts {
@@ -61,12 +61,12 @@ fn every_ledger_name_starts_on_the_same_line() {
 
 #[test]
 fn the_reason_the_path_and_the_ledger_hang_off_one_left_edge() {
-    let home = format!("~{}osu", std::path::MAIN_SEPARATOR);
     for lang in Lang::ALL {
         let mut ui = frame_of("folder-stable", lang);
-        let (why, ledger, path) = match lang {
-            Lang::En => (bounds(&mut ui, "osu! found on this device"), bounds(&mut ui, "Language"), bounds(&mut ui, &home)),
-            Lang::Ru => (bounds(&mut ui, "osu! найдена на этом устройстве"), bounds(&mut ui, "Язык"), bounds(&mut ui, &home)),
+        let path = ui.find(iced::widget::Id::new("setup-path")).unwrap().bounds();
+        let (why, ledger) = match lang {
+            Lang::En => (bounds(&mut ui, "osu! found on this device"), bounds(&mut ui, "Language")),
+            Lang::Ru => (bounds(&mut ui, "osu! найдена на этом устройстве"), bounds(&mut ui, "Язык")),
         };
         same(ledger.x - why.x, 26.0, "a ledger name sits one glyph and one gap in from the content edge");
         same(path.x - why.x, 12.0, "the path sits one control inset in from the content edge");
@@ -95,8 +95,8 @@ fn the_buttons_of_a_row_share_a_middle() {
     for lang in Lang::ALL {
         let mut ui = frame_of("folder-stable", lang);
         let (back, add, go) = match lang {
-            Lang::En => (bounds(&mut ui, "Back"), bounds(&mut ui, "Add another…"), bounds(&mut ui, "Use this")),
-            Lang::Ru => (bounds(&mut ui, "Назад"), bounds(&mut ui, "Добавить ещё…"), bounds(&mut ui, "Выбрать")),
+            Lang::En => (bounds(&mut ui, "Back"), bounds(&mut ui, "Add another"), bounds(&mut ui, "Use this")),
+            Lang::Ru => (bounds(&mut ui, "Назад"), bounds(&mut ui, "Добавить ещё"), bounds(&mut ui, "Выбрать папку")),
         };
         same(middle(back), middle(add), "quiet buttons share a middle");
         same(middle(add), middle(go), "the primary button shares it too");
@@ -105,16 +105,36 @@ fn the_buttons_of_a_row_share_a_middle() {
 }
 
 #[test]
-fn the_waiting_line_and_the_code_stack_under_the_caption() {
+fn osu_login_aligns_with_the_wizard_actions_without_a_telegram_code() {
     for lang in Lang::ALL {
         let mut ui = frame_of("bot-waiting", lang);
-        let (cap, code, open, waiting) = match lang {
-            Lang::En => (bounds(&mut ui, "Confirmation code"), bounds(&mut ui, "K7QN-M4XZ"), bounds(&mut ui, "Open Telegram"), bounds(&mut ui, "Waiting for confirmation…")),
-            Lang::Ru => (bounds(&mut ui, "Код подтверждения"), bounds(&mut ui, "K7QN-M4XZ"), bounds(&mut ui, "Открыть Telegram"), bounds(&mut ui, "Ожидание подтверждения…")),
+        let (login, back, skip) = match lang {
+            Lang::En => (bounds(&mut ui, "Sign in with osu!"), bounds(&mut ui, "Back"), bounds(&mut ui, "Skip")),
+            Lang::Ru => (bounds(&mut ui, "Войти через osu!"), bounds(&mut ui, "Назад"), bounds(&mut ui, "Пропустить")),
         };
-        same(cap.x, code.x, "the code starts under its caption");
-        assert!((open.x - cap.x - 12.0).abs() < 1.0, "the button label is one inset in: {} against {}", open.x, cap.x);
-        assert!(waiting.x > cap.x, "the waiting line follows its dot");
-        assert!(cap.y < code.y && code.y < open.y && open.y < waiting.y, "caption, code, button, waiting — in that order");
+        same(login.x, back.x, "sign-in and back share a left inset");
+        same(middle(back), middle(skip), "back and skip share a row");
+        assert!(login.y < back.y);
+        assert!(ui.find("K7QN-M4XZ").is_err());
     }
+}
+
+#[test]
+fn long_paths_keep_the_switches_aligned_and_clickable() {
+    let (_, mut flow) = gallery::states(Lang::Ru).into_iter().find(|(n, _)| n == "folder-both").unwrap();
+    let backdrop = dossier_native::ui::backdrop_handle();
+    let size = Size::new(980.0, 720.0);
+    let before = {
+        let mut ui = Simulator::with_size(dossier_native::settings(), size, gallery::frame(&flow, &backdrop));
+        ui.find(iced::widget::Id::new("setup-switch-1")).unwrap().bounds()
+    };
+    flow.sources[0].root = std::path::PathBuf::from("Library/Application Support/CrossOver/".repeat(6));
+    let mut ui = Simulator::with_size(dossier_native::settings(), size, gallery::frame(&flow, &backdrop));
+    let after = ui.find(iced::widget::Id::new("setup-switch-1")).unwrap().bounds();
+    assert_eq!(before, after);
+    assert_eq!(after.size(), Size::new(42., 24.));
+    ui.point_at(after.center());
+    let _ = ui.simulate(iced_test::simulator::click());
+    assert!(ui.into_messages().any(|event| matches!(event,
+        dossier_native::Message::FirstRun(dossier_native::first_run::Message::Switch(1, false)))));
 }

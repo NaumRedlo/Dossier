@@ -62,6 +62,7 @@ pub enum State {
     Unknown,
     Checking,
     Latest { at: i64 },
+    PreviewAvailable { version: String },
     Found(Release),
     Getting { release: Release, done: u64, total: Option<u64> },
     Ready { release: Release, staged: Staged },
@@ -124,11 +125,37 @@ pub fn newest(json: &str, current: &str, platform: &str) -> Result<Option<Releas
 }
 
 fn newest_in(json: &str, current: &str, platform: &str, preview: bool) -> Result<Option<Release>, String> {
+    Ok(channels(json, current, platform)?.select(preview))
+}
+
+// Resolve the channel when the response arrives, since the user can change it mid-check.
+#[derive(Debug, Clone, Default)]
+pub struct Channels {
+    stable: Option<Release>,
+    latest: Option<Release>,
+}
+
+impl Channels {
+    fn select(self, preview: bool) -> Option<Release> {
+        if preview { self.latest } else { self.stable }
+    }
+
+    pub fn status(self, preview: bool, at: i64) -> State {
+        if !preview && self.stable.is_none() {
+            if let Some(release) = self.latest {
+                return State::PreviewAvailable { version: release.version };
+            }
+        }
+        self.select(preview).map_or(State::Latest { at }, State::Found)
+    }
+}
+
+fn channels(json: &str, current: &str, platform: &str) -> Result<Channels, String> {
     let list: Vec<Wire> = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let now = version(current).unwrap_or((0, 0, 0));
-    let best = list
+    let candidates = list
         .into_iter()
-        .filter(|release| !release.draft && (preview || !release.prerelease))
+        .filter(|release| !release.draft)
         .filter_map(|release| {
             let at = version(&release.tag_name)?;
             let shown = format!("{}.{}.{}", at.0, at.1, at.2);
@@ -148,9 +175,20 @@ fn newest_in(json: &str, current: &str, platform: &str, preview: bool) -> Result
                 },
             ))
         })
-        .filter(|(at, _)| *at > now)
-        .max_by_key(|(at, _)| *at);
-    Ok(best.map(|(_, release)| release))
+        .filter(|(at, _)| *at > now);
+    let mut result = Channels::default();
+    let (mut stable, mut latest) = (now, now);
+    for (at, release) in candidates {
+        if !release.pre && at > stable {
+            stable = at;
+            result.stable = Some(release.clone());
+        }
+        if at > latest {
+            latest = at;
+            result.latest = Some(release);
+        }
+    }
+    Ok(result)
 }
 
 fn client(patience: Duration) -> Result<reqwest::blocking::Client, String> {
@@ -167,6 +205,10 @@ pub fn check() -> Result<Option<Release>, String> {
 }
 
 pub fn check_channel(preview: bool) -> Result<Option<Release>, String> {
+    Ok(check_channels()?.select(preview))
+}
+
+pub fn check_channels() -> Result<Channels, String> {
     let platform = platform().ok_or("no build for this system")?;
     let text = client(Duration::from_secs(30))?
         .get(LIST)
@@ -177,7 +219,7 @@ pub fn check_channel(preview: bool) -> Result<Option<Release>, String> {
         .map_err(|e| e.to_string())?
         .text()
         .map_err(|e| e.to_string())?;
-    newest_in(&text, crate::bot::BUILD, platform, preview)
+    channels(&text, crate::bot::BUILD, platform)
 }
 
 pub fn place() -> Place {
@@ -518,6 +560,16 @@ mod tests {
         {"tag_name": "v0.89.4", "prerelease": true, "html_url": "o", "assets": [
             {"name": "dossier-0.89.4-windows-x64.zip", "browser_download_url": "https://x/o.zip", "size": 5}]}
     ]"#;
+
+    #[test]
+    fn preview_only_updates_require_an_explicit_channel_change() {
+        let releases = channels(LISTED, "0.90.0", "windows-x64").unwrap();
+        let stable = releases.clone().status(false, 42);
+        assert!(matches!(&stable, State::PreviewAvailable { version } if version == "0.90.1"));
+        assert!(!stable.waiting());
+        assert!(matches!(releases.status(true, 42), State::Found(release) if release.pre));
+        assert!(matches!(channels(LISTED, "0.90.1", "windows-x64").unwrap().status(false, 42), State::Latest { at: 42 }));
+    }
 
     #[test]
     fn stable_channel_skips_preview_builds() {

@@ -25,7 +25,9 @@ const BAD: Color = iced::color!(0xf38a8a);
 const TRUSTED_LEAST: u64 = 10;
 const TRUSTED_PRECISION: f64 = 0.90;
 const PICKED: Color = Color { a: 0.55, ..ACCENT };
-pub(crate) const LIT: Color = Color::from_rgba(0.21, 0.058, 0.072, 0.94);
+fn selected_fill() -> Color {
+    theme::mix_color(Color::from_rgba(0.21, 0.058, 0.072, 0.94), Color { a: 0.94, ..theme::WINTER_ACCENT_TINT }, theme::winter_t())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -1907,7 +1909,11 @@ fn chip_k<'a>(said: String, on: bool, press: Message, k: f32) -> Element<'a, Mes
 }
 
 fn main_button_k<'a>(said: String, on: Option<Message>, k: f32) -> Element<'a, Message> {
-    let made = button(container(tight(said, theme::BODY * k, Color::WHITE)).center_x(Length::Fill).center_y((theme::CONTROL_HEIGHT + 6.0) * k))
+    primary_action(tight(said, theme::BODY * k, Color::WHITE), on, k)
+}
+
+fn primary_action<'a>(content: Element<'a, Message>, on: Option<Message>, k: f32) -> Element<'a, Message> {
+    let made = button(container(content).center_x(Length::Fill).center_y((theme::CONTROL_HEIGHT + 6.0) * k))
         .width(Length::Fill)
         .padding([0.0, 14.0 * k])
         .style(ui::button_faded(theme::primary));
@@ -2105,7 +2111,7 @@ fn filter_tile<'a>(label: String, count: usize, on: bool, press: Message, k: f32
             let bg = if on {
                 Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, if hovered { 0.20 } else { 0.14 })
             } else if hovered {
-                LIT
+                selected_fill()
             } else {
                 ROW
             };
@@ -2210,7 +2216,7 @@ fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide: f32) -> E
         ]
         .spacing(12)
         .align_y(Alignment::Center);
-        let fill = if on { LIT } else { ROW };
+        let fill = if on { selected_fill() } else { ROW };
         list = list.push(occupancy::mark(state, tile(fill, None, inside.into(), Some(Message::Pick(task.map.beatmap_id))), on, 12.0, |person| person.beatmap == Some(map.beatmap_id)));
     }
     if state.tasks().is_empty() {
@@ -2648,7 +2654,7 @@ fn duel_slot_button<'a>(w: &Words, state: &'a State, slot: &'static str, number:
         .padding(0)
         .style(ui::button_faded(move |_, status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let bg = if current { LIT } else if lit { workspace::HOVER } else { ROW };
+            let bg = if current { selected_fill() } else if lit { workspace::HOVER } else { ROW };
             let (border_color, width) = if current {
                 (PICKED, 1.5)
             } else if lit {
@@ -2868,7 +2874,7 @@ fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message> {
         let mut list = column![].spacing(2);
         for (index, each) in tournaments.iter().enumerate() {
             let on = index == at;
-            list = list.push(tile(if on { LIT } else { Color::TRANSPARENT }, None, words(tournament_name(w, each), 14.0 * k, if on { INK } else { MUTED }), Some(Message::Tournament(index))));
+            list = list.push(tile(if on { selected_fill() } else { Color::TRANSPARENT }, None, words(tournament_name(w, each), 14.0 * k, if on { INK } else { MUTED }), Some(Message::Tournament(index))));
         }
         list = list.push(tile(Color::TRANSPARENT, None, strong(w.t("desk-add-tournament"), 14.0 * k, INK), Some(Message::Adding(true))));
         aside = aside.push(list);
@@ -3079,7 +3085,7 @@ fn band_name(w: &Words, band: usize) -> String {
 }
 
 fn band_pill<'a>(said: String, on: bool, k: f32) -> Element<'a, Message> {
-    let fill = ui::faded(if on { ui::mix(ACCENT, theme::GROUND, 0.7) } else { workspace::ITEM });
+    let fill = ui::faded(if on { ui::mix(theme::accent(), theme::ground(), 0.7) } else { workspace::ITEM });
     container(text(said).font(theme::SANS_SEMI).size(11.5 * k).color(ui::faded(if on { INK } else { MUTED })).wrapping(text::Wrapping::None))
         .padding([4.0 * k, 5.0 * k])
         .style(move |_| container::Style {
@@ -3180,7 +3186,7 @@ fn held_card<'a>(w: &Words, state: &'a State, map: &Held, k: f32) -> Element<'a,
     }
     inner = inner.push(actions);
     let has_warnings = !map.warnings.is_empty();
-    let card_fill = ui::faded(if fresh { LIT } else { ROW });
+    let card_fill = ui::faded(if fresh { selected_fill() } else { ROW });
     let edge = ui::faded(if has_warnings { Color { a: 0.22, ..UNSURE } } else { Color::TRANSPARENT });
     let card = container(inner).padding(10).width(Length::Fill).style(move |_| container::Style {
         background: Some(Background::Color(card_fill)),
@@ -3753,7 +3759,7 @@ fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now: i64, k: f3
         ]
         .spacing(12)
         .align_y(Alignment::Center);
-        let fill = if on { LIT } else { ROW };
+        let fill = if on { selected_fill() } else { ROW };
         list = list.push(tile(fill, on.then_some((PICKED, 1.5)), container(inside).padding([2.0 * k, 4.0 * k]).into(), Some(Message::Version(version.version.clone()))));
     }
     if state.desk.versions.is_empty() && state.training.is_none() {
@@ -3921,7 +3927,7 @@ fn people_list<'a>(w: &Words, state: &'a State, owner: bool, k: f32) -> Element<
         let mut line = row![player_face(&name, held.osu_id, 38.0 * k), container(strong(name.clone(), 17.0 * k, INK)).width(Length::Fill)].spacing(12.0 * k).align_y(Alignment::Center);
         for role in &held.roles {
             if !owner || role == desk::OWNER {
-                let fill = ui::faded(LIT);
+                let fill = ui::faded(selected_fill());
                 line = line.push(container(strong(role_name(w, role), 14.0 * k, INK)).padding([6.0 * k, 12.0 * k]).style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 8.0.into(), ..Border::default() }, ..container::Style::default() }));
                 continue;
             }
@@ -3930,7 +3936,7 @@ fn people_list<'a>(w: &Words, state: &'a State, owner: bool, k: f32) -> Element<
             let inside = row![strong(said, 14.0 * k, if asking { BAD } else { INK }), glyph(Icon::Close, 13.0 * k, if asking { BAD } else { MUTED })].spacing(8).align_y(Alignment::Center);
             line = line.push(button(inside).padding([6.0 * k, 12.0 * k]).style(ui::button_faded(move |_, status| {
                 let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style { background: Some(Background::Color(if asking { ui::mix(ACCENT, theme::GROUND, 0.82) } else if lit { workspace::HOVER } else { workspace::ITEM })), text_color: INK, border: Border { radius: 8.0.into(), ..Border::default() }, ..button::Style::default() }
+                button::Style { background: Some(Background::Color(if asking { ui::mix(theme::accent(), theme::ground(), 0.82) } else if lit { workspace::HOVER } else { workspace::ITEM })), text_color: INK, border: Border { radius: 8.0.into(), ..Border::default() }, ..button::Style::default() }
             })).on_press_maybe((!state.posting).then(|| Message::Revoke(held.player, role.clone()))));
         }
         let row_fill = ui::faded(ROW);
@@ -4077,7 +4083,7 @@ fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> Element<'a
             bar(progress, if all_out { FAINT } else if complete { GOOD } else { ACCENT }),
         ]
         .spacing(7);
-        list = list.push(tile(if on { LIT } else { ROW }, on.then_some((PICKED, 1.5)), inside.into(), Some(Message::Batch(batch.name.clone(), batch.year))));
+        list = list.push(tile(if on { selected_fill() } else { ROW }, on.then_some((PICKED, 1.5)), inside.into(), Some(Message::Batch(batch.name.clone(), batch.year))));
     }
     let aside = container(column![list_head, scrollable(list).direction(ui::hidden_bar()).height(Length::Fill)].spacing(12))
         .padding(16)
@@ -4317,7 +4323,7 @@ fn mark_of(action: &str) -> (Icon, Color) {
 }
 
 fn badge<'a>(icon: Icon, colour: Color, k: f32) -> Element<'a, Message> {
-    let fill = ui::faded(ui::mix(colour, theme::GROUND, 0.82));
+    let fill = ui::dim(ui::mix(theme::live(colour), theme::ground(), 0.82), ui::fade());
     container(glyph(icon, 16.0 * k, colour)).center_x(34.0 * k).center_y(34.0 * k).style(move |_| container::Style {
         background: Some(Background::Color(fill)),
         border: Border { radius: (17.0 * k).into(), ..Border::default() },
@@ -4488,7 +4494,7 @@ fn duel_tile<'a>(w: &Words, duel: &desk::Stuck, on: bool, now: i64, k: f32) -> E
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let fill = if on { LIT } else { ROW };
+    let fill = if on { selected_fill() } else { ROW };
     tile(fill, on.then_some((PICKED, 1.5)), inside.into(), Some(Message::Stuck(duel.id.clone())))
 }
 
@@ -4688,9 +4694,15 @@ fn meta_pill<'a>(value: String, k: f32) -> Element<'a, Message> {
 }
 
 fn process_button<'a>(w: &Words, state: &State, label: String, press: Option<Message>, k: f32) -> Element<'a, Message> {
-    if state.posting {
-        button(container(busy(w, state, k)).center_x(Length::Fill).center_y(workspace::CONTROL * k)).padding([0, 12]).style(ui::button_faded(theme::primary)).into()
-    } else { main_button_k(label, press, k) }
+    // Keep the label's intrinsic width while the request is in flight.
+    let action = if state.posting {
+        let footprint = tight(label, theme::BODY * k, Color::TRANSPARENT);
+        let spinner = container(busy(w, state, k)).center(Length::Fill).id("desk-process-spinner");
+        primary_action(stack![footprint, spinner].into(), None, k)
+    } else {
+        main_button_k(label, press, k)
+    };
+    container(action).id("desk-process-action").into()
 }
 
 fn busy<'a>(_w: &Words, state: &State, k: f32) -> Element<'a, Message> {

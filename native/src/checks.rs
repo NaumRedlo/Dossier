@@ -27,6 +27,9 @@ pub fn ffmpeg_on_path() -> Option<PathBuf> {
     if own_works(&own) {
         return Some(own);
     }
+    if crate::sources::setup_home().is_some() {
+        return None;
+    }
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let on_path: Vec<PathBuf> = std::env::var_os("PATH").map(|paths| std::env::split_paths(&paths).collect()).unwrap_or_default();
     on_path.into_iter().chain(usual_places()).map(|dir| dir.join(name)).find(|candidate| runnable(candidate))

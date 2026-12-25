@@ -47,8 +47,8 @@ pub const BANNERS_AT_ONCE: usize = 12;
 pub const BANNERS_EVERY: std::time::Duration = std::time::Duration::from_millis(300);
 
 pub fn banner_of(path: &std::path::Path) -> Option<iced::widget::image::Handle> {
-    let picture = ::image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
-    let filled = picture.resize_to_fill(BANNER.0, BANNER.1, ::image::imageops::FilterType::CatmullRom).to_rgba8();
+    let picture = crate::ui::media::read_picture(std::io::BufReader::new(std::fs::File::open(path).ok()?))?;
+    let filled = crate::ui::media::cover_pixels(picture, BANNER.0, BANNER.1, ::image::imageops::FilterType::CatmullRom)?.into_rgba8();
     Some(iced::widget::image::Handle::from_rgba(BANNER.0, BANNER.1, filled.into_raw()))
 }
 pub const UNFOLD: f32 = 0.18;
@@ -99,7 +99,7 @@ const SCRIM: Color = theme::GROUND;
 const PANEL: Color = theme::SLAB_SOLID;
 
 fn fade_by(k: f32, colour: Color) -> Color {
-    Color { a: colour.a * k, ..colour }
+    ui::dim(theme::live(colour), k)
 }
 
 fn gently(k: f32) -> f32 {
@@ -118,6 +118,8 @@ pub struct SceneLayout {
     pub details_width: f32,
     pub tall: f32,
     pub narrow: bool,
+    pub stats_scale: f32,
+    pub gap: f32,
     pub grow: f32,
 }
 
@@ -844,7 +846,7 @@ impl Main {
         let flash = self.head_flash_amount(first);
         let card: Element<'_, Message> = if flash > 0.001 {
             let k = ui::fade();
-            let wash = Color { a: 0.22 * flash * k, ..ui::mix(ACCENT, Color::WHITE, 0.36) };
+            let wash = Color { a: 0.22 * flash * k, ..ui::mix(theme::accent(), Color::WHITE, 0.36) };
             let sheen = container(Space::new().width(Length::Fill).height(height)).style(move |_| container::Style {
                 background: Some(Background::Color(wash)),
                 border: Border { radius: iced::border::Radius { top_left: 0.0, top_right: 12.0, bottom_right: 12.0, bottom_left: 0.0 }, ..Border::default() },
@@ -878,21 +880,12 @@ impl Main {
         };
         let small = |said: String| text(said).font(theme::MONO).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(MUTED));
         let sub: Element<'_, Message> = if self.group == Group::Flat { row![small(entry.player.clone()), small(when)].spacing(12).into() } else { small(when).into() };
-        let title = text(title).font(theme::SANS_SEMI).size(theme::BODY).wrapping(text::Wrapping::None).color(ui::faded(INK));
-        let mut name = match self.group {
-            Group::Maps => row![title],
-            _ => row![container(title).width(Length::Fill).clip(true)],
-        }
-        .spacing(8)
-        .align_y(iced::Center);
-        for acronym in entry.mods.iter().filter(|acronym| crate::modicons::shown(acronym)) {
-            name = name.push(super::mod_badge_sized(acronym, 16.0));
-        }
+        let name = replay_label(title, &entry.mods, theme::BODY, 16.0, self.group == Group::Maps);
         let rating = self.ratings.known.get(&entry.replay_hash);
         let pp = rating.map(|r| format!("{}pp", r.pp.round() as i64)).unwrap_or_else(|| "—".to_owned());
         let numbers: Element<'_, Message> = match (self.group, entry.map.as_ref()) {
             (Group::Maps, Some(map)) => {
-                let version = ui::fitted(&map.version, theme::SANS_SEMI, theme::CAPTION, VERSION_ROOM);
+                let version = ui::fitted(&map.version, theme::SANS_SEMI, theme::CAPTION, VERSION_ROOM.min(self.carousel_width() * 0.26));
                 let mut said = column![].spacing(4).align_x(iced::alignment::Horizontal::Right);
                 if let Some(stars) = rating.map(|r| r.stars) {
                     said = said.push(crate::dossier::star_pill(w.decimal(stars, 2), stars as f32, 12.0));
@@ -924,7 +917,7 @@ impl Main {
             Some(frame) => {
                 let shown = self.cover_shown(&entry.map_hash);
                 stack![
-                    container(crate::film::show_cover(&frame, ui::fade() * shown, 9.0, if chosen { PICKED } else { CARD }, REPLAY_FLOOR)).padding(Padding { top: 1.0, right: 1.0, bottom: 1.0, left: 0.0 }).width(Length::Fill).height(height),
+                    container(crate::film::show_cover(&frame, ui::fade() * shown, 9.0, theme::live(if chosen { PICKED } else { CARD }), REPLAY_FLOOR)).padding(Padding { top: 1.0, right: 1.0, bottom: 1.0, left: 0.0 }).width(Length::Fill).height(height),
                     content,
                 ]
                 .into()
@@ -934,7 +927,7 @@ impl Main {
         let flash = self.choose_flash_amount(at);
         let face: Element<'_, Message> = if flash > 0.001 {
             let k = ui::fade();
-            let wash = Color { a: 0.13 * flash * k, ..ui::mix(ACCENT, Color::WHITE, 0.3) };
+            let wash = Color { a: 0.13 * flash * k, ..ui::mix(theme::accent(), Color::WHITE, 0.3) };
             let sheen = container(Space::new().width(Length::Fill).height(height)).style(move |_| container::Style {
                 background: Some(Background::Color(wash)),
                 border: Border { radius: iced::border::Radius { top_left: 0.0, top_right: 10.0, bottom_right: 10.0, bottom_left: 0.0 }, ..Border::default() },
@@ -975,15 +968,22 @@ impl Main {
 
     pub(super) fn scene_layout(&self) -> SceneLayout {
         let room = (self.width - self.carousel_width() - 80.0).max(200.0);
-        let narrow = room < 640.0;
-        let below = HEAD_H + STATS_H + 2.0 * SCENE_GAP + if narrow { ACTIONS_H + STATS_H + STATS_GAP + SCENE_GAP } else { 0.0 };
         let height = (self.height - TOP - 28.0).max(240.0);
+        // On a short viewport an extra row takes most of the preview away.
+        // Fit the stats as a unit while keeping the player and actions at UI scale.
+        let stacked = HEAD_H + 2.0 * STATS_H + STATS_GAP + ACTIONS_H + 3.0 * SCENE_GAP;
+        let compact = room < 640.0 && height < room * 9.0 / 16.0 + stacked;
+        let narrow = room < if compact { 536.0 } else { 640.0 };
+        let stats_scale = if !compact { 1.0 } else if narrow { 0.90 } else { room / 640.0 };
+        let gap = if compact { 10.0 } else { SCENE_GAP };
+        let below = HEAD_H + STATS_H * stats_scale + 2.0 * gap
+            + if narrow { ACTIONS_H + (STATS_H + STATS_GAP) * stats_scale + gap } else { 0.0 };
         let tall = (room * 9.0 / 16.0).min(height - below).max(120.0);
         let wide = tall * 16.0 / 9.0;
         let grow = ((height - tall) / below).min(wide / GROW_WIDTH).clamp(1.0, GROW_MOST);
         // Only the video needs a fixed aspect ratio. Keep space for the player and mods.
         let details_width = wide.max(room.min(GROW_WIDTH));
-        SceneLayout { wide, details_width, tall, narrow, grow }
+        SceneLayout { wide, details_width, tall, narrow, stats_scale, gap, grow }
     }
 
     fn scene_panel(&self) -> Element<'_, Message> {
@@ -991,7 +991,7 @@ impl Main {
         let Some(entry) = self.chosen_entry() else {
             return self.viewer(1.0);
         };
-        let SceneLayout { wide, details_width, tall, narrow, grow } = self.scene_layout();
+        let SceneLayout { wide, details_width, tall, narrow, stats_scale, gap, grow } = self.scene_layout();
         let before = self.live_before.as_ref();
         let behind = |seen: f32| -> Element<'_, Message> {
             match before.filter(|_| seen < 0.999) {
@@ -1020,34 +1020,31 @@ impl Main {
         let rating = self.ratings.known.get(&entry.replay_hash).copied();
         let told = TOLD_FLOOR + (1.0 - TOLD_FLOOR) * self.told.interpolate(0.0, 1.0, self.now);
         let (head, stats) = ui::fading(told, || {
-            let player = ui::moving_text(entry.player.clone(), theme::SANS_SEMI, 24.0 * grow, INK);
-            let mut name_width = ui::text_width(&entry.player, theme::SANS_SEMI, 24.0 * grow).ceil() + 2.0;
-            let mut name = row![player].spacing(10).align_y(iced::Center);
-            for acronym in entry.mods.iter().filter(|acronym| crate::modicons::shown(acronym)) {
-                name = name.push(super::mod_badge_sized(acronym, 20.0 * grow));
-                name_width += 10.0 + 20.0 * grow;
-            }
-            let name = container(name).max_width(name_width);
+            let name = replay_label(entry.player.clone(), &entry.mods, 24.0 * grow, 20.0 * grow, true);
             let when = row![
                 text(w.with("replay-when", &[("day", w.day(entry.played_at, self.now_unix)), ("time", w.clock(entry.played_at))])).font(theme::MONO).size(theme::CAPTION * grow).color(ui::faded(FAINT)),
-                text(self.client_said(entry)).font(theme::MONO).size(theme::CAPTION * grow).color(ui::faded(match entry.client {
-                    crate::library::Client::Stable => theme::SHARED,
-                    crate::library::Client::Lazer => ACCENT,
-                })),
+                text(self.client_said(entry)).font(theme::MONO).size(theme::CAPTION * grow).color(match entry.client {
+                    crate::library::Client::Stable => ui::faded(theme::SHARED),
+                    crate::library::Client::Lazer => ui::dim(theme::ACCENT, ui::fade()),
+                }),
             ]
             .spacing(12);
             let identity = container(column![name, when].spacing(2.0 * grow)).width(Length::Fill);
             let head = row![self.rank_tile(entry.grade, RANK_LARGE * grow, self.glowing()), identity].spacing(16).align_y(iced::Center).width(wide);
-            (head, self.stats_panel(entry, rating, wide, grow, narrow))
+            let stats = self.stats_panel(entry, rating, wide / stats_scale, grow, narrow);
+            (head, ui::scaled(stats, stats_scale))
         });
         let required = ["render", "render-later", "open", "get-the-map"].iter()
             .map(|key| ui::text_width(&w.t(key), theme::SANS_SEMI, theme::BODY))
             .fold(0.0, f32::max) + ui::text_width(&w.t("share"), theme::SANS_SEMI, theme::BODY) + 64.;
-        let room = if narrow { wide } else { wide - RANK_LARGE * grow - 210. };
+        let mod_count = entry.mods.iter().filter(|m| crate::modicons::shown(m)).count();
+        let identity = ui::text_width(&entry.player, theme::SANS_SEMI, 24.0 * grow).ceil()
+            + mod_count as f32 * (20.0 * grow + 5.0) + 36.0;
+        let room = if narrow { wide } else { wide - RANK_LARGE * grow - identity.clamp(210.0, 300.0) };
         let scale = (ACTIONS_SCALE * grow.min(1.2)).min(room / required).max(0.7);
         let actions = ui::scaled(row![self.share_button(entry), self.action(entry)].spacing(8).align_y(iced::Center), scale);
         let mut head = head;
-        let gap = SCENE_GAP * grow;
+        let gap = gap * grow;
         if narrow {
             let actions = container(actions).width(wide).align_x(iced::alignment::Horizontal::Right);
             return column![screen, head, stats, actions].spacing(gap).align_x(iced::Center).width(Length::Fill).into();
@@ -1071,19 +1068,19 @@ impl Main {
         let [c300, c100, c50, miss] = entry.counts;
         let hit_size = if entry.mania.is_some() { HIT_SIZE * 0.82 } else { HIT_SIZE } * grow;
         let hit = |label: &str, colour: Color, count: u16| row![
-            text(label.to_owned()).font(theme::MONO).size(hit_size).wrapping(text::Wrapping::None).color(ui::faded(colour)),
+            text(label.to_owned()).font(theme::MONO).size(hit_size).wrapping(text::Wrapping::None).color(ui::dim(colour, ui::fade())),
             text(count.to_string()).font(theme::MONO_BOLD).size(hit_size).wrapping(text::Wrapping::None).color(ui::faded(INK)),
         ].spacing(6);
         let hits = match entry.mania {
             Some(mania) => row![
                 column![hit("MAX", theme::GRADE_SS, mania.max), hit("300", theme::HIT_300, c300)].spacing(10.0 * grow),
                 column![hit("200", theme::HIT_100, mania.good), hit("100", theme::GRADE_C, c100)].spacing(10.0 * grow),
-                column![hit("50", theme::HIT_50, c50), hit("×", ACCENT, miss)].spacing(10.0 * grow),
+                column![hit("50", theme::HIT_50, c50), hit("×", theme::DANGER, miss)].spacing(10.0 * grow),
             ]
             .spacing(12.0 * grow),
             None => row![
                 column![hit("300", theme::HIT_300, c300), hit("100", theme::HIT_100, c100)].spacing(10.0 * grow),
-                column![hit("50", theme::HIT_50, c50), hit("×", ACCENT, miss)].spacing(10.0 * grow),
+                column![hit("50", theme::HIT_50, c50), hit("×", theme::DANGER, miss)].spacing(10.0 * grow),
             ]
             .spacing(20.0 * grow),
         };
@@ -1193,13 +1190,50 @@ impl Main {
     }
 }
 
+// Measure the space left by the rank, rating and actions before laying out
+// badges. A shrinking text label must never squeeze a circle into an oval.
+fn replay_label<'a>(title: String, mods: &'a [String], font: f32, side: f32, player: bool) -> Element<'a, Message> {
+    let alpha = ui::fade();
+    let mods: Vec<_> = mods.iter().filter(|m| crate::modicons::shown(m)).collect();
+    let line = iced::widget::responsive(move |size| ui::fading(alpha, || {
+        let gap = 5.0;
+        let slots = ((size.width - 44.0) / (side + gap)).floor().max(0.0) as usize;
+        let extra = mods.len() > slots;
+        let visible = mods.len().min(slots.saturating_sub(usize::from(extra)));
+        let mut line = row![].spacing(gap).align_y(iced::Center);
+        if player {
+            line = line.push(ui::moving_text(title.clone(), theme::SANS_SEMI, font, INK));
+        } else {
+            line = line.push(container(text(title.clone()).font(theme::SANS_SEMI).size(font)
+                .wrapping(text::Wrapping::None).color(ui::faded(INK))).width(Length::Fill).clip(true));
+        }
+        for acronym in &mods[..visible] {
+            line = line.push(super::mod_badge_sized(acronym, side));
+        }
+        if extra && size.width >= 24.0 {
+            let more = text(format!("+{}", mods.len() - visible)).font(theme::SANS_SEMI)
+                .size(theme::CAPTION).color(ui::faded(MUTED));
+            let names = mods[visible..].iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ");
+            line = line.push(ui::tip(more, names));
+        }
+        let max = if player {
+            ui::text_width(&title, theme::SANS_SEMI, font).ceil() + 2.0
+                + visible as f32 * (side + gap) + if extra { 30.0 } else { 0.0 }
+        } else {
+            size.width
+        };
+        container(line).max_width(max).into()
+    }));
+    container(line).width(Length::Fill).height((font * 1.3).max(side)).into()
+}
+
 fn card_style(on: bool, replay: bool, focused: bool, marked: bool, flash: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let lit = focused || matches!(status, button::Status::Hovered | button::Status::Pressed);
         let base_fill = match (on, replay) {
             _ if marked => MARKED,
             (true, true) => PICKED,
-            _ if focused => ui::mix(CARD_LIT, PICKED, 0.5),
+            _ if focused => ui::mix(theme::live(CARD_LIT), theme::live(PICKED), 0.5),
             _ if lit => CARD_LIT,
             _ => CARD,
         };
@@ -1208,10 +1242,10 @@ fn card_style(on: bool, replay: bool, focused: bool, marked: bool, flash: f32) -
         } else if flash > 0.001 {
             let boost = if replay { 0.16 } else { 0.26 };
             let edge_alpha = if replay { 0.48 } else { 0.68 };
-            let edge_tint = if replay { ui::mix(ACCENT, Color::WHITE, 0.2) } else { ui::mix(ACCENT, Color::WHITE, 0.28) };
+            let edge_tint = if replay { ui::mix(theme::accent(), Color::WHITE, 0.2) } else { ui::mix(theme::accent(), Color::WHITE, 0.28) };
             let edge_width = if replay { 1.25 } else { 1.5 };
             (
-                ui::mix(base_fill, ui::mix(ACCENT, Color::WHITE, 0.28), boost * flash),
+                ui::mix(theme::live(base_fill), ui::mix(theme::accent(), Color::WHITE, 0.28), boost * flash),
                 Color { a: edge_alpha * flash, ..edge_tint },
                 edge_width,
             )

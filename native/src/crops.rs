@@ -1,14 +1,34 @@
-use std::collections::HashMap;
+use std::cell::RefCell;
 
 use iced::advanced::image::Id;
 use iced::widget::image::Handle;
+use crate::ui::media::{read_picture, ImageCache};
 
-const KEPT: usize = 256;
-const CIRCLE_KEPT: usize = 512;
+const MIB: usize = 1024 * 1024;
+type CropKey = (Id, u32, u32, u32, bool);
+type BackdropKey = (Id, u32, u32, u8, [u8; 3]);
 
 thread_local! {
-    static CROPS: std::cell::RefCell<HashMap<(Id, u32, u32), Handle>> = std::cell::RefCell::new(HashMap::new());
-    static CIRCLES: std::cell::RefCell<HashMap<Id, Handle>> = std::cell::RefCell::new(HashMap::new());
+    static CROPS: RefCell<ImageCache<CropKey>> = RefCell::new(ImageCache::new(256, 64 * MIB));
+    static CIRCLES: RefCell<ImageCache<Id>> = RefCell::new(ImageCache::new(512, 64 * MIB));
+    static SUNK: RefCell<ImageCache<BackdropKey>> = RefCell::new(ImageCache::new(6, 24 * MIB));
+}
+
+// Keep enough warm artwork for a quick return. Releasing derived handles
+// does not touch the originals, which are shared with the active view.
+pub(crate) fn trim_inactive() {
+    CROPS.with_borrow_mut(|cache| cache.trim_to(10 * MIB));
+    CIRCLES.with_borrow_mut(|cache| cache.trim_to(8 * MIB));
+    SUNK.with_borrow_mut(|cache| cache.trim_to(4 * MIB));
+}
+
+pub(crate) fn usage() -> [(&'static str, usize, usize); 3] {
+    let named = |name, (count, bytes)| (name, count, bytes);
+    [
+        named("avatar_masks", CIRCLES.with_borrow(ImageCache::usage)),
+        named("cropped_art", CROPS.with_borrow(ImageCache::usage)),
+        named("shaded_art", SUNK.with_borrow(ImageCache::usage)),
+    ]
 }
 
 pub fn region(source: (u32, u32), wide: f32, high: f32) -> (u32, u32, u32, u32) {
@@ -56,7 +76,6 @@ fn rounded(pixels: &mut [u8], width: u32, height: u32, wide: f32, high: f32, rou
 
 const CALM: f32 = 0.34;
 const DEEPEST: f32 = 0.55;
-const DIMMED: u32 = 2_000_000_000;
 
 pub fn luminance(pixels: &[u8]) -> f32 {
     let mut sum = 0.0f64;
@@ -84,14 +103,9 @@ fn dim(pixels: &mut [u8]) {
     }
 }
 
-const SUNK_KEPT: usize = 6;
 const SUNK_LEVEL: f32 = 0.4;
 const SUNK_SIDE: f32 = 0.08;
 const SUNK_TOP: f32 = 0.16;
-
-thread_local! {
-    static SUNK: std::cell::RefCell<Vec<((Id, u32, u32, u8, [u8; 3]), Handle)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
 
 pub fn sink(pixels: &mut [u8], width: u32, height: u32, shade: f32, ground: [u8; 3]) {
     for row in 0..height {
@@ -136,7 +150,7 @@ pub fn sunk(handle: &Handle, wide: f32, high: f32, dim: u8, ground: [u8; 3]) -> 
         return handle.clone();
     }
     let key = (*id, (wide / 16.0).round() as u32, high.round() as u32, dim, ground);
-    if let Some(kept) = SUNK.with(|kept| kept.borrow().iter().find(|(held, _)| *held == key).map(|(_, made)| made.clone())) {
+    if let Some(kept) = SUNK.with_borrow_mut(|cache| cache.get(&key)) {
         return kept;
     }
     let (left, top, cut_wide, cut_high) = region((*width, *height), wide, high);
@@ -147,13 +161,7 @@ pub fn sunk(handle: &Handle, wide: f32, high: f32, dim: u8, ground: [u8; 3]) -> 
     }
     sink(&mut cut, cut_wide, cut_high, f32::from(dim.min(100)) / 100.0, ground);
     let made = Handle::from_rgba(cut_wide, cut_high, cut);
-    SUNK.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        if kept.len() >= SUNK_KEPT {
-            kept.remove(0);
-        }
-        kept.push((key, made.clone()));
-    });
+    SUNK.with_borrow_mut(|cache| cache.remember(key, &made));
     made
 }
 
@@ -164,16 +172,26 @@ fn mask_circle(pixels: &mut [u8], side: u32) {
     // Leave transparent texels at the four poles even after minification.
     let radius = (centre - (size / 40.).max(0.5) - feather * 0.5).max(0.5);
     let edge = radius + feather * 0.5;
-    for row in 0..side {
-        let dy = row as f32 + 0.5 - centre;
-        let dy2 = dy * dy;
-        for column in 0..side {
-            let dx = column as f32 + 0.5 - centre;
-            let dist = (dx * dx + dy2).sqrt();
-            let seen = ((edge - dist) / feather).clamp(0.0, 1.0);
-            if seen < 1.0 {
-                let at = ((row * side + column) * 4 + 3) as usize;
-                pixels[at] = (f32::from(pixels[at]) * seen).round() as u8;
+    // All four quadrants share the same coverage, but their original
+    // alpha can differ. Stop at the opaque interior on each scan line.
+    let side = side as usize;
+    for y in 0..side.div_ceil(2) {
+        let dy = y as f32 + 0.5 - centre;
+        let other_y = side - 1 - y;
+        for x in 0..side.div_ceil(2) {
+            let dx = x as f32 + 0.5 - centre;
+            let seen = ((edge - (dx * dx + dy * dy).sqrt()) / feather).clamp(0.0, 1.0);
+            if seen >= 1.0 { break; }
+            let other_x = side - 1 - x;
+            let mut apply = |row: usize, col: usize| {
+                let alpha = &mut pixels[(row * side + col) * 4 + 3];
+                *alpha = (f32::from(*alpha) * seen).round() as u8;
+            };
+            apply(y, x);
+            if x != other_x { apply(y, other_x); }
+            if y != other_y {
+                apply(other_y, x);
+                if x != other_x { apply(other_y, other_x); }
             }
         }
     }
@@ -181,49 +199,39 @@ fn mask_circle(pixels: &mut [u8], side: u32) {
 
 pub fn circle(handle: &Handle) -> Handle {
     let id = handle.id();
-    if let Some(kept) = CIRCLES.with(|circles| circles.borrow().get(&id).cloned()) {
+    if let Some(kept) = CIRCLES.with_borrow_mut(|cache| cache.get(&id)) {
         return kept;
     }
-    let decoded: Option<(u32, u32, Vec<u8>)> = match handle {
-        Handle::Rgba { width, height, pixels, .. } => {
-            if *width == 0 || *height == 0 || pixels.len() < (*width as usize) * (*height as usize) * 4 {
-                None
-            } else {
-                Some((*width, *height, pixels.to_vec()))
-            }
-        }
-        Handle::Bytes(_, bytes) => ::image::load_from_memory(bytes).ok().map(|img| {
-            let rgba = img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            (w, h, rgba.into_raw())
-        }),
-        Handle::Path(_, path) => ::image::open(path).ok().map(|img| {
-            let rgba = img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            (w, h, rgba.into_raw())
-        }),
+    let made = match handle {
+        Handle::Rgba { width, height, pixels, .. } => masked_square(*width, *height, pixels),
+        Handle::Bytes(_, bytes) => read_picture(std::io::Cursor::new(bytes)).and_then(masked_image),
+        Handle::Path(_, path) => std::fs::File::open(path).ok()
+            .and_then(|file| read_picture(std::io::BufReader::new(file)))
+            .and_then(masked_image),
     };
-    let Some((width, height, pixels)) = decoded else {
-        return handle.clone();
-    };
+    let Some(made) = made else { return handle.clone() };
+    CIRCLES.with_borrow_mut(|cache| cache.remember(id, &made));
+    made
+}
+
+fn masked_image(image: image::DynamicImage) -> Option<Handle> {
+    let rgba = image.into_rgba8();
+    masked_square(rgba.width(), rgba.height(), &rgba)
+}
+
+fn masked_square(width: u32, height: u32, pixels: &[u8]) -> Option<Handle> {
+    let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if len == 0 || pixels.len() < len { return None; }
     let side = width.min(height);
     let left = (width - side) / 2;
     let top = (height - side) / 2;
     let mut out = Vec::with_capacity((side as usize) * (side as usize) * 4);
     for row in top..top + side {
-        let from = ((row * width + left) * 4) as usize;
+        let from = (row as usize * width as usize + left as usize) * 4;
         out.extend_from_slice(&pixels[from..from + (side as usize) * 4]);
     }
     mask_circle(&mut out, side);
-    let made = Handle::from_rgba(side, side, out);
-    CIRCLES.with(|circles| {
-        let mut circles = circles.borrow_mut();
-        if circles.len() >= CIRCLE_KEPT {
-            circles.clear();
-        }
-        circles.insert(id, made.clone());
-    });
-    made
+    Some(Handle::from_rgba(side, side, out))
 }
 
 pub fn fitted(handle: &Handle, wide: f32, high: f32, round: f32) -> Handle {
@@ -241,14 +249,16 @@ fn cut(handle: &Handle, wide: f32, high: f32, round: f32, calmed: bool) -> Handl
     if wide < 1.0 || high < 1.0 {
         return handle.clone();
     }
-    let key = (*id, (wide * 10.0).round() as u32, (high * 10.0).round() as u32 + (round.max(0.0) * 10.0).round() as u32 * 100_000 + if calmed { DIMMED } else { 0 });
-    if let Some(kept) = CROPS.with(|crops| crops.borrow().get(&key).cloned()) {
+    let key = (*id, (wide * 10.0).round() as u32, (high * 10.0).round() as u32,
+        (round.max(0.0) * 10.0).round() as u32, calmed);
+    if let Some(kept) = CROPS.with_borrow_mut(|cache| cache.get(&key)) {
         return kept;
     }
     let (left, top, cut_wide, cut_high) = region((*width, *height), wide, high);
-    let made = if cut_wide == *width && cut_high == *height && round <= 0.0 && !calmed {
-        handle.clone()
-    } else {
+    if cut_wide == *width && cut_high == *height && round <= 0.0 && !calmed {
+        return handle.clone();
+    }
+    let made = {
         let mut cut = Vec::with_capacity((cut_wide * cut_high * 4) as usize);
         for row in top..top + cut_high {
             let from = ((row * width + left) * 4) as usize;
@@ -262,13 +272,7 @@ fn cut(handle: &Handle, wide: f32, high: f32, round: f32, calmed: bool) -> Handl
         }
         Handle::from_rgba(cut_wide, cut_high, cut)
     };
-    CROPS.with(|crops| {
-        let mut crops = crops.borrow_mut();
-        if crops.len() >= KEPT {
-            crops.clear();
-        }
-        crops.insert(key, made.clone());
-    });
+    CROPS.with_borrow_mut(|cache| cache.remember(key, &made));
     made
 }
 
@@ -415,6 +419,39 @@ mod tests {
     fn a_dimmed_cut_and_a_plain_cut_are_kept_apart() {
         let handle = solid(250);
         assert_ne!(first_level(&fitted(&handle, 4.0, 4.0, 0.0)), first_level(&shaded(&handle, 4.0, 4.0, 0.0)));
+    }
+
+    #[test]
+    fn mirrored_circle_mask_preserves_each_pixels_own_alpha() {
+        for side in [1u32, 2, 3, 7, 16, 31, 64, 127, 256, 511] {
+            let mut pixels: Vec<_> = (0..side * side * 4).map(|i| (i % 251) as u8).collect();
+            let mut expected = pixels.clone();
+            let size = side as f32;
+            let feather = (size / 64.).clamp(1., 6.);
+            let edge = (size / 2. - (size / 40.).max(0.5) - feather / 2.).max(0.5) + feather / 2.;
+            for (i, pixel) in expected.chunks_exact_mut(4).enumerate() {
+                let x = (i as u32 % side) as f32 + 0.5 - size / 2.;
+                let y = (i as u32 / side) as f32 + 0.5 - size / 2.;
+                let amount = ((edge - (x * x + y * y).sqrt()) / feather).clamp(0., 1.);
+                pixel[3] = (f32::from(pixel[3]) * amount).round() as u8;
+            }
+            mask_circle(&mut pixels, side);
+            assert!(pixels == expected, "mask changed for a {side}px avatar");
+        }
+    }
+
+    #[test]
+    fn frequently_used_handles_survive_a_stream_of_new_avatars_and_crops() {
+        let avatar = solid(88);
+        let id = circle(&avatar).id();
+        let crop = fitted(&avatar, 4., 2., 0.).id();
+        for i in 0..600 {
+            let fresh = solid(i as u8);
+            let _ = circle(&fresh);
+            let _ = fitted(&fresh, 4., 2., 0.);
+            assert_eq!(circle(&avatar).id(), id);
+            assert_eq!(fitted(&avatar, 4., 2., 0.).id(), crop);
+        }
     }
 
     #[test]

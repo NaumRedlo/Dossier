@@ -9,8 +9,8 @@ pub(super) fn check_box<'a>(on: bool) -> Element<'a, Message> {
         .height(22.0)
         .center(22.0)
         .style(move |_| container::Style {
-            background: on.then_some(Background::Color(Color { a: k, ..ACCENT })),
-            border: Border { color: crate::theme::outline(if on { Color { a: k, ..ACCENT } } else { soft(0.16, k) }), width: 1.0, radius: 6.0.into() },
+            background: on.then_some(Background::Color(Color { a: k, ..theme::accent() })),
+            border: Border { color: crate::theme::outline(if on { Color { a: k, ..theme::accent() } } else { soft(0.16, k) }), width: 1.0, radius: 6.0.into() },
             ..container::Style::default()
         })
         .into()
@@ -65,8 +65,8 @@ pub(super) fn slot_row<'a>(pool: &'a Pool, at: usize, selected: bool, choosing: 
         .style(ui::button_faded(move |theme, status| {
             let mut style = row_style(selected)(theme, status);
             let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            style.background = backed.then_some(Background::Color(Color { a: 0.82 * ui::fade(), ..theme::GROUND }));
-            style.border.color = ui::faded(if selected || hot { colour } else { ui::mix(colour, theme::GROUND, 0.25) });
+            style.background = backed.then_some(Background::Color(Color { a: 0.82 * ui::fade(), ..theme::ground() }));
+            style.border.color = ui::faded(if selected || hot { colour } else { ui::mix(colour, theme::ground(), 0.25) });
             style.border.width = if selected { 2.0 } else if empty && !hot { 0.0 } else { 1.0 };
             style
         }))
@@ -108,14 +108,14 @@ pub(super) fn category_menu<'a>(pool: &Pool, at: usize, lit: bool) -> Element<'a
         }
     }).font(theme::MONO_BOLD).text_size(12.0).padding([4, 8]).handle(pick_list::Handle::None).width(wide)
         .menu_style(|_| iced::widget::overlay::menu::Style {
-            background: Color::from_rgb8(22, 19, 25).into(),
+            background: theme::live(Color::from_rgb8(22, 19, 25)).into(),
             border: Border::default().rounded(8),
-            text_color: INK,
-            selected_text_color: Color::from_rgb8(255, 112, 122),
-            selected_background: Color::from_rgb8(55, 20, 29).into(),
+            text_color: theme::live(INK),
+            selected_text_color: theme::accent_hot(),
+            selected_background: theme::live(Color::from_rgb8(55, 20, 29)).into(),
             shadow: crate::dropdown::shadow(),
         })
-        .style(move |_, status| pick_list::Style { text_color: ink, placeholder_color: muted, handle_color: muted, background: Background::Color(tinted(base, if matches!(status, pick_list::Status::Hovered | pick_list::Status::Opened { .. }) { 0.28 } else { 0.16 }, k)), border: Border { color: crate::theme::outline(if lit { Color { a: k, ..ACCENT } } else { Color::TRANSPARENT }), width: if lit { 2.0 } else { 0.0 }, radius: 6.0.into() } }).into()
+        .style(move |_, status| pick_list::Style { text_color: ink, placeholder_color: muted, handle_color: muted, background: Background::Color(tinted(base, if matches!(status, pick_list::Status::Hovered | pick_list::Status::Opened { .. }) { 0.28 } else { 0.16 }, k)), border: Border { color: crate::theme::outline(if lit { Color { a: k, ..theme::accent() } } else { Color::TRANSPARENT }), width: if lit { 2.0 } else { 0.0 }, radius: 6.0.into() } }).into()
 }
 
 pub(super) fn figure<'a>(label: String, value: String, size: f32, colour: Color) -> Element<'a, Message> {
@@ -130,7 +130,7 @@ pub(super) fn profile_bars<'a>(measure: &Measure, words: &Words) -> Element<'a, 
         let filled = percents[at].clamp(0, 100) as u16;
         let track = container(
             row![
-                container(Space::new().height(5.0)).width(Length::FillPortion(filled.max(1))).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..ACCENT })), border: Border { radius: 2.5.into(), ..Border::default() }, ..container::Style::default() }),
+                container(Space::new().height(5.0)).width(Length::FillPortion(filled.max(1))).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..theme::accent() })), border: Border { radius: 2.5.into(), ..Border::default() }, ..container::Style::default() }),
                 Space::new().width(Length::FillPortion((100 - filled).max(1))),
             ],
         )
@@ -338,7 +338,7 @@ pub(super) fn add_drop<'a>(state: &'a State, editor: &'a Editor, pool: &'a Pool,
             .padding([8, 12]).width(Length::Fill).style(ui::button_faded(theme::bare)).on_press(Message::Source(*source)).into()
     })).spacing(6);
     let active = sources.iter().position(|(source, _)| *source == editor.source).unwrap_or(0);
-    let tabs = ui::sliding(buttons, active, ui::Pill { fill: Color::from_rgba(0.886, 0.282, 0.282, 0.15), edge: Color::from_rgba(0.886, 0.282, 0.282, 0.4), radius: 8.0, underline: None });
+    let tabs = ui::sliding(buttons, active, ui::Pill { fill: crate::theme::accent_alpha(0.15), edge: crate::theme::accent_alpha(0.4), radius: 8.0, underline: None });
     body = body.push(tabs);
     if matches!(editor.source, SourceTab::Collections | SourceTab::Best) {
         if let Some(Notice::Already(at)) = &state.notice {
@@ -388,7 +388,7 @@ pub(super) fn add_drop<'a>(state: &'a State, editor: &'a Editor, pool: &'a Pool,
 }
 
 pub(super) fn add_box<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
-    menu_box(container(scrollable(inside).style(ui::thin_scroll).direction(ui::hidden_bar())).max_height(ADD_HIGH).into(), ADD_WIDE, 14.0, 14.0, Color::from_rgb(0.071, 0.027, 0.039))
+    menu_box(container(scrollable(inside).style(ui::thin_scroll).direction(ui::hidden_bar())).max_height(ADD_HIGH).into(), ADD_WIDE, 14.0, 14.0, pool_menu_fill())
 }
 
 pub(super) const ADD_WIDE: f32 = 560.0;

@@ -9,9 +9,9 @@ use iced::{
     Border, Color, Element, Length, Shadow, Vector,
 };
 
-const TEXT: Color = Color::from_rgb8(245, 238, 235);
-const MUTED: Color = Color::from_rgb8(190, 174, 179);
-const ACTIVE: Color = Color::from_rgb8(255, 112, 122);
+const TEXT: Color = theme::INK;
+const MUTED: Color = theme::MUTED;
+const ACTIVE: Color = theme::ACCENT_HOT;
 const FIELD: Color = Color::from_rgb8(33, 30, 34);
 const HOVER: Color = Color::from_rgb8(48, 43, 50);
 const SELECTED: Color = Color::from_rgb8(55, 20, 29);
@@ -36,7 +36,7 @@ pub(crate) fn choices<'a, M: Clone + 'a>(
             text(name)
                 .font(theme::SANS_SEMI)
                 .size(15)
-                .color(if on { ACTIVE } else { TEXT })
+                .color(theme::live(if on { ACTIVE } else { TEXT }))
                 .wrapping(text::Wrapping::None),
             Space::new().width(Length::Fill)
         ]
@@ -58,9 +58,9 @@ pub(crate) fn choices<'a, M: Clone + 'a>(
                         _ => Color::TRANSPARENT,
                     };
                     Style {
-                        background: Some(bg.into()),
+                        background: Some(theme::live(bg).into()),
                         border: Border::default().rounded(8),
-                        text_color: TEXT,
+                        text_color: theme::live(TEXT),
                         ..Default::default()
                     }
                 })
@@ -71,7 +71,7 @@ pub(crate) fn choices<'a, M: Clone + 'a>(
         .width(width)
         .padding(6)
         .style(|_| container::Style {
-            background: Some(Color::from_rgb8(22, 19, 25).into()),
+            background: Some(theme::live(Color::from_rgb8(22, 19, 25)).into()),
             border: Border::default().rounded(12),
             shadow: shadow(),
             ..Default::default()

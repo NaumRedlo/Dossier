@@ -20,12 +20,36 @@ const CHOSEN_LONGER: f32 = 8.0;
 const LEAN_LONGER: f32 = 18.0;
 const STAGGER: f32 = 0.04;
 const PLATE: f32 = 30.0;
-const REST: Color = Color::from_rgb(0.357, 0.255, 0.271);
-const FACE: (Color, Color) = (Color::from_rgb(0.086, 0.043, 0.055), Color::from_rgb(0.102, 0.05, 0.063));
-const LIT: (Color, Color) = (Color::from_rgb(0.122, 0.063, 0.078), Color::from_rgb(0.157, 0.082, 0.102));
-const CHOSEN: (Color, Color) = (Color::from_rgb(0.216, 0.059, 0.075), Color::from_rgb(0.31, 0.09, 0.106));
-const PLATE_FACE: Color = Color::from_rgb(0.169, 0.094, 0.11);
-const GLOW: Color = Color::from_rgba(0.914, 0.196, 0.251, 0.28);
+fn rest_color() -> Color {
+    theme::mix_color(Color::from_rgb(0.357, 0.255, 0.271), Color::from_rgb(0.245, 0.365, 0.392), theme::winter_t())
+}
+fn face_pair() -> (Color, Color) {
+    let t = theme::winter_t();
+    (
+        theme::mix_color(Color::from_rgb(0.086, 0.043, 0.055), Color::from_rgb(0.036, 0.086, 0.104), t),
+        theme::mix_color(Color::from_rgb(0.102, 0.05, 0.063), Color::from_rgb(0.044, 0.104, 0.124), t),
+    )
+}
+fn lit_pair() -> (Color, Color) {
+    let t = theme::winter_t();
+    (
+        theme::mix_color(Color::from_rgb(0.122, 0.063, 0.078), Color::from_rgb(0.052, 0.126, 0.148), t),
+        theme::mix_color(Color::from_rgb(0.157, 0.082, 0.102), Color::from_rgb(0.068, 0.162, 0.188), t),
+    )
+}
+fn chosen_pair() -> (Color, Color) {
+    let t = theme::winter_t();
+    (
+        theme::mix_color(Color::from_rgb(0.216, 0.059, 0.075), Color::from_rgb(0.056, 0.205, 0.232), t),
+        theme::mix_color(Color::from_rgb(0.31, 0.09, 0.106), Color::from_rgb(0.088, 0.295, 0.322), t),
+    )
+}
+fn plate_face() -> Color {
+    theme::mix_color(Color::from_rgb(0.169, 0.094, 0.11), Color::from_rgb(0.082, 0.165, 0.188), theme::winter_t())
+}
+fn glow_color() -> Color {
+    theme::mix_color(Color::from_rgba(0.914, 0.196, 0.251, 0.28), Color::from_rgba(0.235, 0.839, 0.816, 0.28), theme::winter_t())
+}
 const DROP: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.42);
 
 pub fn leaf_length(at: usize, count: usize, picked: f32, lean: f32) -> f32 {
@@ -126,11 +150,12 @@ fn leaf<'a, Message: Clone + 'a>(made: Leaf<Message>, lean: impl Fn(Option<&'sta
     let rest_high = TICK_HIGH + (TICK_CHOSEN_HIGH - TICK_HIGH) * picked;
     let high = rest_high + (LEAF - rest_high) * grown;
     let round = (high / 2.0).min(width);
-    let colour = ui::mix(MUTED, INK, lit.max(picked));
+    let accent = theme::accent();
+    let colour = ui::mix(theme::live(MUTED), theme::live(INK), lit.max(picked));
     let words = ((shown - 0.4) / 0.6).clamp(0.0, 1.0);
     let inside: Element<'a, Message> = if words > 0.0 {
         let ink = ui::faded(colour);
-        let plate_fill = Color { a: k * words, ..ui::mix(PLATE_FACE, theme::ACCENT, picked) };
+        let plate_fill = Color { a: k * words, ..ui::mix(plate_face(), accent, picked) };
         let plate = container(glyph(icon, 17.0, Color { a: words, ..ui::mix(colour, Color::WHITE, picked) })).center(PLATE).style(move |_| container::Style {
             background: Some(Background::Color(plate_fill)),
             border: Border { radius: (PLATE / 2.0).into(), ..Border::default() },
@@ -146,13 +171,17 @@ fn leaf<'a, Message: Clone + 'a>(made: Leaf<Message>, lean: impl Fn(Option<&'sta
     } else {
         Space::new().width(Length::Fill).height(high).into()
     };
-    let rest = ui::mix(REST, theme::ACCENT, picked);
+    let rest = ui::mix(rest_color(), accent, picked);
+    let face_p = face_pair();
+    let lit_p = lit_pair();
+    let chosen_p = chosen_pair();
+    let glow = glow_color();
     let stop = |pick: fn(&(Color, Color)) -> Color| {
-        let face = ui::mix(ui::mix(pick(&FACE), pick(&LIT), lit), pick(&CHOSEN), picked);
+        let face = ui::mix(ui::mix(pick(&face_p), pick(&lit_p), lit), pick(&chosen_p), picked);
         Color { a: k, ..ui::mix(rest, face, grown) }
     };
     let (from, to) = (stop(|pair| pair.0), stop(|pair| pair.1));
-    let cast = Color { a: (DROP.a + (GLOW.a - DROP.a) * picked) * k * grown, ..ui::mix(DROP, GLOW, picked) };
+    let cast = Color { a: (DROP.a + (glow.a - DROP.a) * picked) * k * grown, ..ui::mix(DROP, glow, picked) };
     let shadow = Shadow { color: cast, offset: Vector::new(5.0 - picked, 6.0 * (1.0 - picked)), blur_radius: 20.0 + 2.0 * picked };
     let face = button(inside).padding(0).width(Length::Fill).on_press_maybe((shown > 0.3).then_some(press)).style(move |_: &Theme, _| button::Style {
         background: Some(Background::Gradient(iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, from).add_stop(1.0, to).into())),

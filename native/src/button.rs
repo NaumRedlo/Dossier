@@ -20,6 +20,7 @@ pub fn button<'a, Message>(content: impl Into<Element<'a, Message>>) -> Button<'
 pub struct Button<'a, Message> {
     content: Element<'a, Message>,
     on_press: Option<Message>,
+    prepare: Option<fn(&Message) -> Option<Message>>,
     width: Length,
     height: Length,
     padding: Padding,
@@ -34,6 +35,7 @@ impl<'a, Message> Button<'a, Message> {
         Button {
             content,
             on_press: None,
+            prepare: None,
             width: size.width.fluid(),
             height: size.height.fluid(),
             padding: PADDING,
@@ -59,6 +61,12 @@ impl<'a, Message> Button<'a, Message> {
 
     pub fn on_press(mut self, on_press: Message) -> Self {
         self.on_press = Some(on_press);
+        self
+    }
+
+    /// Start reversible work on pointer down. Only a release inside activates the button.
+    pub(crate) fn prepare_with(mut self, prepare: fn(&Message) -> Option<Message>) -> Self {
+        self.prepare = Some(prepare);
         self
     }
 
@@ -216,7 +224,12 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for Button<'a, Me
         let over = cursor.is_over(layout.bounds());
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                if self.on_press.is_some() && over {
+                if let Some(action) = self.on_press.as_ref().filter(|_| over) {
+                    if !state.held {
+                        if let Some(message) = self.prepare.and_then(|prepare| prepare(action)) {
+                            shell.publish(message);
+                        }
+                    }
                     state.held = true;
                     shell.capture_event();
                 }
@@ -232,7 +245,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for Button<'a, Me
                     }
                 }
             }
-            Event::Touch(touch::Event::FingerLost { .. }) => state.held = false,
+            Event::Touch(touch::Event::FingerLost { .. }) | Event::Window(window::Event::Unfocused) => state.held = false,
             _ => {}
         }
         let current = if self.on_press.is_none() {
@@ -305,6 +318,28 @@ impl<'a, Message: Clone + 'a> From<Button<'a, Message>> for Element<'a, Message>
 mod tests {
     use super::{blend, sunk, Style};
     use iced::{Background, Color};
+
+    #[cfg(feature = "gpu-tests")]
+    #[test]
+    fn pointer_down_prepares_once_and_only_an_inside_release_activates() {
+        use iced::{mouse, window, Event, Point, Size};
+        let down = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let up = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let click = |outside: bool, cancel: bool| {
+            let action = super::button(iced::widget::Space::new().width(80).height(40))
+                .on_press(2u8).prepare_with(|_| Some(1));
+            let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(200., 100.), action);
+            screen.point_at(Point::new(15., 15.));
+            screen.simulate([down.clone(), down.clone()]);
+            if outside { screen.point_at(Point::new(130., 60.)); }
+            if cancel { screen.simulate([Event::Window(window::Event::Unfocused)]); }
+            screen.simulate([up.clone()]);
+            screen.into_messages().collect::<Vec<_>>()
+        };
+        assert_eq!(click(false, false), vec![1, 2]);
+        assert_eq!(click(true, false), vec![1]);
+        assert_eq!(click(false, true), vec![1]);
+    }
 
     fn filled(colour: Color) -> Style {
         Style { background: Some(Background::Color(colour)), ..Style::default() }

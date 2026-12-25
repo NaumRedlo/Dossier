@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::animation::Easing;
 
@@ -10,6 +10,15 @@ pub const CURVE: Easing = Easing::Custom(curve);
 pub const RESPONSE: f32 = 0.28;
 pub const SLOW: f32 = 0.12;
 pub const SETTLED: f32 = 0.004;
+
+/// Integrate the real display interval, ignoring stale redraws. A fresh
+/// interaction needs an initial step, even after the window has been idle.
+pub(crate) fn frame_seconds(previous: Option<Instant>, now: Instant) -> Option<f32> {
+    match previous {
+        Some(last) => now.checked_duration_since(last).map(|dt| dt.as_secs_f32().min(0.1)),
+        None => Some(1.0 / 60.0),
+    }
+}
 
 const FIRST: (f32, f32) = (0.22, 0.9);
 const SECOND: (f32, f32) = (0.28, 1.0);
@@ -40,6 +49,19 @@ pub fn curve(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::curve;
+
+    #[test]
+    fn the_frame_clock_tracks_fast_displays_and_ignores_stale_events() {
+        use super::{frame_seconds, Duration, Instant};
+        let at = Instant::now();
+        for hz in [60., 90., 120., 144., 240.] {
+            let next = at + Duration::from_secs_f32(1. / hz);
+            assert!((frame_seconds(Some(at), next).unwrap() - 1. / hz).abs() < 1e-6);
+            assert_eq!(frame_seconds(Some(next), at), None);
+        }
+        assert_eq!(frame_seconds(Some(at), at), Some(0.));
+        assert_eq!(frame_seconds(Some(at), at + Duration::from_secs(30)), Some(0.1));
+    }
 
     #[test]
     fn the_curve_starts_at_nothing_ends_whole_and_never_turns_back() {

@@ -289,7 +289,7 @@ pub(super) fn shelf<'a>(state: &'a State, words: &'a Words, thumbs: &'a HashMap<
                 tab(words.t("catalogue-collections"), at == 3, Message::Catalogue(true)),
             ].spacing(4),
             at,
-            ui::Pill { fill: Color::from_rgba(0.886, 0.282, 0.282, 0.15), edge: Color::from_rgba(0.886, 0.282, 0.282, 0.4), radius: 8.0, underline: None },
+            ui::Pill { fill: crate::theme::accent_alpha(0.15), edge: crate::theme::accent_alpha(0.4), radius: 8.0, underline: None },
         );
         let mut line = row![semi(words.t("pools-title"), 22.0, INK), tabs, ui::grow()].spacing(16).align_y(iced::Center);
         if !collection && width >= 860.0 {
@@ -365,7 +365,9 @@ pub(super) const GAME_MOST: usize = 60;
 pub(super) const HERO_COVERS: usize = 15;
 pub(super) const CARD_GAP: f32 = 16.0;
 pub(super) const CARD_TOP: f32 = 128.0;
-pub(super) const CARD_FILL: Color = Color::from_rgb(0.09, 0.039, 0.055);
+fn card_fill() -> Color {
+    theme::mix_color(Color::from_rgb(0.09, 0.039, 0.055), Color::from_rgb8(12, 26, 33), theme::winter_t())
+}
 
 pub(super) struct Shown {
     title: String,
@@ -406,7 +408,7 @@ pub(super) fn plate<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
     let k = ui::fade();
     container(inside)
         .padding([3, 10])
-        .style(move |_| container::Style { background: Some(Background::Color(Color::from_rgba(0.05, 0.02, 0.03, 0.66 * k))), border: Border { radius: 11.0.into(), ..Border::default() }, ..container::Style::default() })
+        .style(move |_| container::Style { background: Some(Background::Color(ui::dim(theme::mix_color(Color::from_rgb(0.05, 0.02, 0.03), theme::ground(), theme::winter_t()), 0.66 * k))), border: Border { radius: 11.0.into(), ..Border::default() }, ..container::Style::default() })
         .into()
 }
 
@@ -488,7 +490,7 @@ pub(super) fn mod_strip<'a>(mods: &[(Mod, usize)], legend: bool) -> Element<'a, 
 pub(super) fn card_style(_: &iced::Theme, status: button::Status) -> button::Style {
     let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(CARD_FILL)),
+        background: Some(Background::Color(card_fill())),
         text_color: INK,
         border: Border { color: crate::theme::outline(soft(if hot { 0.3 } else { 0.12 }, 1.0)), width: 1.0, radius: 16.0.into() },
         shadow: iced::Shadow::default(),
@@ -499,9 +501,9 @@ pub(super) fn card_style(_: &iced::Theme, status: button::Status) -> button::Sty
 pub(super) fn shade<'a>(from: f32) -> Element<'a, Message> {
     let k = ui::fade();
     let fade = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color { a: from * k, ..CARD_FILL })
-        .add_stop(0.5, Color { a: 0.55 * k, ..CARD_FILL })
-        .add_stop(1.0, Color { a: k, ..CARD_FILL });
+        .add_stop(0.0, Color { a: from * k, ..card_fill() })
+        .add_stop(0.5, Color { a: 0.55 * k, ..card_fill() })
+        .add_stop(1.0, Color { a: k, ..card_fill() });
     container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Gradient(fade.into())), ..container::Style::default() }).into()
 }
 
@@ -568,7 +570,7 @@ pub(super) fn hero<'a>(state: &'a State, pool: &'a Pool, words: &'a Words, thumb
             Some(picture) => Element::from(iced::widget::image(crate::crops::fitted(picture, side - 16.0, 218.0, 10.0)).content_fit(iced::ContentFit::Fill).width(side - 16.0).height(218.0).opacity(ui::fade())),
             None => mosaic(thumbs, &shown.hashes, 4, 3, side, 234.0, 8.0, 8.0),
         }).padding(if held.is_some() { 8.0 } else { 0.0 }).width(side).style(move |_| match tone {
-            Some(tone) => container::Style { background: Some(Background::Color(Color { a: k, ..ui::mix(Color::from_rgb8(tone[0], tone[1], tone[2]), theme::GROUND, 0.45) })), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() },
+            Some(tone) => container::Style { background: Some(Background::Color(Color { a: k, ..ui::mix(Color::from_rgb8(tone[0], tone[1], tone[2]), theme::ground(), 0.45) })), border: Border { radius: 14.0.into(), ..Border::default() }, ..container::Style::default() },
             None => container::Style::default(),
         }));
     }
@@ -578,8 +580,8 @@ pub(super) fn hero<'a>(state: &'a State, pool: &'a Pool, words: &'a Words, thumb
         .style(ui::button_faded(|_: &iced::Theme, status: button::Status| {
             let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let fade = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-                .add_stop(0.0, Color::from_rgb(0.105, 0.043, 0.062))
-                .add_stop(1.0, Color::from_rgb(0.20, 0.07, 0.10));
+                .add_stop(0.0, theme::mix_color(Color::from_rgb(0.105, 0.043, 0.062), Color::from_rgb8(9, 22, 29), theme::winter_t()))
+                .add_stop(1.0, theme::mix_color(Color::from_rgb(0.20, 0.07, 0.10), theme::WINTER_ACCENT_TINT, theme::winter_t()));
             button::Style { background: Some(Background::Gradient(fade.into())), text_color: INK, border: Border { color: crate::theme::outline(soft(if hot { 0.3 } else { 0.12 }, 1.0)), width: 1.0, radius: 20.0.into() }, shadow: iced::Shadow::default(), snap: true }
         }))
         .on_press(Message::Open(pool.id.clone()))
@@ -840,8 +842,8 @@ pub(super) fn catalogue_error<'a>(error: &str, words: &Words) -> Element<'a, Mes
     container(row![glyph(Icon::Warn, 15.0, ACCENT), faded_text(said, 13.0, ACCENT)].spacing(10).align_y(iced::Center))
         .padding([8, 14])
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.886, 0.282, 0.282, 0.018 * k))),
-            border: Border { color: crate::theme::outline(Color::from_rgba(0.886, 0.282, 0.282, 0.16 * k)), width: 1.0, radius: 10.0.into() },
+            background: Some(Background::Color(crate::theme::accent_alpha(0.018 * k))),
+            border: Border { color: crate::theme::outline(crate::theme::accent_alpha(0.16 * k)), width: 1.0, radius: 10.0.into() },
             ..container::Style::default()
         })
         .into()

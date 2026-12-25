@@ -858,11 +858,14 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64, 
                     if let Some(saved) = state.saving() {
                         body = body.push(pill(words.with(&format!("billing-saving-{}", state.period.to_lowercase()), &[("n", saved.to_string())]), Color::WHITE, ACCENT));
                     }
-                    let mut cards = row![].spacing(12);
-                    for (tier, name) in state.tiers() {
-                        cards = cards.push(tier_card(state, &tier, tier_name(&name, words), words));
+                    let tiers = state.tiers();
+                    for group in tiers.chunks(if compact { 3 } else { 5 }) {
+                        let mut cards = row![].spacing(12);
+                        for (tier, name) in group {
+                            cards = cards.push(tier_card(state, tier, tier_name(name, words), words));
+                        }
+                        body = body.push(cards);
                     }
-                    body = body.push(cards);
                     let field = text_input(&words.t("billing-email-hint"), &state.email)
                         .on_input(Message::Email)
                         .on_submit(Message::Pay)

@@ -113,6 +113,7 @@ pub enum Message {
     RoomLink(String),
     SubmitRoom,
     OpenRoom(crate::duels::Client, i64),
+    OpenMap(i64),
     Cancel,
     Queued(Result<Option<crate::duels::Queue>, String>),
     Answer(String, u32, bool),
@@ -165,6 +166,7 @@ pub enum Effect {
     Playing(Option<(String, u32)>),
     Invite(i64, crate::duels::Client),
     OpenRoom(crate::duels::Client, i64),
+    OpenMap(i64),
     Tell(Vec<(&'static str, String)>, Vec<i64>),
     Order(crate::duels::Order),
     Stage(i64),
@@ -376,6 +378,8 @@ impl State {
             }
             Message::OpenRoom(client, id) if id > 0 => vec![Effect::OpenRoom(client, id)],
             Message::OpenRoom(_, _) => Vec::new(),
+            Message::OpenMap(id) if id > 0 => vec![Effect::OpenMap(id)],
+            Message::OpenMap(_) => Vec::new(),
             Message::RoomLink(link) => {
                 self.room_link = link;
                 Vec::new()
@@ -912,6 +916,7 @@ pub(crate) fn initial(name: &str) -> String {
 }
 
 pub(crate) fn fa(colour: Color) -> Color {
+    let colour = if colour == MUTED || colour == FAINT { theme::live(colour) } else { colour };
     Color { a: colour.a * ui::fade(), ..colour }
 }
 
@@ -1098,8 +1103,8 @@ fn client_toggle<'a>(w: &Words, state: &State) -> Element<'a, Message> {
     .spacing(2)
     .align_y(Alignment::Center);
     let pill = ui::Pill {
-        fill: Color::from_rgba(0.886, 0.282, 0.282, 0.22),
-        edge: Color::from_rgba(0.886, 0.282, 0.282, 0.52),
+        fill: theme::accent_alpha(0.22),
+        edge: theme::accent_alpha(0.52),
         radius: 8.0,
         underline: None,
     };
@@ -1585,6 +1590,8 @@ mod tests {
         assert_eq!(state.update(Message::Challenge(42), 100), vec![Effect::Invite(42, crate::duels::Client::Lazer)]);
         assert_eq!(state.update(Message::OpenRoom(crate::duels::Client::Lazer, 123), 100), vec![Effect::OpenRoom(crate::duels::Client::Lazer, 123)]);
         assert!(state.update(Message::OpenRoom(crate::duels::Client::Stable, 0), 100).is_empty());
+        assert_eq!(state.update(Message::OpenMap(5386827), 100), vec![Effect::OpenMap(5386827)]);
+        assert!(state.update(Message::OpenMap(0), 100).is_empty());
     }
 
     #[test]

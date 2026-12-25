@@ -97,7 +97,7 @@ fn initial(name: &str) -> String {
 fn row_face<'a>(ground: &Ground<'a>, said: &wire::BoardRow, side: f32) -> Element<'a, Message> {
     match ground.catalog.people.iter().find(|person| person.id == said.who) {
         Some(person) => screen::face(ground, person, side),
-        None => screen::round(ground.pictures.get(&said.avatar), &initial(&said.name), side, ground.picture_shown(&said.avatar)),
+        None => screen::portrait(ground, &said.avatar, None, side, || initial(&said.name)),
     }
 }
 
@@ -112,7 +112,7 @@ fn line_style(edge: Color, fill: Option<Color>, wide: f32, radius: f32) -> impl 
 fn framed(chosen: bool, you: bool) -> (Color, Option<Color>, f32) {
     match (chosen, you) {
         (true, _) => (Color::from_rgb(0.541, 0.455, 0.188), Some(Color::from_rgb(0.09, 0.071, 0.039)), 1.0),
-        (false, true) => (Color::from_rgb(0.561, 0.196, 0.204), None, 1.0),
+        (false, true) => (theme::mix_color(Color::from_rgb(0.561, 0.196, 0.204), Color::from_rgb8(34, 144, 145), theme::winter_t()), None, 1.0),
         (false, false) => (Color::from_rgba(1.0, 1.0, 1.0, 0.07), None, 1.0),
     }
 }
@@ -151,7 +151,7 @@ fn board_line<'a>(ground: &Ground<'a>, said: &'a wire::BoardRow, by_score: bool,
             button::Style {
                 background: fill.map(Background::Color),
                 text_color: INK,
-                border: Border { color: if you { Color { a: k, ..OWN } } else { Color::TRANSPARENT }, width: if you { 1.5 } else { 0.0 }, radius: 9.0.into() },
+                border: Border { color: if you { Color { a: k, ..theme::mix_color(OWN, Color::from_rgb8(34, 144, 145), theme::winter_t()) } } else { Color::TRANSPARENT }, width: if you { 1.5 } else { 0.0 }, radius: 9.0.into() },
                 shadow: Shadow::default(),
                 snap: true,
             }
@@ -266,7 +266,7 @@ pub(crate) fn score<'a>(ground: &Ground<'a>, scored: &'a Scored) -> Element<'a, 
     }
     if let Some(creator) = about.map(|about| about.map.creator.clone()).filter(|creator| !creator.is_empty()) {
         let face: Element<'a, Message> = match board.and_then(|(_, board)| board.mapper_face()) {
-            Some(url) => screen::round(ground.pictures.get(&url), &initial(&creator), MAPPER_FACE, ground.picture_shown(&url)),
+            Some(url) => screen::portrait(ground, &url, None, MAPPER_FACE, || initial(&creator)),
             None => glyph(Icon::Mapper, 15.0, SOFT_INK),
         };
         facts = facts.push(row![face, text(creator).font(theme::SANS_SEMI).size(14.0).wrapping(text::Wrapping::None).color(ui::faded(INK))].spacing(7).align_y(iced::Center));
@@ -401,6 +401,7 @@ fn holder_card<'a>(ground: &Ground<'a>, at: usize, person: &'a Person, earned: O
         .width(Length::Fill)
         .style(ui::button_faded(ui::calm(line_style(edge, fill, wide, 14.0))))
         .on_press(Message::Person(Some(at)))
+        .prepare_with(Message::prepare_profile)
         .into()
 }
 
@@ -412,7 +413,7 @@ fn waiting_card<'a>(ground: &Ground<'a>, you: &'a Person) -> Element<'a, Message
     container(inside)
         .padding([14, 10])
         .width(Length::Fill)
-        .style(move |_| container::Style { border: crate::theme::edge(Color::from_rgba(0.353, 0.137, 0.149, k), 1.0, 14.0), ..container::Style::default() })
+        .style(move |_| container::Style { border: crate::theme::edge(ui::dim(theme::mix_color(Color::from_rgb(0.353, 0.137, 0.149), Color::from_rgb8(24, 92, 98), theme::winter_t()), k), 1.0, 14.0), ..container::Style::default() })
         .into()
 }
 

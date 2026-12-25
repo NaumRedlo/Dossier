@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+
+use iced::advanced::{layout, renderer, widget::{tree, Tree}, Clipboard, Layout, Shell, Widget};
+
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use crate::button::{self, button};
 use iced::widget::{column, container, mouse_area, row, stack, text, Space};
@@ -12,7 +16,7 @@ use crate::theme::{self, ACCENT, FAINT, INK, MUTED};
 use crate::ui;
 
 const DAY: i64 = 86_400;
-const CORAL: Color = Color::from_rgb(0.941, 0.408, 0.408);
+const CORAL: Color = theme::ACCENT_LIGHT;
 const AMBER: Color = Color::from_rgb(0.918, 0.651, 0.306);
 const ROW_HIGH: f32 = 60.0;
 const ROW_ROOMY: f32 = 620.0;
@@ -91,9 +95,10 @@ fn series(ground: &Ground<'_>, whose: &Whose<'_>, metric: Metric, span: u32) -> 
                     (rank > 0).then(|| (week.at, f64::from(rank)))
                 })
                 .collect();
-            if metric == Metric::Rank && card.global_rank.is_finite() && card.global_rank > 0.0 && !points.is_empty() {
+            let rank = whose.current(metric);
+            if metric == Metric::Rank && rank.is_finite() && rank > 0.0 && !points.is_empty() {
                 if points.last().is_some_and(|(at, _)| at.div_euclid(DAY) == now.div_euclid(DAY)) { points.pop(); }
-                points.push((now, card.global_rank));
+                points.push((now, rank));
             }
         }
         if metric == Metric::CountryRank {
@@ -107,12 +112,7 @@ fn series(ground: &Ground<'_>, whose: &Whose<'_>, metric: Metric, span: u32) -> 
         }
         return Series { points, lower_better: true };
     }
-    let current = match metric {
-        Metric::Pp => card.pp,
-        Metric::Accuracy => card.accuracy,
-        Metric::Plays => card.play_count,
-        _ => card.play_seconds / 3600.0,
-    };
+    let current = whose.current(metric);
     let weeks = whose.me.map(|me| me.history.as_slice()).unwrap_or_default();
     let mut points: Vec<(i64, f64)> = weeks
         .iter()
@@ -305,7 +305,10 @@ impl canvas::Program<Message> for Chart<'_> {
     fn draw(&self, state: &Hover, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let k = self.alpha;
-        let fade = |colour: Color| Color { a: colour.a * k, ..colour };
+        let fade = |colour: Color| {
+            let colour = theme::live(colour);
+            Color { a: colour.a * k, ..colour }
+        };
         let words = |content: String, position: Point, align: iced::widget::text::Alignment, colour: Color, size: f32| canvas::Text {
             content,
             position,
@@ -328,8 +331,8 @@ impl canvas::Program<Message> for Chart<'_> {
         let points: Vec<Point> = (0..self.points.len()).map(|index| self.at(plot, index)).collect();
         let ground = plot.y + plot.height;
         let shade = canvas::gradient::Linear::new(Point::new(0.0, plot.y), Point::new(0.0, ground))
-            .add_stop(0.0, fade(Color::from_rgba(0.886, 0.282, 0.282, 0.26)))
-            .add_stop(1.0, fade(Color::from_rgba(0.886, 0.282, 0.282, 0.02)));
+            .add_stop(0.0, fade(theme::accent_alpha(0.26)))
+            .add_stop(1.0, fade(theme::accent_alpha(0.02)));
         if self.reveal > 0.0 {
             let through = plot.x + plot.width * self.reveal;
             frame.fill(&smooth(&points, Some(ground), through), canvas::Fill { style: canvas::Style::Gradient(shade.into()), ..canvas::Fill::default() });
@@ -349,7 +352,8 @@ impl canvas::Program<Message> for Chart<'_> {
             Some(index) => {
                 let point = points[index];
                 frame.stroke(&Path::line(Point::new(point.x, plot.y), Point::new(point.x, ground)), Stroke::default().with_color(fade(Color::from_rgba(1.0, 1.0, 1.0, 0.06))).with_width(1.0));
-                frame.fill(&Path::circle(point, 6.0), fade(Color::from_rgb(0.08, 0.03, 0.035)));
+                let wt = theme::winter_t();
+                frame.fill(&Path::circle(point, 6.0), fade(theme::mix_color(Color::from_rgb(0.08, 0.03, 0.035), Color::from_rgb(0.03, 0.08, 0.10), wt)));
                 frame.fill(&Path::circle(point, 4.0), fade(CORAL));
                 let (at, raw) = self.tips[index];
                 let value = full(self.words, self.metric, raw);
@@ -358,7 +362,7 @@ impl canvas::Program<Message> for Chart<'_> {
                 let left = (point.x - wide / 2.0).clamp(plot.x, (bounds.width - wide - 2.0).max(plot.x));
                 let top = if point.y - 52.0 > 0.0 { point.y - 52.0 } else { point.y + 12.0 };
                 let tip = Rectangle { x: left, y: top, width: wide, height: 40.0 };
-                frame.fill(&Path::rounded_rectangle(tip.position(), tip.size(), 8.0.into()), fade(Color::from_rgb(0.118, 0.078, 0.094)));
+                frame.fill(&Path::rounded_rectangle(tip.position(), tip.size(), 8.0.into()), fade(theme::mix_color(Color::from_rgb(0.118, 0.078, 0.094), Color::from_rgb(0.055, 0.115, 0.135), wt)));
                 frame.stroke(&Path::rounded_rectangle(tip.position(), tip.size(), 8.0.into()), Stroke::default().with_color(fade(Color::from_rgba(1.0, 1.0, 1.0, 0.05))).with_width(1.0));
                 frame.fill_text(canvas::Text {
                     content: value,
@@ -390,6 +394,7 @@ impl canvas::Program<Message> for Chart<'_> {
 }
 
 struct Heat<'a> {
+    height: f32,
     days: [u32; 91],
     first: i64,
     now: i64,
@@ -441,77 +446,93 @@ fn heat_share(n: u32) -> f32 {
     }
 }
 
-impl canvas::Program<Message> for Heat<'_> {
-    type State = Hover;
-
-    fn update(&self, state: &mut Hover, event: &canvas::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<canvas::Action<Message>> {
-        if !matches!(event, canvas::Event::Mouse(_)) {
-            return None;
-        }
-        let next = cursor.position_in(bounds).and_then(|at| self.cell_at(bounds, at));
-        if next != state.at {
-            state.at = next;
-            return Some(canvas::Action::request_redraw());
-        }
-        None
+// The 91 days and the legend are ordinary rounded rectangles. Use the
+// renderer's quad batch so changing the panel opacity never tessellates them.
+impl Widget<Message, Theme, Renderer> for Heat<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Hover>()
     }
 
-    fn draw(&self, state: &Hover, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    fn state(&self) -> tree::State {
+        tree::State::new(Hover::default())
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size::new(Length::Fill, Length::Fixed(self.height))
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fixed(self.height))
+    }
+
+    fn update(
+        &mut self, tree: &mut Tree, event: &iced::Event,
+        layout: Layout<'_>, cursor: mouse::Cursor, _: &Renderer,
+        _: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle,
+    ) {
+        if !matches!(event, iced::Event::Mouse(_) | iced::Event::Window(iced::window::Event::RedrawRequested(_))) { return; }
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_mut::<Hover>();
+        let next = cursor.position_in(bounds).filter(|_| cursor.is_over(*viewport)).and_then(|at| self.cell_at(bounds, at));
+        if next != state.at {
+            state.at = next;
+            if matches!(event, iced::Event::Mouse(_)) { shell.request_redraw(); }
+        }
+    }
+
+    fn draw(
+        &self, tree: &Tree, renderer: &mut Renderer, _: &Theme,
+        _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle,
+    ) {
+        use iced::advanced::{renderer::Quad, text::{Alignment, Renderer as _, Text}, Renderer as _};
+
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else { return };
         let k = self.alpha;
+        if k <= 0.0 { return; }
+        let hover = tree.state.downcast_ref::<Hover>().at;
         let cell = heat_cell(bounds.width);
-        let left = heat_left(bounds.width);
-        for (index, n) in self.days.iter().enumerate() {
-            let column = (index / 7) as f32;
-            let line = (index % 7) as f32;
-            let lit = state.at == Some(index);
-            let grow = if lit { 2.0 } else { 0.0 };
-            let corner = Point::new(left + column * (cell + CELL_GAP) - grow / 2.0, HEAT_PAD + line * (cell + CELL_GAP) - grow / 2.0);
-            let side = iced::Size::new(cell + grow, cell + grow);
-            frame.fill(&Path::rounded_rectangle(corner, side, 3.0.into()), Color::from_rgba(0.886, 0.282, 0.282, heat_share(*n) * k));
-            if lit {
-                frame.stroke(&Path::rounded_rectangle(corner, side, 3.0.into()), Stroke::default().with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.5 * k)).with_width(1.0));
-            }
+        let left = bounds.x + heat_left(bounds.width);
+        let accent = theme::accent_alpha(k);
+        let mut square = |x, y, side, count, lit| {
+            let bounds = Rectangle { x, y, width: side, height: side };
+            if !bounds.intersects(&clip) { return; }
+            let border = Border {
+                radius: 3.0.into(),
+                width: if lit { 1.0 } else { 0.0 },
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.5 * k),
+            };
+            renderer.fill_quad(Quad { bounds, border, snap: false, ..Quad::default() },
+                Color { a: heat_share(count) * k, ..accent });
+        };
+        for (index, &n) in self.days.iter().enumerate() {
+            let lit = hover == Some(index);
+            let grow = if lit { 1.0 } else { 0.0 };
+            let x = left + (index / 7) as f32 * (cell + CELL_GAP);
+            let y = bounds.y + HEAT_PAD + (index % 7) as f32 * (cell + CELL_GAP);
+            square(x - grow, y - grow, cell + 2.0 * grow, n, lit);
         }
-        let foot = HEAT_PAD + 7.0 * cell + 6.0 * CELL_GAP + 10.0;
-        let said = state.at.filter(|&i| i < self.days.len()).map(|i| self.tooltip(i)).unwrap_or_default();
-        frame.fill_text(canvas::Text {
-            content: said,
-            position: Point::new(left, foot + 6.0),
-            color: Color { a: k, ..MUTED },
-            size: 12.0.into(),
-            font: theme::SANS,
-            align_y: iced::alignment::Vertical::Center,
-            ..canvas::Text::default()
-        });
-        let legend_right = left + 13.0 * cell + 12.0 * CELL_GAP;
-        let mut x = legend_right - 5.0 * 13.0 - 4.0;
-        frame.fill_text(canvas::Text {
-            content: self.more.clone(),
-            position: Point::new(legend_right, foot + 22.0),
-            color: Color { a: k, ..FAINT },
-            size: 9.5.into(),
-            font: theme::MONO,
-            align_x: iced::widget::text::Alignment::Right,
-            align_y: iced::alignment::Vertical::Center,
-            ..canvas::Text::default()
-        });
-        x -= (self.more.chars().count() as f32) * 6.0;
-        for n in [0, 3, 8, 13, 20] {
-            frame.fill(&Path::rounded_rectangle(Point::new(x, foot + 17.0), iced::Size::new(10.0, 10.0), 3.0.into()), Color::from_rgba(0.886, 0.282, 0.282, heat_share(n) * k));
-            x += 13.0;
+
+        let foot = bounds.y + HEAT_PAD + 7.0 * cell + 6.0 * CELL_GAP + 10.0;
+        if foot - 2.0 >= clip.y + clip.height { return; }
+        let right = left + 13.0 * cell + 12.0 * CELL_GAP;
+        let legend = right - 5.0 * 13.0 - 4.0 - self.more.chars().count() as f32 * 6.0;
+        for (i, n) in [0, 3, 8, 13, 20].into_iter().enumerate() {
+            square(legend + i as f32 * 13.0, foot + 17.0, 10.0, n, false);
         }
-        frame.fill_text(canvas::Text {
-            content: self.less.clone(),
-            position: Point::new(legend_right - 5.0 * 13.0 - 10.0 - (self.more.chars().count() as f32) * 6.0, foot + 22.0),
-            color: Color { a: k, ..FAINT },
-            size: 9.5.into(),
-            font: theme::MONO,
-            align_x: iced::widget::text::Alignment::Right,
-            align_y: iced::alignment::Vertical::Center,
-            ..canvas::Text::default()
-        });
-        vec![frame.into_geometry()]
+        // Finite text bounds survive the profile's animated transform on wgpu.
+        let mut label = |content, position, font, size, align_x, colour| {
+            renderer.fill_text(Text {
+                content, font, size: iced::Pixels(size), bounds: bounds.size(),
+                line_height: text::LineHeight::Relative(1.2), align_x, align_y: iced::alignment::Vertical::Center,
+                shaping: text::Shaping::default(), wrapping: text::Wrapping::default(),
+            }, position, Color { a: k, ..theme::live(colour) }, clip);
+        };
+        if let Some(index) = hover {
+            label(self.tooltip(index), Point::new(left, foot + 6.0), theme::SANS, 12.0, Alignment::Default, MUTED);
+        }
+        label(self.more.clone(), Point::new(right, foot + 22.0), theme::MONO, 9.5, Alignment::Right, FAINT);
+        label(self.less.clone(), Point::new(legend - 6.0, foot + 22.0), theme::MONO, 9.5, Alignment::Right, FAINT);
     }
 }
 
@@ -542,10 +563,10 @@ fn info_row<'a>(icon: Element<'a, Message>, label: String, value: String, colour
 fn primary(_: &Theme, status: button::Status) -> button::Style {
     let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(if lit { Color::from_rgb(0.925, 0.337, 0.337) } else { ACCENT })),
+        background: Some(Background::Color(if lit { theme::CONTROL_FILL_HOVER } else { theme::CONTROL_FILL })),
         text_color: Color::WHITE,
         border: Border { radius: 10.0.into(), ..Border::default() },
-        shadow: if lit { Shadow { color: Color::from_rgba(0.886, 0.282, 0.282, 0.35), offset: Vector::new(0.0, 6.0), blur_radius: 18.0 } } else { Shadow::default() },
+        shadow: if lit { Shadow { color: theme::accent_alpha(0.35), offset: Vector::new(0.0, 6.0), blur_radius: 18.0 } } else { Shadow::default() },
         snap: true,
     }
 }
@@ -592,19 +613,20 @@ pub type CoverKey = (iced::advanced::image::Id, u32, u32);
 
 #[derive(Default, Clone)]
 pub(crate) struct Backdrops {
+    // Only a still gallery snapshot lacks an event loop to deliver the image.
+    pub(crate) snapshot: bool,
     ready: std::cell::RefCell<Vec<(CoverKey, Option<CoverImage>)>>,
     pending: std::cell::RefCell<Vec<(CoverKey, CoverImage)>>,
     active: Option<CoverKey>,
 }
 
 impl Backdrops {
-    fn picture(&self, handle: &CoverImage, wide: f32, round: f32, gallery: bool) -> Option<CoverImage> {
+    fn picture(&self, handle: &CoverImage, wide: f32, round: f32) -> Option<CoverImage> {
         let key = (handle.id(), (wide / 2.).round().max(1.) as u32, round.to_bits());
         if let Some((_, picture)) = self.ready.borrow().iter().find(|(k, _)| *k == key) {
             return picture.clone();
         }
-        // Static snapshots have no event loop to deliver the finished image.
-        if gallery {
+        if self.snapshot {
             let picture = backdrop_picture(handle, wide, round);
             self.remember(key, picture.clone());
             return picture;
@@ -617,6 +639,26 @@ impl Backdrops {
             }
         }
         None
+    }
+
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        let ready = self.ready.borrow();
+        let bytes = ready.iter().filter_map(|(_, item)| match item {
+            Some(CoverImage::Rgba { pixels, .. }) => Some(pixels.len()),
+            _ => None,
+        }).sum();
+        (ready.len(), bytes)
+    }
+
+    pub(crate) fn trim_inactive(&mut self) {
+        let ready = self.ready.get_mut();
+        ready.drain(..ready.len().saturating_sub(2));
+    }
+
+    pub(crate) fn prepare_profile(&self, handle: &CoverImage, width: f32) {
+        if !self.snapshot {
+            let _ = self.picture(handle, width, PROFILE_RADIUS);
+        }
     }
 
     fn remember(&self, key: CoverKey, picture: Option<CoverImage>) {
@@ -648,43 +690,40 @@ fn backdrop_picture(handle: &CoverImage, wide: f32, round: f32) -> Option<CoverI
     use iced::widget::image::Handle;
     let width = (wide / 2.).round().max(1.) as u32;
     let height = (width as f32 * BACKDROP_SHAPE).round().max(1.0) as u32;
-    let source = match handle {
-        Handle::Rgba { width, height, pixels, .. } => image::RgbaImage::from_raw(*width, *height, pixels.to_vec()),
-        Handle::Bytes(_, bytes) => image::load_from_memory(bytes).ok().map(|image| image.to_rgba8()),
-        Handle::Path(_, path) => image::open(path).ok().map(|image| image.to_rgba8()),
-    }.filter(|image| image.width() > 0 && image.height() > 0)?;
-    let filled = image::DynamicImage::ImageRgba8(source).resize_to_fill(width, height, image::imageops::FilterType::Triangle).to_rgba8();
-    let soft = if round == 1.0 { image::imageops::blur(&filled, BACKDROP_SOFT) } else { filled };
+    let filled = ui::media::cover_rgba(handle, width, height)?;
+    let mut pixels = if round == 1.0 { image::imageops::blur(&filled, BACKDROP_SOFT) } else { filled };
     let base = theme::SLAB_SOLID;
-    let count = (soft.width() * soft.height()).max(1) as f32;
-    let bright = soft.pixels().map(|p| 0.2126 * f32::from(p.0[0]) + 0.7152 * f32::from(p.0[1]) + 0.0722 * f32::from(p.0[2])).sum::<f32>() / count;
+    let count = (width * height).max(1) as f32;
+    let bright = pixels.pixels().map(|p| 0.2126 * f32::from(p.0[0]) + 0.7152 * f32::from(p.0[1]) + 0.0722 * f32::from(p.0[2])).sum::<f32>() / count;
     let middle = (1.0 - BACKDROP_BRIGHT / bright.max(1.0)).clamp(BACKDROP_SHADE_LEAST, BACKDROP_SHADE_MOST);
-    let mut pixels = image::RgbaImage::new(width, height);
-    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+    for (y, row) in pixels.rows_mut().enumerate() {
         let t = (y as f32 + 0.5) / height as f32;
         let fade = 1.0 - (1.0 - BACKDROP_FOOT) * { let u = t.clamp(0.0, 1.0); u * u * (3.0 - 2.0 * u) };
-        let fade = if round > 0.0 {
-            fade
-        } else {
-            let across = (x as f32 + 0.5) / width as f32;
-            let sides = (across.min(1.0 - across) / BACKDROP_SIDES).clamp(0.0, 1.0);
-            fade * sides * sides * (3.0 - 2.0 * sides) * (t / BACKDROP_TOP).clamp(0.0, 1.0)
-        };
-        let art = soft.get_pixel(x, y).0;
-        let (cx, cy) = ((x as f32 + 0.5) / width as f32 * 2.0 - 1.0, t * 2.0 - 1.0);
-        let far = (((cx * cx + cy * cy).sqrt() / std::f32::consts::SQRT_2 - 0.4) / 0.6).clamp(0.0, 1.0);
-        let shade = middle + (1.0 - middle) * BACKDROP_EDGE * far * far * (3.0 - 2.0 * far);
-        *pixel = image::Rgba([
-            (art[0] as f32 * (1.0 - shade) + base.r * 255.0 * shade) as u8,
-            (art[1] as f32 * (1.0 - shade) + base.g * 255.0 * shade) as u8,
-            (art[2] as f32 * (1.0 - shade) + base.b * 255.0 * shade) as u8,
-            (255.0 * fade).round() as u8,
-        ]);
+        for (x, pixel) in row.enumerate() {
+            let fade = if round > 0.0 {
+                fade
+            } else {
+                let across = (x as f32 + 0.5) / width as f32;
+                let sides = (across.min(1.0 - across) / BACKDROP_SIDES).clamp(0.0, 1.0);
+                fade * sides * sides * (3.0 - 2.0 * sides) * (t / BACKDROP_TOP).clamp(0.0, 1.0)
+            };
+            let art = pixel.0;
+            let (cx, cy) = ((x as f32 + 0.5) / width as f32 * 2.0 - 1.0, t * 2.0 - 1.0);
+            let far = (((cx * cx + cy * cy).sqrt() / std::f32::consts::SQRT_2 - 0.4) / 0.6).clamp(0.0, 1.0);
+            let shade = middle + (1.0 - middle) * BACKDROP_EDGE * far * far * (3.0 - 2.0 * far);
+            *pixel = image::Rgba([
+                (art[0] as f32 * (1.0 - shade) + base.r * 255.0 * shade) as u8,
+                (art[1] as f32 * (1.0 - shade) + base.g * 255.0 * shade) as u8,
+                (art[2] as f32 * (1.0 - shade) + base.b * 255.0 * shade) as u8,
+                (255.0 * fade).round() as u8,
+            ]);
+        }
     }
     Some(Handle::from_rgba(width, height, pixels.into_raw()))
 }
 
 const WINDOW_STEP: f32 = 320.0;
+pub(crate) const PROFILE_RADIUS: f32 = 20.0;
 const CARD_ROUND: f32 = theme::CARD_RADIUS;
 const CARD_SHADE_TOP: f32 = 0.5;
 const CARD_SHADE_MID: f32 = 0.9;
@@ -700,18 +739,29 @@ const BACKDROP_SHAPE: f32 = 0.56;
 const BACKDROP_FOOT: f32 = 0.4;
 
 pub fn cover_of<'a>(ground: &Ground<'a>, person: &crate::community::Person, card: &crate::community::wire::Card) -> Option<&'a iced::widget::image::Handle> {
-    ground.pictures.get(&card.cover_url)
-        .or_else(|| ground.pictures.get(&person.cover))
-        .or_else(|| ground.catalog.me.as_ref().filter(|_| person.you).and_then(|me| ground.pictures.get(&me.person.cover)))
+    profile_cover(ground.pictures, ground.catalog, person, &card.cover_url)
 }
 
-pub(crate) fn window_backdrop(cache: &Backdrops, gallery: bool, handle: &iced::widget::image::Handle, wide: f32) -> Option<iced::widget::image::Handle> {
-    cache.picture(handle, (wide / WINDOW_STEP).ceil().max(1.0) * WINDOW_STEP, 1.0, gallery)
+pub(crate) fn profile_cover<'a>(
+    pictures: screen::Shelf<'a>,
+    catalog: &crate::community::Catalog,
+    person: &crate::community::Person,
+    cover_url: &str,
+) -> Option<&'a CoverImage> {
+    pictures.get(cover_url)
+        .or_else(|| pictures.get(&person.cover))
+        .or_else(|| catalog.me.as_ref().filter(|_| person.you).and_then(|me| pictures.get(&me.person.cover)))
 }
 
-pub(crate) fn backdropped<'a>(cache: &Backdrops, gallery: bool, cover: Option<&iced::widget::image::Handle>, wide: f32, round: f32, progress: f32, page: Element<'a, Message>) -> Element<'a, Message> {
-    let Some(picture) = cover.and_then(|cover| cache.picture(cover, wide, round, gallery)) else {
-        return page;
+pub(crate) fn window_backdrop(cache: &Backdrops, handle: &iced::widget::image::Handle, wide: f32) -> Option<iced::widget::image::Handle> {
+    cache.picture(handle, (wide / WINDOW_STEP).ceil().max(1.0) * WINDOW_STEP, 1.0)
+}
+
+pub(crate) fn backdropped<'a>(cache: &Backdrops, cover: Option<&iced::widget::image::Handle>, wide: f32, round: f32, progress: f32, page: Element<'a, Message>) -> Element<'a, Message> {
+    let Some(picture) = cover.and_then(|cover| cache.picture(cover, wide, round)) else {
+        // Keep the page in the same child slot when an async cover arrives.
+        // Otherwise iced recreates every lane and loses its scroll position.
+        return stack![Space::new().width(Length::Fill).height(Length::Fill), page].into();
     };
     let back = iced::widget::image(picture)
         .width(Length::Fill)
@@ -743,7 +793,8 @@ fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> 
     .align_x(iced::alignment::Horizontal::Center)
     .width(Length::Fill);
     if !card.handle.is_empty() {
-        heading = heading.push(text(card.handle.clone()).font(theme::SANS).size(14.0).color(ui::faded(Color::from_rgb(0.737, 0.588, 0.596))));
+        let handle_ink = theme::mix_color(Color::from_rgb(0.737, 0.588, 0.596), theme::muted(), theme::winter_t());
+        heading = heading.push(text(card.handle.clone()).font(theme::SANS).size(14.0).color(ui::faded(handle_ink)));
     }
     let worn: Element<'a, Message> = if let Some((worn, title)) = screen::worn_sub_title(ground, you) {
         text(crate::billing::tier_name(&title.name, w))
@@ -791,7 +842,7 @@ fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> 
                 .width(Length::Fill)
                 .style(ui::button_faded(ui::calm(primary)))
                 .on_press(Message::Open(profile)),
-            ui::Glow::tile(10.0).edge(Color::from_rgba(1.0, 0.8, 0.8, 0.35)).shadow(Color::from_rgba(0.886, 0.282, 0.282, 0.25)),
+            ui::Glow::tile(10.0).edge(theme::mix_color(Color::from_rgba(1.0, 0.8, 0.8, 0.35), Color::from_rgba(0.75, 0.98, 0.98, 0.35), theme::winter_t())).shadow(theme::accent_alpha(0.25)),
         ),
     ]
     .spacing(8);
@@ -862,8 +913,7 @@ fn places<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mes
     let many = catalog.people.len();
     let mut tiles: Vec<Element<'a, Message>> = Vec::new();
     for board in Board::ALL {
-        let order = catalog.ranked(board);
-        let place = order.iter().position(|at| *at == you).map_or(0, |x| x + 1);
+        let place = catalog.position_on(board, you).unwrap_or(0);
         let moved = catalog.people[you].moved[board.index()];
         let colour = match place {
             1 => theme::GRADE_S,
@@ -877,7 +927,7 @@ fn places<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mes
                 column![
                     container(ui::label(w.t(board.short_key()), FAINT)).width(Length::Fill).clip(true),
                     row![text(format!("#{}", ((place as f64 * f).round() as usize).max(1))).font(theme::SANS_SEMI).size(22.0).wrapping(text::Wrapping::None).color(ui::faded(colour)), shift(moved)].spacing(6).align_y(iced::Center),
-                    standing(share, if place <= 3 { colour } else { ACCENT }),
+                    standing(share, if place <= 3 { colour } else { theme::accent() }),
                 ]
                 .spacing(6),
             )
@@ -906,31 +956,23 @@ fn metric_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(if on { Color::from_rgba(0.886, 0.282, 0.282, 0.1) } else if lit { theme::workspace::TILE_HOVER } else { theme::workspace::TILE })),
+            background: Some(Background::Color(if on { theme::accent_alpha(0.1) } else if lit { theme::workspace::TILE_HOVER } else { theme::workspace::TILE })),
             text_color: INK,
-            border: crate::theme::edge(if on { Color::from_rgba(0.886, 0.282, 0.282, 0.55) } else { Color::TRANSPARENT }, 1.0, 12.0),
-            shadow: if on { Shadow { color: Color::from_rgba(0.886, 0.282, 0.282, 0.07), offset: Vector::ZERO, blur_radius: 8.0 } } else { Shadow::default() },
+            border: crate::theme::edge(if on { theme::accent_alpha(0.55) } else { Color::TRANSPARENT }, 1.0, 12.0),
+            shadow: if on { Shadow { color: theme::accent_alpha(0.07), offset: Vector::ZERO, blur_radius: 8.0 } } else { Shadow::default() },
             snap: true,
         }
     }
 }
 
 fn metrics<'a>(ground: &Ground<'a>, whose: &Whose<'a>, room: f32, t: f32) -> Element<'a, Message> {
-    let card = &whose.card;
     let w = ground.words;
     let per_row = if room < 820.0 { 3 } else { 6 };
     let mut tiles = column![].spacing(8);
     let mut line = row![].spacing(8);
     for (index, metric) in Metric::ALL.into_iter().enumerate() {
         let f = ui::tally(t, 0.05 * index as f32);
-        let current = match metric {
-            Metric::Pp => card.pp,
-            Metric::Rank => card.global_rank,
-            Metric::CountryRank => card.country_rank,
-            Metric::Accuracy => card.accuracy,
-            Metric::Plays => card.play_count,
-            Metric::Hours => card.play_seconds / 3600.0,
-        };
+        let current = whose.current(metric);
         let value = if current > 0.0 { full(w, metric, (current * f).max(if metric.is_rank() { 1.0 } else { 0.0 })).replace(" PP", "") } else { "—".to_owned() };
         let change = delta(w, metric, &series(ground, whose, metric, 90));
         let mut under = column![ui::label(w.t(metric.key()), FAINT)].spacing(1);
@@ -999,7 +1041,7 @@ fn chart<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mess
         ranges = ranges.push(button(text(w.n("days-short", u64::from(span))).font(theme::MONO_BOLD).size(11.0)).padding([4, 10]).style(ui::button_faded(segment(ground.span == span))).on_press(Message::Span(span)));
     }
     let k = ui::fade();
-    let ranges = ui::sliding(ranges, if ground.span == 30 { 0 } else { 1 }, ui::Pill { fill: Color::from_rgba(0.886, 0.282, 0.282, 0.22), edge: Color::from_rgba(0.886, 0.282, 0.282, 0.45), radius: 6.0, underline: None });
+    let ranges = ui::sliding(ranges, if ground.span == 30 { 0 } else { 1 }, ui::Pill { fill: theme::accent_alpha(0.22), edge: theme::accent_alpha(0.45), radius: 6.0, underline: None });
     let control = container(ranges).padding(2).style(move |_| container::Style { background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.25 * k))), border: Border { radius: 8.0.into(), ..Border::default() }, ..container::Style::default() });
     let mut head = row![].spacing(10).align_y(iced::Center);
     if let Some((said, better)) = delta(w, metric, &data) {
@@ -1191,7 +1233,7 @@ fn badge_pill<'a>(inside: Element<'a, Message>, fill: Color) -> Element<'a, Mess
 fn combo_marks<'a>(poster: &Poster<'a>) -> Element<'a, Message> {
     let mut marks = column![].spacing(3).align_x(iced::alignment::Horizontal::Right);
     match poster.misses() {
-        Some(misses) if misses > 0 => marks = marks.push(badge_pill(text(format!("{misses} ✕")).font(theme::MONO_BOLD).size(10.5).color(ui::faded(CORAL)).into(), Color::from_rgb8(70, 26, 29))),
+        Some(misses) if misses > 0 => marks = marks.push(badge_pill(text(format!("{misses} {}", theme::CROSS)).font(theme::MONO_BOLD).size(10.5).color(ui::faded(CORAL)).into(), Color::from_rgb8(70, 26, 29))),
         Some(_) if poster.full() => marks = marks.push(badge_pill(text("FC").font(theme::MONO_BOLD).size(10.5).color(ui::faded(GREEN)).into(), Color::from_rgb8(38, 62, 44))),
         Some(_) => marks = marks.push(badge_pill(text("SB").font(theme::MONO_BOLD).size(10.5).color(ui::faded(AMBER)).into(), Color::from_rgb8(61, 42, 20))),
         None => {}
@@ -1259,8 +1301,10 @@ fn play_row<'a>(ground: &Ground<'a>, index: usize, poster: &Poster<'a>, wide: f3
         .width(Length::Fill)
         .style(move |_, status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let alpha = if lit { 0.9 } else { 0.5 } * k;
+            let fill = theme::mix_color(Color::from_rgba(0.055, 0.025, 0.033, alpha), Color::from_rgba(0.022, 0.052, 0.064, alpha), theme::winter_t());
             button::Style {
-                background: Some(Background::Color(Color::from_rgba(0.055, 0.025, 0.033, if lit { 0.9 } else { 0.5 } * k))),
+                background: Some(Background::Color(fill)),
                 text_color: INK,
                 border: Border { radius: 10.0.into(), ..Border::default() },
                 shadow: Shadow::default(),
@@ -1463,7 +1507,10 @@ fn activity<'a>(ground: &Ground<'a>, whose: &Whose<'a>, wide: f32) -> Element<'a
     let first = today - 90 * DAY;
     let played = whose.me.map(|me| me.activity.as_slice()).unwrap_or_default();
     let days = activity_days(first, played);
-    let heat = Canvas::new(Heat { days, first, now: ground.now_unix, words: w, less: w.t("less"), more: w.t("more"), alpha: ui::fade() }).width(Length::Fill).height(heat_height(wide - 32.0));
+    let heat = Element::new(Heat {
+        height: heat_height(wide - 32.0), days, first, now: ground.now_unix, words: w,
+        less: w.t("less"), more: w.t("more"), alpha: ui::fade(),
+    });
     let head = caption(w.t("activity-head"));
     slab(column![head, heat].spacing(10), [14, 16]).into()
 }
@@ -1471,8 +1518,39 @@ fn activity<'a>(ground: &Ground<'a>, whose: &Whose<'a>, wide: f32) -> Element<'a
 pub struct Whose<'a> {
     pub at: usize,
     pub person: &'a Person,
-    pub card: wire::Card,
+    pub card: Cow<'a, wire::Card>,
     pub me: Option<&'a crate::community::Me>,
+}
+
+pub(crate) fn own_card<'a>(ground: &Ground<'a>) -> Option<Cow<'a, wire::Card>> {
+    ground.card.map(Cow::Borrowed).or_else(|| ground.catalog.card_of().map(Cow::Owned))
+}
+
+impl Whose<'_> {
+    // The community snapshot can be fresher than the saved osu! card.
+    // Read the six displayed values without copying scores and rank history.
+    fn current(&self, metric: Metric) -> f64 {
+        let (person, card) = (self.person, &self.card);
+        match metric {
+            Metric::Pp if person.pp > 0 => f64::from(person.pp),
+            Metric::Pp => card.pp,
+            Metric::Rank if person.rank > 0 => f64::from(person.rank),
+            Metric::Rank => card.global_rank,
+            Metric::CountryRank => card.country_rank,
+            Metric::Accuracy if person.accuracy > 0.0 => f64::from(person.accuracy),
+            Metric::Accuracy => card.accuracy,
+            Metric::Plays if person.plays > 0 => f64::from(person.plays),
+            Metric::Plays => card.play_count,
+            Metric::Hours => {
+                let hours = card.play_seconds / 3600.0;
+                if person.hours > 0 && hours.floor() != f64::from(person.hours) {
+                    f64::from(person.hours)
+                } else {
+                    hours
+                }
+            }
+        }
+    }
 }
 
 pub fn card_from(person: &Person) -> wire::Card {
@@ -1566,10 +1644,9 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         return screen::empty_panel(crate::glyphs::Icon::Person, w.t("profile-empty-title"), Some(w.t("profile-empty-note")));
     };
     let person = &ground.catalog.people[at];
-    let Some(card) = ground.card.cloned().or_else(|| ground.catalog.card_of()) else {
+    let Some(card) = own_card(ground) else {
         return screen::empty_panel(crate::glyphs::Icon::Person, w.t("profile-empty-title"), Some(w.t("profile-empty-note")));
     };
-    let card = card.freshened(person);
     let whose = Whose { at, person, card, me: ground.catalog.me.as_ref() };
     container(columns(ground, &whose, ground.width - 80.0, ground.section_t, 1.0)).padding(Padding { top: 4.0, right: 40.0, bottom: 0.0, left: 40.0 }).width(Length::Fill).height(Length::Fill).into()
 }
@@ -1577,6 +1654,23 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
 #[cfg(test)]
 mod chart_tests {
     use super::*;
+
+    #[test]
+    fn profile_metrics_use_fresh_values_without_mutating_the_saved_card() {
+        let card = wire::Card {
+            pp: 100., global_rank: 400., country_rank: 88., accuracy: 95.,
+            play_count: 12., play_seconds: 3.5 * 3600., ..Default::default()
+        };
+        let values = |person: &Person| {
+            let shown = Whose { at: 0, person, card: Cow::Borrowed(&card), me: None };
+            Metric::ALL.map(|metric| shown.current(metric))
+        };
+        let mut member = Person { pp: 120, rank: 300, accuracy: 98.5, plays: 14, hours: 3, ..Default::default() };
+        assert_eq!(values(&member), [120., 300., 88., 98.5, 14., 3.5]);
+        member.hours = 4;
+        assert_eq!(values(&member)[5], 4.);
+        assert_eq!(values(&Person::default()), [100., 400., 88., 95., 12., 3.5]);
+    }
 
     #[cfg(feature = "gpu-tests")]
     #[test]
@@ -1630,20 +1724,36 @@ mod chart_tests {
         let mut cache = Backdrops::default();
         let cover = |c| CoverImage::from_rgba(16, 16, vec![c; 16 * 16 * 4]);
         let (one, two) = (cover(100), cover(200));
-        assert!(cache.picture(&one, 120., 20., false).is_none());
+        assert!(cache.picture(&one, 120., 20.).is_none());
         assert!(cache.waiting());
         let work = cache.next().unwrap();
-        assert!(cache.picture(&one, 120., 20., false).is_none());
-        assert!(cache.picture(&two, 120., 20., false).is_none());
+        assert!(cache.picture(&one, 120., 20.).is_none());
+        assert!(cache.picture(&two, 120., 20.).is_none());
         assert!(cache.next().is_none());
         let (key, picture) = work();
         cache.finish(key, picture);
-        assert!(cache.picture(&one, 120., 20., false).is_some());
-        assert!(cache.picture(&two, 120., 20., false).is_none());
+        assert!(cache.picture(&one, 120., 20.).is_some());
+        assert!(cache.picture(&two, 120., 20.).is_none());
         let (key, picture) = cache.next().unwrap()();
         cache.finish(key, picture);
         assert!(!cache.waiting());
-        assert!(cache.picture(&two, 120., 20., false).is_some());
+        assert!(cache.picture(&two, 120., 20.).is_some());
+    }
+
+    #[test]
+    fn arriving_profile_cover_preserves_the_page_tree() {
+        use iced::advanced::widget::{Tree, tree::State};
+        let art = CoverImage::from_rgba(16, 8, [32, 64, 128, 255].repeat(128));
+        let mut cache = Backdrops::default();
+        let page = |cache: &Backdrops| backdropped(cache, Some(&art), 200., PROFILE_RADIUS, 0.5,
+            Space::new().width(Length::Fill).height(Length::Fill).into());
+        let mut tree = Tree::new(&page(&cache));
+        tree.children[1].state = State::new(71u32);
+        let (key, image) = cache.next().unwrap()();
+        assert!(image.is_some());
+        cache.finish(key, image);
+        tree.diff(&page(&cache));
+        assert_eq!(*tree.children[1].state.downcast_ref::<u32>(), 71);
     }
 
     #[test]
@@ -1674,7 +1784,7 @@ mod chart_tests {
     #[test]
     fn activity_cells_stay_small_and_hover_only_real_squares() {
         let words = crate::lang::Words::new(crate::lang::Lang::En);
-        let heat = Heat { days: [0; 91], first: 0, now: 0, words: &words, less: String::new(), more: String::new(), alpha: 1.0 };
+        let heat = Heat { height: heat_height(296.0), days: [0; 91], first: 0, now: 0, words: &words, less: String::new(), more: String::new(), alpha: 1.0 };
         for width in [232.0, 296.0, 500.0, 900.0] {
             let cell = heat_cell(width);
             let left = heat_left(width);
@@ -1685,6 +1795,54 @@ mod chart_tests {
             assert_eq!(heat.cell_at(bounds, Point::new(width - left - cell / 2.0, HEAT_PAD + 6.0 * (cell + CELL_GAP) + cell / 2.0)), Some(90));
             for point in [Point::ORIGIN, Point::new(left + cell + 1.0, HEAT_PAD + 1.0), Point::new(left + 1.0, bounds.height - 5.0)] {
                 assert_eq!(heat.cell_at(bounds, point), None, "padding, gaps and legend must not show a day's tooltip");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-tests")]
+    #[test]
+    fn the_activity_legend_stays_on_one_line_and_scrolling_updates_hover() {
+        use iced::advanced::{renderer::Headless, Renderer as _};
+        use iced::Size;
+        let mut renderer = iced_test::futures::futures::executor::block_on(
+            <Renderer as Headless>::new(theme::SANS, iced::Pixels(14.), Some("wgpu")),
+        ).unwrap();
+        let words = crate::lang::Words::new(crate::lang::Lang::Ru);
+        for (width, scale) in [(232., 1.), (296., 1.5), (348., 2.)] {
+            let height = heat_height(width);
+            let mut heat = Heat {
+                height, days: [1; 91], first: 0, now: 90 * DAY, words: &words,
+                less: words.t("less"), more: words.t("more"), alpha: 1.,
+            };
+            let mut tree = Tree::new(&heat as &dyn Widget<Message, Theme, Renderer>);
+            let size = Size::new(width, height);
+            let node = heat.layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+            let viewport = Rectangle::with_size(size);
+            let cursor = mouse::Cursor::Available(Point::new(heat_left(width) + 4., HEAT_PAD + 4.));
+            let mut messages = Vec::new();
+            for (clip, expected) in [(viewport, Some(0)), (viewport + Vector::new(0., 15.), None)] {
+                heat.update(&mut tree, &iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now())),
+                    Layout::new(&node), cursor, &renderer, &mut iced::advanced::clipboard::Null,
+                    &mut Shell::new(&mut messages), &clip);
+                assert_eq!(tree.state.downcast_ref::<Hover>().at, expected);
+            }
+            assert!(messages.is_empty());
+            renderer.reset(viewport);
+            heat.draw(&tree, &mut renderer, &theme::theme(), &renderer::Style::default(),
+                Layout::new(&node), mouse::Cursor::Unavailable, &viewport);
+            let pixels = Size::new((width * scale).ceil() as u32, (height * scale).ceil() as u32);
+            let data = Headless::screenshot(&mut renderer, pixels, scale, Color::BLACK);
+            let right = width - heat_left(width);
+            let legend = right - 5.0 * 13.0 - 4.0 - heat.more.chars().count() as f32 * 6.0;
+            for (from, to) in [(legend - 60., legend - 5.), (right - 42., right)] {
+                let mut xs = data.chunks_exact(4).enumerate().filter_map(|(index, rgba)| {
+                    let x = (index % pixels.width as usize) as f32 / scale;
+                    let y = (index / pixels.width as usize) as f32 / scale;
+                    (x >= from && x < to && y > height - 16. && rgba[..3].iter().any(|&c| c > 55)).then_some(x)
+                });
+                let first = xs.next().expect("visible legend");
+                let (left, right) = xs.fold((first, first), |(l, r), x| (l.min(x), r.max(x)));
+                assert!(right - left > 18., "a label wrapped into a column at {width} x {scale}");
             }
         }
     }

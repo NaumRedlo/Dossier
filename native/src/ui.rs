@@ -1,3 +1,10 @@
+pub(crate) mod activity;
+pub(crate) mod avatar;
+pub(crate) mod geometry;
+pub(crate) mod labels;
+pub(crate) mod media;
+pub(crate) mod panels;
+
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use crate::button::{self, button};
 use iced::widget::{column, container, image, row, text, Space};
@@ -158,8 +165,7 @@ pub fn fade() -> f32 {
 }
 
 pub fn elapsed(last: &mut Option<std::time::Instant>, now: std::time::Instant) -> f32 {
-    // Keep easing on wall time through a missed frame, but bound long pauses.
-    let dt = last.map_or(1.0 / 60.0, |was| now.saturating_duration_since(was).as_secs_f32()).min(0.1);
+    let Some(dt) = crate::motion::frame_seconds(*last, now) else { return 0.0 };
     *last = Some(now);
     dt
 }
@@ -196,7 +202,7 @@ pub fn dim(colour: Color, k: f32) -> Color {
 }
 
 pub fn faded(colour: Color) -> Color {
-    let colour = text_colour(colour);
+    let colour = theme::live(text_colour(colour));
     Color {
         a: colour.a * fade(),
         ..colour
@@ -266,10 +272,11 @@ impl<Message> canvas::Program<Message> for Sign {
 
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let ink = Color { a: ACCENT.a * self.alpha, ..ACCENT };
+        let acc = theme::accent();
+        let ink = Color { a: acc.a * self.alpha, ..acc };
         match self.glyph {
             Glyph::Pending => {
-                let colour = dim(MUTED, self.alpha * (0.65 + 0.35 * self.breath));
+                let colour = dim(theme::muted(), self.alpha * (0.65 + 0.35 * self.breath));
                 frame.stroke(&Path::line(Point::new(2.0, 7.0), Point::new(12.0, 7.0)), stroke(colour, 1.5));
             }
             Glyph::Tick => {
@@ -319,6 +326,7 @@ pub fn sign<'a, Message: 'a>(which: Sign) -> Element<'a, Message> {
 }
 
 const LETTER_MASK: &[u8] = include_bytes!("../assets/letter-mask.png");
+const LETTER_WINTER: &[u8] = include_bytes!("../assets/letter-winter.png");
 pub const ACCENT_DEEP: Color = Color::from_rgb(0.788, 0.204, 0.184);
 
 pub struct Letter {
@@ -396,6 +404,19 @@ pub fn letter_red() -> &'static image::Handle {
     HANDLE.get_or_init(|| letter().tinted(ACCENT, ACCENT_DEEP))
 }
 
+pub fn letter_winter() -> &'static image::Handle {
+    static HANDLE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+    HANDLE.get_or_init(|| {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(LETTER_WINTER));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().expect("the winter letter is a png");
+        let mut raw = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut raw).expect("the winter letter decodes");
+        raw.truncate(info.buffer_size());
+        image::Handle::from_rgba(info.width, info.height, raw)
+    })
+}
+
 pub fn letter_ink() -> &'static image::Handle {
     static HANDLE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
     HANDLE.get_or_init(|| letter().tinted(QR_INK, QR_INK))
@@ -414,12 +435,23 @@ impl<Message> canvas::Program<Message> for Emblem {
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let side = bounds.width.min(bounds.height);
-        let drawn = side * 0.86;
-        let corner = Point::new((side - drawn) / 2.0, (side - drawn) / 2.0);
-        frame.draw_image(
-            Rectangle::new(corner, Size::new(drawn, drawn)),
-            canvas::Image::new(letter_red()).filter_method(image::FilterMethod::Linear).opacity(self.alpha),
-        );
+        let wt = theme::winter_t();
+        if wt < 0.999 {
+            let drawn = side * 0.86;
+            let corner = Point::new((side - drawn) / 2.0, (side - drawn) / 2.0);
+            frame.draw_image(
+                Rectangle::new(corner, Size::new(drawn, drawn)),
+                canvas::Image::new(letter_red()).filter_method(image::FilterMethod::Linear).opacity(self.alpha * (1.0 - wt)),
+            );
+        }
+        if wt > 0.001 {
+            let drawn = side * 0.92;
+            let corner = Point::new((side - drawn) / 2.0, (side - drawn) / 2.0);
+            frame.draw_image(
+                Rectangle::new(corner, Size::new(drawn, drawn)),
+                canvas::Image::new(letter_winter()).filter_method(image::FilterMethod::Linear).opacity(self.alpha * wt),
+            );
+        }
         vec![frame.into_geometry()]
     }
 }
@@ -686,8 +718,9 @@ impl<Message> canvas::Program<Message> for SceneShade {
         let mut frame = Frame::new(renderer, bounds.size());
         let edge = 0.5 + 0.28 * self.rest.clamp(0.0, 1.0);
         let mut shade = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, bounds.height));
+        let ground = theme::ground();
         for t in [0.0, 0.14, 0.3, 0.5, edge, edge + (1.0 - edge) * 0.45, edge + (1.0 - edge) * 0.7, 1.0] {
-            shade = shade.add_stop(t, Color { a: self.at(t), ..theme::GROUND });
+            shade = shade.add_stop(t, Color { a: self.at(t), ..ground });
         }
         frame.fill(&Path::rectangle(Point::ORIGIN, bounds.size()),
             canvas::Fill { style: canvas::Style::Gradient(shade.into()), ..canvas::Fill::default() });
@@ -753,20 +786,39 @@ pub fn scene_top(handle: &image::Handle) -> Option<Color> {
 
 pub const BACKDROP_TOP: Color = Color::from_rgb8(14, 11, 18);
 
+pub fn backdrop_top() -> Color {
+    theme::mix_color(BACKDROP_TOP, Color::from_rgb8(9, 17, 24), theme::winter_t())
+}
+
 pub fn backdrop_pixels() -> Vec<u8> {
+    backdrop_pixels_for(theme::winter())
+}
+
+pub fn backdrop_pixels_for(winter: bool) -> Vec<u8> {
     let (w, h) = BACKDROP;
-    let stops: [(f32, [f32; 3]); 4] = [
-        (0.0, [17., 10., 18.]),
-        (0.35, [12., 11., 18.]),
-        (0.68, [23., 21., 34.]),
-        (1.0, [34., 17., 28.]),
-    ];
+    let stops: [(f32, [f32; 3]); 4] = if winter {
+        [
+            (0.0, [8., 15., 22.]),
+            (0.36, [10., 21., 29.]),
+            (0.70, [14., 36., 44.]),
+            (1.0, [17., 48., 54.]),
+        ]
+    } else {
+        [
+            (0.0, [17., 10., 18.]),
+            (0.35, [12., 11., 18.]),
+            (0.68, [23., 21., 34.]),
+            (1.0, [34., 17., 28.]),
+        ]
+    };
     let (dx, dy) = (1.95_f32.sin(), -1.95_f32.cos());
     let span = dx * (w - 1) as f32 + dy * (h - 1) as f32;
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
+        let v = y as f32 / (h - 1).max(1) as f32;
         for x in 0..w {
-            let t = (x as f32 * dx + y as f32 * dy) / span;
+            let u = x as f32 / (w - 1).max(1) as f32;
+            let t = ((x as f32 * dx + y as f32 * dy) / span).clamp(0.0, 1.0);
             let mut colour = stops[3].1;
             for pair in stops.windows(2) {
                 let (a, ca) = pair[0];
@@ -779,6 +831,14 @@ pub fn backdrop_pixels() -> Vec<u8> {
                         ca[2] + (cb[2] - ca[2]) * k,
                     ];
                     break;
+                }
+            }
+            if winter {
+                let diag = (u * 0.62 + v * 0.78 - 0.66) / 0.26;
+                let shimmer = (-diag * diag).exp() * 0.24;
+                let mint = [20.0 + 10.0 * u, 68.0 + 28.0 * u, 92.0 + 6.0 * (1.0 - u)];
+                for c in 0..3 {
+                    colour[c] = (colour[c] * (1.0 - shimmer) + mint[c] * shimmer).clamp(0.0, 255.0);
                 }
             }
             out.extend_from_slice(&[colour[0] as u8, colour[1] as u8, colour[2] as u8, 255]);
@@ -795,8 +855,114 @@ pub fn backdrop<'a, Message: 'a>(handle: &image::Handle) -> Element<'a, Message>
         .into()
 }
 
+pub fn backdrop_faded<'a, Message: 'a>(handle: &image::Handle, alpha: f32) -> Element<'a, Message> {
+    image(handle.clone())
+        .content_fit(ContentFit::Cover)
+        .opacity(alpha.clamp(0.0, 1.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 pub fn backdrop_handle() -> image::Handle {
-    image::Handle::from_rgba(BACKDROP.0, BACKDROP.1, backdrop_pixels())
+    backdrop_handle_for(theme::winter())
+}
+
+pub fn backdrop_handle_for(winter: bool) -> image::Handle {
+    image::Handle::from_rgba(BACKDROP.0, BACKDROP.1, backdrop_pixels_for(winter))
+}
+
+#[derive(Default)]
+struct SnowState {
+    last: Option<std::time::Instant>,
+    elapsed: f32,
+}
+
+struct Snowfall {
+    active: bool,
+    alpha: f32,
+}
+
+fn snow_hash(mut n: u32) -> f32 {
+    n = (n ^ 61) ^ (n >> 16);
+    n = n.wrapping_add(n << 3);
+    n ^= n >> 4;
+    n = n.wrapping_mul(0x27d4_eb2d);
+    n ^= n >> 15;
+    (n & 0x00ff_ffff) as f32 / 16_777_216.0
+}
+
+impl<Message> canvas::Program<Message> for Snowfall {
+    type State = SnowState;
+
+    fn update(&self, state: &mut SnowState, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
+            return None;
+        };
+        if !self.active || self.alpha <= 0.005 {
+            state.last = None;
+            return None;
+        }
+        if let Some(prev) = state.last {
+            let dt = now.saturating_duration_since(prev).as_secs_f32().min(0.05);
+            state.elapsed += dt;
+        }
+        state.last = Some(*now);
+        Some(canvas::Action::request_redraw())
+    }
+
+    fn draw(&self, state: &SnowState, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        if bounds.width < 1.0 || bounds.height < 1.0 || self.alpha <= 0.005 {
+            return vec![frame.into_geometry()];
+        }
+        const FLAKES: u32 = 68;
+        let t = state.elapsed;
+        let span_x = bounds.width + 48.0;
+        let span_y = bounds.height + 24.0;
+        let edge_h = (bounds.height * 0.08).max(24.0);
+        for i in 0..FLAKES {
+            let seed = i.wrapping_mul(4).wrapping_add(17);
+            let x0 = snow_hash(seed) * span_x;
+            let y0 = snow_hash(seed + 1) * span_y;
+            let depth = snow_hash(seed + 2);
+            let tint_mix = snow_hash(seed + 3);
+
+            let radius = 1.0 + depth.powf(1.7) * 2.5;
+            let vy = 13.0 + depth * 26.0;
+            let vx = 3.5 + depth * 6.5;
+            let sway_amp = 9.0 + depth * 17.0;
+            let sway_freq = 0.42 + tint_mix * 0.52;
+            let phase = (x0 + y0) * 0.02;
+
+            let y = (y0 + t * vy).rem_euclid(span_y) - 12.0;
+            let x = (x0 + t * vx + (t * sway_freq + phase).sin() * sway_amp).rem_euclid(span_x) - 24.0;
+
+            let top_fade = ((y + 12.0) / edge_h).clamp(0.0, 1.0);
+            let bot_fade = ((bounds.height + 12.0 - y) / edge_h).clamp(0.0, 1.0);
+            let edge_fade = top_fade.min(bot_fade);
+
+            let base_alpha = (0.09 + (1.0 - (depth - 0.55).abs() * 1.45).max(0.0) * 0.22) * edge_fade * self.alpha;
+            if base_alpha <= 0.005 {
+                continue;
+            }
+            let r_col = 0.76 + 0.20 * tint_mix;
+            let g_col = 0.96 + 0.03 * tint_mix;
+            let b_col = 0.98 + 0.02 * tint_mix;
+            let pos = Point::new(x, y);
+
+            // Soft bokeh halo
+            let halo_r = if depth > 0.72 { radius * 2.2 } else { radius * 1.65 };
+            let halo_a = if depth > 0.72 { base_alpha * 0.22 } else { base_alpha * 0.20 };
+            frame.fill(&Path::circle(pos, halo_r), Color::from_rgba(r_col, g_col, b_col, halo_a));
+            frame.fill(&Path::circle(pos, radius), Color::from_rgba(r_col, g_col, b_col, base_alpha));
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+pub fn snowfall<'a, Message: 'a>(active: bool, alpha: f32) -> Element<'a, Message> {
+    Canvas::new(Snowfall { active, alpha: alpha.clamp(0.0, 1.0) }).width(Length::Fill).height(Length::Fill).into()
 }
 
 pub fn headline<'a, Message: 'a>(which: Sign, words: String, count: String) -> Element<'a, Message> {
@@ -952,7 +1118,7 @@ pub fn switch<'a, Message: Clone + 'a>(sides: Vec<(String, Option<String>, bool,
             let badge = container(text(count).font(theme::MONO_BOLD).size(10.0).color(faded(Color::WHITE)))
                 .padding([1, 6])
                 .style(move |_| container::Style {
-                    background: Some(iced::Background::Color(Color { a: k, ..theme::ACCENT })),
+                    background: Some(iced::Background::Color(Color { a: k, ..theme::accent() })),
                     border: iced::Border { radius: 8.0.into(), ..iced::Border::default() },
                     ..container::Style::default()
                 });
@@ -965,8 +1131,16 @@ pub fn switch<'a, Message: Clone + 'a>(sides: Vec<(String, Option<String>, bool,
                     let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
                         background: match (on, lit) {
-                            (true, _) => Some(iced::Background::Color(Color::from_rgb(0.231, 0.09, 0.102))),
-                            (false, true) => Some(iced::Background::Color(Color::from_rgb(0.102, 0.071, 0.078))),
+                            (true, _) => Some(iced::Background::Color(theme::mix_color(
+                                Color::from_rgb(0.231, 0.09, 0.102),
+                                Color::from_rgb(0.068, 0.220, 0.250),
+                                theme::winter_t(),
+                            ))),
+                            (false, true) => Some(iced::Background::Color(theme::mix_color(
+                                Color::from_rgb(0.102, 0.071, 0.078),
+                                Color::from_rgb(0.048, 0.112, 0.130),
+                                theme::winter_t(),
+                            ))),
                             (false, false) => None,
                         },
                         text_color: if on { INK } else { MUTED },
@@ -978,10 +1152,15 @@ pub fn switch<'a, Message: Clone + 'a>(sides: Vec<(String, Option<String>, bool,
                 .on_press(press),
         );
     }
+    let track = theme::mix_color(
+        Color::from_rgb(0.035, 0.016, 0.022),
+        Color::from_rgb(0.018, 0.042, 0.052),
+        theme::winter_t(),
+    );
     container(inside)
         .padding(3)
         .style(move |_| container::Style {
-            background: Some(iced::Background::Color(Color { a: k, ..Color::from_rgb(0.035, 0.016, 0.022) })),
+            background: Some(iced::Background::Color(Color { a: k, ..track })),
             border: iced::Border { radius: 10.0.into(), ..iced::Border::default() },
             ..container::Style::default()
         })
@@ -1050,6 +1229,10 @@ fn dimmed(style: impl Fn(&Theme, button::Status) -> button::Style + 'static, k: 
     let surface = TEXT_SURFACE.with(|slot| slot.get());
     move |theme, status| {
         let mut made = style(theme, status);
+        made.background = made.background.map(theme::live_background);
+        made.text_color = theme::live(made.text_color);
+        made.border.color = theme::live(made.border.color);
+        made.shadow.color = theme::live(made.shadow.color);
         let background = match made.background {
             Some(iced::Background::Color(colour)) => mix(surface, colour, colour.a),
             _ => surface,
@@ -1069,6 +1252,10 @@ fn dimmed(style: impl Fn(&Theme, button::Status) -> button::Style + 'static, k: 
 fn dimmed_box(style: impl Fn(&Theme) -> container::Style + 'static, k: f32) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let mut made = style(theme);
+        made.background = made.background.map(theme::live_background);
+        made.border.color = theme::live(made.border.color);
+        made.shadow.color = theme::live(made.shadow.color);
+        made.text_color = made.text_color.map(theme::live);
         made.background = made.background.map(|background| dim_background(background, k));
         made.border.color = theme::outline(Color { a: made.border.color.a * k, ..made.border.color });
         if made.border.color.a <= 0.0 {
@@ -1156,9 +1343,14 @@ pub fn tag<'a, Message: 'a>(words: String) -> Element<'a, Message> {
 }
 
 pub fn tile<'a, Message: 'a>(value: String, label: String) -> Element<'a, Message> {
+    counting_tile(value, label, false)
+}
+
+pub fn counting_tile<'a, Message: 'a>(value: String, label: String, busy: bool) -> Element<'a, Message> {
     container(
         column![
-            text(value).font(theme::SANS_SEMI).size(theme::TITLE).color(faded(INK)),
+            row![busy.then(|| turning(14.0)), text(value).font(theme::SANS_SEMI).size(theme::TITLE).color(faded(INK))]
+                .spacing(6).align_y(iced::Center),
             text(label).font(theme::SANS).size(theme::CAPTION).color(faded(MUTED)),
         ]
         .spacing(2),
@@ -1412,6 +1604,7 @@ impl<Message> canvas::Program<Message> for Trail {
         let from = self.at_ms - self.window_ms;
         let start = self.points.partition_point(|(t, _, _)| *t < from);
         let end = self.points.partition_point(|(t, _, _)| *t <= self.at_ms);
+        let accent = theme::accent();
         if end > start + 1 {
             let slice = &self.points[start..end];
             let mut previous = place(slice[0].1, slice[0].2);
@@ -1425,21 +1618,21 @@ impl<Message> canvas::Program<Message> for Trail {
                     &segment,
                     Stroke::default()
                         .with_width(width * 3.0)
-                        .with_color(Color { a: alpha * 0.12, ..ACCENT })
+                        .with_color(Color { a: alpha * 0.12, ..accent })
                         .with_line_cap(canvas::LineCap::Round),
                 );
                 frame.stroke(
                     &segment,
-                    Stroke::default().with_width(width).with_color(Color { a: alpha, ..ACCENT }).with_line_cap(canvas::LineCap::Round),
+                    Stroke::default().with_width(width).with_color(Color { a: alpha, ..accent }).with_line_cap(canvas::LineCap::Round),
                 );
                 previous = here;
             }
         }
         if let Some((_, x, y)) = self.points.get(end.saturating_sub(1)).filter(|_| end > 0) {
             let here = place(*x, *y);
-            frame.fill(&Path::circle(here, 14.0), Color { a: 0.12, ..ACCENT });
-            frame.fill(&Path::circle(here, 4.5), ACCENT);
-            frame.stroke(&Path::circle(here, 10.0), Stroke::default().with_width(1.5).with_color(Color { a: 0.45, ..ACCENT }));
+            frame.fill(&Path::circle(here, 14.0), Color { a: 0.12, ..accent });
+            frame.fill(&Path::circle(here, 4.5), accent);
+            frame.stroke(&Path::circle(here, 10.0), Stroke::default().with_width(1.5).with_color(Color { a: 0.45, ..accent }));
         }
         vec![frame.into_geometry()]
     }
@@ -1545,7 +1738,7 @@ impl<Message> canvas::Program<Message> for Bar {
 
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let bar = EdgeBar { fraction: self.fraction, colour: ACCENT, radius: theme::CONTROL_RADIUS, edge: 1.0, thick: 2.0, tint: 0.16, alpha: self.alpha };
+        let bar = EdgeBar { fraction: self.fraction, colour: theme::accent(), radius: theme::CONTROL_RADIUS, edge: 1.0, thick: 2.0, tint: 0.16, alpha: self.alpha };
         bar.paint(&mut frame, bounds.size());
         vec![frame.into_geometry()]
     }
@@ -1976,10 +2169,11 @@ impl<Message> canvas::Program<Message> for ScrollEdgeFade {
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let edge = 22.0_f32.min(bounds.height / 2.0);
+        let ground = theme::ground();
         if edge > 0.0 {
             let bottom = canvas::gradient::Linear::new(Point::new(0.0, bounds.height - edge), Point::new(0.0, bounds.height))
-                .add_stop(0.0, Color { a: 0.0, ..theme::GROUND })
-                .add_stop(1.0, Color { a: 0.92 * self.alpha, ..theme::GROUND });
+                .add_stop(0.0, Color { a: 0.0, ..ground })
+                .add_stop(1.0, Color { a: 0.92 * self.alpha, ..ground });
             frame.fill(&Path::rectangle(Point::new(0.0, bounds.height - edge), Size::new(bounds.width, edge)),
                 canvas::Fill { style: canvas::Style::Gradient(bottom.into()), ..canvas::Fill::default() });
         }
@@ -2026,7 +2220,8 @@ impl<Message> canvas::Program<Message> for SideFade {
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let edge = SIDE_FADE.min(bounds.width / 3.0);
-        let dark = |a: f32| Color { a: 0.94 * self.alpha * a, ..theme::GROUND };
+        let ground = theme::ground();
+        let dark = |a: f32| Color { a: 0.94 * self.alpha * a, ..ground };
         if self.left > 0.001 {
             let shade = canvas::gradient::Linear::new(Point::new(0.0, 0.0), Point::new(edge, 0.0)).add_stop(0.0, dark(self.left)).add_stop(1.0, dark(0.0));
             frame.fill(&Path::rectangle(Point::ORIGIN, Size::new(edge, bounds.height)), canvas::Fill { style: canvas::Style::Gradient(shade.into()), ..canvas::Fill::default() });
@@ -2317,7 +2512,7 @@ impl<Message> canvas::Program<Message> for Seek<'_, Message> {
         }
         if x > x0 + 0.5 {
             let done = Path::line(Point::new(x0, y), Point::new(x, y));
-            frame.stroke(&done, Stroke::default().with_width(thick).with_color(dim(ACCENT, self.alpha)).with_line_cap(canvas::LineCap::Round));
+            frame.stroke(&done, Stroke::default().with_width(thick).with_color(dim(theme::accent(), self.alpha)).with_line_cap(canvas::LineCap::Round));
         }
         let radius = 4.5 + 2.5 * state.knob;
         frame.fill(&Path::circle(Point::new(x, y), radius), dim(INK, self.alpha));
@@ -2326,9 +2521,10 @@ impl<Message> canvas::Program<Message> for Seek<'_, Message> {
             let wide = words.chars().count() as f32 * 6.7 + 14.0;
             let mid = (bounds.width * over).clamp(wide / 2.0, bounds.width - wide / 2.0);
             let box_at = Rectangle { x: mid - wide / 2.0, y: 0.0, width: wide, height: SEEK_BUBBLE - 6.0 };
+            let bubble_bg = theme::mix_color(Color::from_rgba(0.047, 0.02, 0.027, 0.96), Color::from_rgba(0.022, 0.055, 0.068, 0.96), theme::winter_t());
             frame.fill(
                 &Path::rounded_rectangle(Point::new(box_at.x, box_at.y), box_at.size(), 6.0.into()),
-                dim(Color::from_rgba(0.047, 0.02, 0.027, 0.96), self.alpha),
+                dim(bubble_bg, self.alpha),
             );
             frame.fill_text(canvas::Text {
                 content: words,
@@ -2483,7 +2679,7 @@ impl<Message> canvas::Program<Message> for Speed<'_, Message> {
         }
         frame.stroke(
             &Path::line(Point::new(middle, h / 2.0 - 7.0), Point::new(middle, h / 2.0 + 7.0)),
-            Stroke::default().with_width(2.0).with_color(dim(ACCENT, self.alpha)).with_line_cap(canvas::LineCap::Round),
+            Stroke::default().with_width(2.0).with_color(dim(theme::accent(), self.alpha)).with_line_cap(canvas::LineCap::Round),
         );
         vec![frame.into_geometry()]
     }
@@ -2644,18 +2840,23 @@ impl<Message> canvas::Program<Message> for Disc {
         let radius = (side / 2.0 - 1.25).max(1.0);
         let disc = Path::circle(centre, radius);
         if self.hatched {
-            frame.fill(&disc, self.dimmed(Color::from_rgba(0.08, 0.035, 0.047, 0.9)));
+            let hatched_bg = theme::mix_color(
+                Color::from_rgba(0.08, 0.035, 0.047, 0.9),
+                Color::from_rgba(0.032, 0.082, 0.098, 0.9),
+                theme::winter_t(),
+            );
+            frame.fill(&disc, self.dimmed(hatched_bg));
             for step in 0..((side * 3.0 / 5.0) as i32) {
                 let x = -side + step as f32 * 5.0;
                 let a = Point::new(x, side);
                 let b = Point::new(x + side, 0.0);
                 if let Some((p, q)) = clip_to_circle(a, b, centre, (radius - 1.0).max(0.5)) {
-                    frame.stroke(&Path::line(p, q), Stroke::default().with_width(1.5).with_color(self.dimmed(Color { a: 0.55, ..MUTED })));
+                    frame.stroke(&Path::line(p, q), Stroke::default().with_width(1.5).with_color(self.dimmed(Color { a: 0.55, ..theme::muted() })));
                 }
             }
             frame.stroke(&disc, Stroke::default().with_width(1.0).with_color(self.dimmed(Color::from_rgba(1.0, 1.0, 1.0, 0.1))));
         } else {
-            frame.fill(&disc, self.dimmed(ACCENT));
+            frame.fill(&disc, self.dimmed(theme::accent()));
             frame.stroke(&disc, Stroke::default().with_width(1.0).with_color(self.dimmed(Color::from_rgba(1.0, 1.0, 1.0, 0.12))));
             if !self.letter.is_empty() {
                 frame.fill_text(canvas::Text {
@@ -2711,7 +2912,7 @@ impl<Message> canvas::Program<Message> for Ring {
             let side = bounds.width.min(bounds.height);
             let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
             let ring = Path::circle(centre, (side / 2.0 - 2.0).max(1.0));
-            frame.stroke(&ring, Stroke::default().with_width(2.0).with_color(faded(Color { a: 0.55 * self.alpha, ..ACCENT })));
+            frame.stroke(&ring, Stroke::default().with_width(2.0).with_color(faded(Color { a: 0.55 * self.alpha, ..theme::accent() })));
         }
         vec![frame.into_geometry()]
     }
@@ -2736,7 +2937,7 @@ impl<Message> canvas::Program<Message> for Thread {
         frame.stroke(&Path::line(Point::new(1.0, y), Point::new(bounds.width - 1.0, y)), Stroke::default().with_width(2.0).with_line_cap(cap).with_color(dim(Color::from_rgba(1.0, 1.0, 1.0, 0.08), self.alpha)));
         let x = (bounds.width * self.fraction.clamp(0.0, 1.0)).max(1.0);
         if x > 1.5 {
-            frame.stroke(&Path::line(Point::new(1.0, y), Point::new(x, y)), Stroke::default().with_width(2.0).with_line_cap(cap).with_color(dim(ACCENT, self.alpha)));
+            frame.stroke(&Path::line(Point::new(1.0, y), Point::new(x, y)), Stroke::default().with_width(2.0).with_line_cap(cap).with_color(dim(theme::accent(), self.alpha)));
         }
         vec![frame.into_geometry()]
     }
@@ -2873,7 +3074,7 @@ impl<Message> canvas::Program<Message> for Steps<'_, Message> {
         if at > 0.004 && x > STEP_INSET + 2.0 {
             frame.fill(
                 &Path::rounded_rectangle(Point::ORIGIN, Size::new(x, h), 7.0.into()),
-                dim(if lit { theme::CONTROL_FILL_HOVER } else { theme::CONTROL_FILL }, self.alpha),
+                dim(if lit { theme::control_fill_hover() } else { theme::control_fill() }, self.alpha),
             );
         }
         let on_stop = if state.grabbed { 0.0 } else { self.snap.clamp(0.0, 1.0) };
@@ -2982,12 +3183,14 @@ impl<Message> canvas::Program<Message> for Mark {
         let side = bounds.width.min(bounds.height);
         let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
         let k = self.k.clamp(0.0, 1.0);
-        let ground = Color::from_rgba(0.13, 0.06, 0.085, 0.92);
+        let wt = theme::winter_t();
+        let accent = theme::accent();
+        let ground = theme::mix_color(Color::from_rgba(0.13, 0.06, 0.085, 0.92), Color::from_rgba(0.055, 0.125, 0.148, 0.92), wt);
         let colour = Color {
-            r: ground.r + (ACCENT.r - ground.r) * k,
-            g: ground.g + (ACCENT.g - ground.g) * k,
-            b: ground.b + (ACCENT.b - ground.b) * k,
-            a: ground.a + (ACCENT.a - ground.a) * k,
+            r: ground.r + (accent.r - ground.r) * k,
+            g: ground.g + (accent.g - ground.g) * k,
+            b: ground.b + (accent.b - ground.b) * k,
+            a: ground.a + (accent.a - ground.a) * k,
         };
         frame.fill(&Path::circle(centre, (side / 2.0 - 0.75).max(0.)), dim(colour, self.alpha));
         frame.stroke(&Path::circle(centre, (side / 2.0 - 1.25).max(0.)), Stroke::default().with_width(1.0).with_color(dim(Color::from_rgba(1.0, 1.0, 1.0, 0.08 * (1.0 - k)), self.alpha)));
@@ -3019,7 +3222,7 @@ impl<Message> canvas::Program<Message> for Mark {
             if k < 0.98 {
                 let gone = 1.0 - k;
                 let arm = r * 0.62 * gone;
-                let faintly = Color { a: 0.6 * gone, ..MUTED };
+                let faintly = Color { a: 0.6 * gone, ..theme::muted() };
                 let cross = Path::new(|b| {
                     b.move_to(Point::new(centre.x - arm, centre.y - arm));
                     b.line_to(Point::new(centre.x + arm, centre.y + arm));
@@ -3044,6 +3247,14 @@ impl<Message> canvas::Program<Message> for Mark {
     }
 }
 
+pub fn setting_switch<'a, Message: Clone + 'a>(k: f32, press: Option<Message>) -> Element<'a, Message> {
+    let track = Canvas::new(Track { k, alpha: fade() }).width(42).height(24);
+    match press {
+        Some(message) => button(track).padding(0).style(theme::bare).on_press(message).into(),
+        None => track.into(),
+    }
+}
+
 pub struct Track {
     pub k: f32,
     pub alpha: f32,
@@ -3056,7 +3267,8 @@ impl<Message> canvas::Program<Message> for Track {
         let mut frame = Frame::new(renderer, bounds.size());
         let k = self.k.clamp(0.0, 1.0);
         let high = bounds.height;
-        let lane = mix(Color::from_rgb8(80, 68, 75), ACCENT, k);
+        let off = theme::mix_color(Color::from_rgb8(80, 68, 75), Color::from_rgb8(54, 78, 86), theme::winter_t());
+        let lane = mix(off, theme::accent(), k);
         let body = Path::rounded_rectangle(Point::ORIGIN, bounds.size(), 6.0.into());
         frame.fill(&body, dim(lane, self.alpha));
         let gap = 3.0;
@@ -3083,8 +3295,13 @@ pub fn slider_style() -> impl Fn(&Theme, iced::widget::slider::Status) -> iced::
     move |theme, status| {
         let mut style = iced::widget::slider::default(theme, status);
         let active = status != iced::widget::slider::Status::Active;
-        let fill = if active { Color::from_rgb8(255, 102, 115) } else { ACCENT };
-        let track = Color::from_rgb8(226, 219, 222);
+        let wt = theme::winter_t();
+        let fill = if active {
+            theme::mix_color(Color::from_rgb8(255, 102, 115), theme::accent_hot(), wt)
+        } else {
+            theme::accent()
+        };
+        let track = theme::mix_color(Color::from_rgb8(226, 219, 222), Color::from_rgb8(204, 224, 228), wt);
         style.rail.backgrounds = (dim(fill, alpha).into(), dim(track, alpha).into());
         style.rail.width = 5.0;
         style.rail.border = iced::Border { radius: 2.5.into(), ..iced::Border::default() };
@@ -3466,7 +3683,7 @@ impl<Message> canvas::Program<Message> for Rim {
         let mut frame = Frame::new(renderer, bounds.size());
         let side = bounds.width.min(bounds.height);
         let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let edge = if self.on { Color { a: 0.85, ..ACCENT } } else { Color::TRANSPARENT };
+        let edge = if self.on { Color { a: 0.85, ..theme::accent() } } else { Color::TRANSPARENT };
         frame.stroke(
             &Path::circle(centre, side / 2.0 - 0.75),
             Stroke::default().with_width(1.5 + 1.0 * self.k).with_color(dim(edge, self.alpha)),
@@ -3505,7 +3722,7 @@ impl<Message> canvas::Program<Message> for FrameMark {
         let edge = Path::rounded_rectangle(Point::new(0.5, 0.5), Size::new(bounds.width - 1.0, bounds.height - 1.0), 10.0.into());
         let colour = Color {
             a: (0.1 + 0.8 * k) * self.alpha,
-            ..if k > 0.02 { ACCENT } else { Color::WHITE }
+            ..if k > 0.02 { theme::accent() } else { Color::WHITE }
         };
         frame.stroke(&edge, Stroke::default().with_width(1.0 + 1.5 * k).with_color(theme::outline(colour)));
         vec![frame.into_geometry()]
@@ -4521,7 +4738,12 @@ pub fn dashed<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, radius:
 
 pub fn glass_warm<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: Option<image::Handle>, window: Size) -> Element<'a, Message> {
     let alpha = fade();
-    Element::new(Glass { content: content.into(), picture, window, tint: Color::from_rgba(0.16, 0.04, 0.055, 0.86 * alpha), edge: Color::from_rgba(0.886, 0.282, 0.282, 0.45 * alpha), radius: 18.0, alpha, depth: 0.86 })
+    let tint = theme::mix_color(
+        Color::from_rgba(0.16, 0.04, 0.055, 0.86 * alpha),
+        Color::from_rgba(0.04, 0.14, 0.17, 0.86 * alpha),
+        theme::winter_t(),
+    );
+    Element::new(Glass { content: content.into(), picture, window, tint, edge: theme::accent_alpha(0.45 * alpha), radius: 18.0, alpha, depth: 0.86 })
 }
 
 pub const RESIZE: f32 = 0.28;
@@ -4691,10 +4913,10 @@ pub fn bare_input(k: f32) -> impl Fn(&Theme, iced::widget::text_input::Status) -
     move |_, _| iced::widget::text_input::Style {
         background: iced::Background::Color(Color::TRANSPARENT),
         border: iced::Border::default(),
-        icon: Color { a: k, ..theme::FAINT },
-        placeholder: Color { a: k, ..theme::FAINT },
-        value: Color { a: k, ..theme::INK },
-        selection: Color::from_rgba(0.886, 0.282, 0.282, 0.35 * k),
+        icon: dim(theme::live(theme::FAINT), k),
+        placeholder: dim(theme::live(theme::FAINT), k),
+        value: dim(theme::live(theme::INK), k),
+        selection: theme::accent_alpha(0.35 * k),
     }
 }
 
@@ -4739,18 +4961,7 @@ impl Piece {
 
 pub fn text_width(words: &str, font: iced::Font, size: f32) -> f32 {
     use iced::advanced::text::Paragraph as _;
-    Paragraph::with_text(iced::advanced::text::Text {
-        content: words,
-        bounds: Size::INFINITE,
-        size: iced::Pixels(size),
-        line_height: iced::widget::text::LineHeight::default(),
-        font,
-        align_x: iced::widget::text::Alignment::Left,
-        align_y: iced::alignment::Vertical::Top,
-        shaping: iced::widget::text::Shaping::default(),
-        wrapping: iced::widget::text::Wrapping::None,
-    })
-    .min_width()
+    labels::line(words, font, size, labels::version()).min_width()
 }
 
 pub fn baseline_lift(big: f32, small: f32) -> f32 {
@@ -4815,6 +5026,7 @@ type Paragraph = <Renderer as iced::advanced::text::Renderer>::Paragraph;
 
 #[derive(Default)]
 struct MarqueeState {
+    fonts: iced::advanced::graphics::text::Version,
     laid: Vec<(String, u32, iced::Font)>,
     paragraphs: Vec<Paragraph>,
     ellipses: Vec<Paragraph>,
@@ -4869,47 +5081,28 @@ impl<M> iced::advanced::Widget<M, Theme, Renderer> for Marquee {
     fn layout(&mut self, tree: &mut iced::advanced::widget::Tree, _: &Renderer, limits: &iced::advanced::layout::Limits) -> iced::advanced::layout::Node {
         use iced::advanced::text::Paragraph as _;
         let state = tree.state.downcast_mut::<MarqueeState>();
-        let key: Vec<(String, u32, iced::Font)> = self.pieces.iter().map(|piece| (piece.words.clone(), piece.size.to_bits(), piece.font)).collect();
-        if state.laid != key {
-            state.paragraphs = self
-                .pieces
-                .iter()
-                .map(|piece| {
-                    Paragraph::with_text(iced::advanced::text::Text {
-                        content: piece.words.as_str(),
-                        bounds: Size::INFINITE,
-                        size: iced::Pixels(piece.size),
-                        line_height: iced::widget::text::LineHeight::default(),
-                        font: piece.font,
-                        align_x: iced::widget::text::Alignment::Left,
-                        align_y: iced::alignment::Vertical::Top,
-                        shaping: iced::widget::text::Shaping::default(),
-                        wrapping: iced::widget::text::Wrapping::None,
-                    })
-                })
+        let fonts = labels::version();
+        let unchanged = state.fonts == fonts && state.laid.len() == self.pieces.len() && state.laid.iter().zip(&self.pieces)
+            .all(|((words, size, font), piece)| *words == piece.words && *size == piece.size.to_bits() && *font == piece.font);
+        if !unchanged {
+            state.fonts = fonts;
+            state.paragraphs = self.pieces.iter()
+                .map(|piece| labels::line(&piece.words, piece.font, piece.size, fonts))
                 .collect();
-            state.ellipses = self
-                .pieces
-                .iter()
-                .map(|piece| {
-                    Paragraph::with_text(iced::advanced::text::Text {
-                        content: "\u{2026}",
-                        bounds: Size::INFINITE,
-                        size: iced::Pixels(piece.size),
-                        line_height: iced::widget::text::LineHeight::default(),
-                        font: piece.font,
-                        align_x: iced::widget::text::Alignment::Left,
-                        align_y: iced::alignment::Vertical::Top,
-                        shaping: iced::widget::text::Shaping::default(),
-                        wrapping: iced::widget::text::Wrapping::None,
-                    })
-                })
-                .collect();
-            state.laid = key;
+            state.laid = self.pieces.iter().map(|piece| (piece.words.clone(), piece.size.to_bits(), piece.font)).collect();
+            state.ellipses.clear();
             state.born = None;
         }
         let high = state.paragraphs.iter().map(|paragraph| paragraph.min_height()).fold(0.0, f32::max);
-        iced::advanced::layout::Node::new(limits.resolve(self.width, Length::Shrink, Size::new(state.wide(&self.pieces), high)))
+        let wide = state.wide(&self.pieces);
+        let size = limits.resolve(self.width, Length::Shrink, Size::new(wide, high));
+        // A resize can introduce overflow without changing the text.
+        if !self.centred && wide - size.width > 0.5 && state.ellipses.is_empty() {
+            state.ellipses = self.pieces.iter()
+                .map(|piece| labels::line("…", piece.font, piece.size, fonts))
+                .collect();
+        }
+        iced::advanced::layout::Node::new(size)
     }
 
     fn update(
@@ -4921,16 +5114,24 @@ impl<M> iced::advanced::Widget<M, Theme, Renderer> for Marquee {
         _: &Renderer,
         _: &mut dyn iced::advanced::Clipboard,
         shell: &mut iced::advanced::Shell<'_, M>,
-        _: &Rectangle,
+        viewport: &Rectangle,
     ) {
         if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
             let state = tree.state.downcast_mut::<MarqueeState>();
+            let bounds = layout.bounds();
+            let over = state.wide(&self.pieces) - bounds.width;
+            if over <= 0.5 || bounds.intersection(viewport).is_none() {
+                state.born = None;
+                state.now = None;
+                return;
+            }
             let born = *state.born.get_or_insert(*now);
             state.now = Some(*now);
-            let over = state.wide(&self.pieces) - layout.bounds().width;
-            if over > 0.5 {
-                let (_, rest) = glide(over, now.saturating_duration_since(born).as_secs_f32());
-                shell.request_redraw_at(iced::window::RedrawRequest::At(*now + std::time::Duration::from_secs_f32(rest.max(0.016))));
+            let (_, rest) = glide(over, now.saturating_duration_since(born).as_secs_f32());
+            if rest > 0.0 {
+                shell.request_redraw_at(iced::window::RedrawRequest::At(*now + std::time::Duration::from_secs_f32(rest)));
+            } else {
+                shell.request_redraw();
             }
         }
     }
@@ -5628,6 +5829,12 @@ fn close_style(radius: iced::border::Radius) -> impl Fn(&Theme, button::Status) 
             button::Status::Pressed => Color::from_rgba(0.20, 0.18, 0.185, 0.92 * k),
             _ => Color::from_rgba(theme::workspace::ITEM.r, theme::workspace::ITEM.g, theme::workspace::ITEM.b, 0.68 * k),
         };
+        let strength = match status {
+            button::Status::Hovered => 0.16,
+            button::Status::Pressed => 0.22,
+            _ => 0.08,
+        };
+        let fill = theme::mix_color(fill, Color::from_rgba(0.65, 0.94, 1.0, strength * k), theme::winter_t());
         button::Style { background: Some(iced::Background::Color(fill)), text_color: INK, border: iced::Border { radius, ..iced::Border::default() }, ..button::Style::default() }
     }
 }
@@ -5647,11 +5854,11 @@ pub fn close_corner<'a, Message: Clone + 'a>(press: Option<Message>, side: f32, 
 }
 
 pub fn grade_tile<'a, Message: 'a>(letter: &str, side: f32) -> Element<'a, Message> {
-    let colour = theme::grade_colour(letter);
+    let colour = theme::grade_tile_colour(letter);
     let k = fade();
-    let ground = mix(theme::SLAB_SOLID, colour, 0.16);
+    let ground = mix(theme::live(theme::SLAB_SOLID), colour, 0.16);
     let edge = Color { a: 0.4 * k, ..colour };
-    container(text(theme::grade_shown(letter).to_owned()).font(theme::SANS_SEMI).size(side * 0.5).wrapping(text::Wrapping::None).color(faded(colour)))
+    container(text(theme::grade_shown(letter).to_owned()).font(theme::SANS_SEMI).size(side * 0.5).wrapping(text::Wrapping::None).color(dim(colour, k)))
         .center(side)
         .style(move |_| container::Style {
             background: Some(iced::Background::Color(Color { a: k, ..ground })),
@@ -5858,7 +6065,9 @@ pub struct Slide<'a, Message> {
 
 pub fn sliding<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, active: usize, pill: Pill) -> Element<'a, Message> {
     let k = fade();
-    let pill = Pill { fill: Color { a: pill.fill.a * k, ..pill.fill }, edge: theme::outline(Color { a: pill.edge.a * k, ..pill.edge }), ..pill };
+    let fill = theme::live(pill.fill);
+    let edge = theme::live(pill.edge);
+    let pill = Pill { fill: Color { a: fill.a * k, ..fill }, edge: theme::outline(Color { a: edge.a * k, ..edge }), ..pill };
     Element::new(Slide { content: content.into(), active, pill })
 }
 
@@ -6210,6 +6419,54 @@ mod tests {
         assert!(text_width(&cut, theme::SANS_SEMI, 14.0) <= 240.0);
         assert!(text_width(&format!("{}…", long.chars().take(cut.chars().count()).collect::<String>().trim_end()), theme::SANS_SEMI, 14.0) > 240.0 || cut.chars().count() == long.chars().count());
         assert_eq!(fitted("Insane", theme::SANS_SEMI, 14.0, 240.0), "Insane");
+    }
+
+    #[cfg(feature = "gpu-tests")]
+    #[test]
+    fn marquee_only_shapes_dots_when_the_line_overflows_and_refreshes_after_a_change() {
+        use iced::advanced::{Widget, widget::Tree, layout::Limits, renderer::Headless};
+        let renderer = iced_test::futures::futures::executor::block_on(<Renderer as Headless>::new(theme::SANS, iced::Pixels(14.0), Some("wgpu"))).unwrap();
+        let mut line = marquee(vec![piece("Player name", theme::SANS, 14., INK)]);
+        let mut tree = Tree::new(&line as &dyn Widget<(), Theme, Renderer>);
+        let layout = |line: &mut Marquee, tree: &mut Tree, width| {
+            let limits = Limits::new(Size::ZERO, Size::new(width, 40.));
+            <Marquee as Widget<(), Theme, Renderer>>::layout(line, tree, &renderer, &limits);
+            tree.state.downcast_ref::<MarqueeState>().ellipses.len()
+        };
+        assert_eq!(layout(&mut line, &mut tree, 400.), 0);
+        assert_eq!(layout(&mut line, &mut tree, 20.), 1);
+        line.pieces[0].words = "A".into();
+        assert_eq!(layout(&mut line, &mut tree, 40.), 0);
+        line.pieces[0].words = "Longer player name".into();
+        assert_eq!(layout(&mut line, &mut tree, 40.), 1);
+    }
+
+    #[cfg(feature = "gpu-tests")]
+    #[test]
+    fn marquee_uses_display_frames_while_travelling_and_sleeps_outside_the_viewport() {
+        use iced::advanced::{Widget, widget::Tree, layout::Limits, Layout, Shell, renderer::Headless};
+        use iced::window::RedrawRequest;
+        use std::time::{Duration, Instant};
+        let renderer = iced_test::futures::futures::executor::block_on(<Renderer as Headless>::new(theme::SANS, iced::Pixels(14.0), Some("wgpu"))).unwrap();
+        let mut line = marquee(vec![piece("A name wider than the viewport", theme::SANS, 14., INK)]);
+        let mut tree = Tree::new(&line as &dyn Widget<(), Theme, Renderer>);
+        let visible = Rectangle::with_size(Size::new(44., 64.));
+        let away = visible + iced::Vector::new(0., 90.);
+        let start = Instant::now();
+        let mut frame = |ms, viewport: Rectangle| {
+            let now = start + Duration::from_millis(ms);
+            let node = <Marquee as Widget<(), Theme, Renderer>>::layout(&mut line, &mut tree, &renderer,
+                &Limits::new(Size::ZERO, Size::new(44., 64.)));
+            let mut messages = Vec::<()>::new();
+            let mut shell = Shell::new(&mut messages);
+            line.update(&mut tree, &iced::Event::Window(iced::window::Event::RedrawRequested(now)),
+                Layout::new(&node), mouse::Cursor::Unavailable, &renderer, &mut iced::advanced::clipboard::Null, &mut shell, &viewport);
+            shell.redraw_request()
+        };
+        assert_eq!(frame(0, visible), RedrawRequest::At(start + Duration::from_secs(2)));
+        assert_eq!(frame(2010, visible), RedrawRequest::NextFrame);
+        assert_eq!(frame(2018, away), RedrawRequest::Wait);
+        assert_eq!(frame(2200, visible), RedrawRequest::At(start + Duration::from_millis(4200)));
     }
 
     #[cfg(feature = "gpu-tests")]

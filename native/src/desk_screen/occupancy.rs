@@ -15,7 +15,7 @@ pub fn colour(player: i64) -> Color {
 }
 
 pub fn own(state: &State) -> Color {
-    state.presence.iter().find(|person| person.mine).map_or(PICKED, |person| colour(person.player))
+    state.presence.iter().find(|person| person.mine).map_or_else(|| crate::theme::live(PICKED), |person| colour(person.player))
 }
 
 pub fn mark<'a>(state: &State, content: Element<'a, Message>, selected: bool, radius: f32,

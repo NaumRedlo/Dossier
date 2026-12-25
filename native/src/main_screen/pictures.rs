@@ -1,5 +1,22 @@
 use super::*;
 
+fn load_picture(url: String, side: u32, push: &mut dyn FnMut(Message) -> bool) -> bool {
+    let bytes = crate::news::picture(crate::community::fetched(&url));
+    if let Some(frost) = bytes.as_deref().filter(|_| side == crate::community::COVER).and_then(crate::community_screen::Frost::of) {
+        if !push(Message::NewsFrost(url.clone(), frost)) { return false; }
+    }
+    if let Some(moving) = bytes.as_deref().filter(|_| side <= 256).and_then(|bytes| moving_bytes(bytes, side)) {
+        return push(Message::NewsMoving(url, moving));
+    }
+    let handle = bytes.and_then(|bytes| match side {
+        crate::community::BACKDROP => backdrop_bytes(&bytes, side),
+        crate::community::POSTER => poster_bytes(&bytes),
+        side if side <= 256 => covered_bytes(&bytes, side, side),
+        side => fitted_bytes(&bytes, side),
+    });
+    push(Message::NewsPicture(url, handle))
+}
+
 impl Main {
     pub(super) fn news_pictures_task(&mut self) -> Task<Message> {
         let mut wanted: Vec<(String, (u32, u32))> = Vec::new();
@@ -41,7 +58,9 @@ impl Main {
         self.news_asked.insert(url.to_owned())
     }
 
-    pub(super) fn cache_news_picture(&mut self, url: String, handle: image::Handle) {
+    pub(super) fn picture_arrived(&mut self, url: String, handle: image::Handle) {
+        self.news_picture_failures.remove(&url);
+        self.feed_pictures.came(&url, Instant::now());
         let old_bytes = self.news_pictures.get(&url).map_or(0, image_bytes);
         let new_bytes = image_bytes(&handle);
         if old_bytes == new_bytes && self.news_pictures.contains_key(&url) {
@@ -56,10 +75,27 @@ impl Main {
         self.news_pictures.insert(url.clone(), handle);
         self.news_asked.remove(&url);
 
+        let now = Instant::now();
+        let active = self.overlay == Overlay::Community || self.community_closing;
+        let budget = if active && !self.minimized && !self.away() { NEWS_PICTURE_CACHE_BYTES } else { IDLE_PICTURE_CACHE_BYTES };
+        self.trim_pictures(budget, Some(&url), now, true);
+    }
+
+    pub(super) fn trim_inactive_pictures(&mut self, now: Instant) {
+        // Keep the front page, notification art and active article. Drop the
+        // recent-view grace period only once the Community sheet is gone.
+        let visible = self.overlay == Overlay::Community || self.community_closing;
+        self.trim_pictures(IDLE_PICTURE_CACHE_BYTES, None, now, visible);
+        crate::crops::trim_inactive();
+        self.backdrops.trim_inactive();
+    }
+
+    fn trim_pictures(&mut self, budget: usize, newest: Option<&str>, now: Instant, protect_recent: bool) {
         let mut skipped = 0;
-        while self.news_picture_bytes > NEWS_PICTURE_CACHE_BYTES && skipped < self.news_picture_order.len() {
+        while self.news_picture_bytes > budget && skipped < self.news_picture_order.len() {
             let Some(oldest) = self.news_picture_order.pop_front() else { break; };
-            if oldest == url || self.kept_pictures.holds(&oldest) || self.pictures_seen.borrow().lately(&oldest, Instant::now(), PICTURE_HELD_FOR) {
+            if Some(oldest.as_str()) == newest || self.kept_pictures.holds(&oldest)
+                || (protect_recent && self.pictures_seen.borrow().lately(&oldest, now, PICTURE_HELD_FOR)) {
                 self.news_picture_order.push_back(oldest);
                 skipped += 1;
                 continue;
@@ -85,21 +121,7 @@ impl Main {
         }
         ui::streamed(move |push| {
             for (url, side) in wanted {
-                let bytes = crate::news::picture(crate::community::fetched(&url));
-                if let Some(frost) = bytes.as_deref().filter(|_| side == crate::community::COVER).and_then(crate::community_screen::Frost::of) {
-                    if !push(Message::NewsFrost(url.clone(), frost)) {
-                        return;
-                    }
-                }
-                let handle = bytes.and_then(|bytes| match side {
-                    crate::community::BACKDROP => backdrop_bytes(&bytes, side),
-                    crate::community::POSTER => poster_bytes(&bytes),
-                    side if side <= 256 => covered_bytes(&bytes, side, side),
-                    side => fitted_bytes(&bytes, side),
-                });
-                if !push(Message::NewsPicture(url, handle)) {
-                    return;
-                }
+                if !load_picture(url, side, push) { return; }
             }
         })
     }
@@ -133,7 +155,12 @@ impl Main {
         if self.gallery {
             return crate::community_screen::Shelf::plain(&self.news_pictures);
         }
-        crate::community_screen::Shelf::watched(&self.news_pictures, crate::community_screen::Watch { seen: &self.pictures_seen, known: &self.picture_sides, asked: &self.news_asked, now: Instant::now() })
+        let shelf = crate::community_screen::Shelf::watched(&self.news_pictures, crate::community_screen::Watch { seen: &self.pictures_seen, known: &self.picture_sides, asked: &self.news_asked, now: Instant::now() });
+        if !self.moving_pictures.is_empty() && !self.hidden && !self.minimized && self.away.is_none() && self.overlay == Overlay::Community {
+            shelf.with_animations(&self.moving_pictures)
+        } else {
+            shelf
+        }
     }
 
     pub(super) fn missed_pictures_task(&mut self) -> Option<Task<Message>> {
@@ -187,26 +214,7 @@ impl Main {
         let pictures = lanes.into_iter().filter(|lane| !lane.is_empty()).map(|lane| {
             ui::streamed(move |push| {
                 for (url, side) in lane {
-                    let bytes = crate::news::picture(crate::community::fetched(&url));
-                    if let Some(frost) = bytes.as_deref().filter(|_| side == crate::community::COVER).and_then(crate::community_screen::Frost::of) {
-                        if !push(Message::NewsFrost(url.clone(), frost)) {
-                            return;
-                        }
-                    }
-                    if let Some(moving) = bytes.as_deref().filter(|_| side <= 256).and_then(|bytes| moving_bytes(bytes, side)) {
-                        if !push(Message::NewsMoving(url.clone(), moving)) {
-                            return;
-                        }
-                    }
-                    let handle = bytes.and_then(|bytes| match side {
-                        crate::community::BACKDROP => backdrop_bytes(&bytes, side),
-                        crate::community::POSTER => poster_bytes(&bytes),
-                        side if side <= 256 => covered_bytes(&bytes, side, side),
-                        side => fitted_bytes(&bytes, side),
-                    });
-                    if !push(Message::NewsPicture(url, handle)) {
-                        return;
-                    }
+                    if !load_picture(url, side, push) { return; }
                 }
             })
         });
@@ -228,45 +236,4 @@ impl Main {
             }
         })
     }
-}
-
-pub(super) fn picture_limits() -> ::image::Limits {
-    let mut limits = ::image::Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    limits
-}
-
-pub(super) fn read_picture(
-    input: impl std::io::BufRead + std::io::Seek,
-) -> Option<::image::DynamicImage> {
-    let mut reader = ::image::ImageReader::new(input)
-        .with_guessed_format()
-        .ok()?;
-    reader.limits(picture_limits());
-    reader.decode().ok()
-}
-
-// Crop in source coordinates. Scaling a panorama to the target height first
-// can allocate a huge intermediate image even for a tiny avatar.
-pub(super) fn cover_pixels(
-    picture: ::image::DynamicImage,
-    w: u32,
-    h: u32,
-    filter: ::image::imageops::FilterType,
-) -> Option<::image::DynamicImage> {
-    let (sw, sh) = (picture.width(), picture.height());
-    if sw == 0 || sh == 0 || w == 0 || h == 0 {
-        return None;
-    }
-    let scale = (sw as f64 / w as f64).min(sh as f64 / h as f64);
-    let cw = ((w as f64 * scale).round() as u32).clamp(1, sw);
-    let ch = ((h as f64 * scale).round() as u32).clamp(1, sh);
-    let cropped = if (cw, ch) == (sw, sh) {
-        picture
-    } else {
-        picture.crop_imm((sw - cw) / 2, (sh - ch) / 2, cw, ch)
-    };
-    Some(cropped.resize_exact(w, h, filter))
 }

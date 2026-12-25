@@ -145,6 +145,7 @@ pub struct Ground<'a> {
     pub storage: &'a Storage,
     pub ffmpeg: Option<String>,
     pub ffmpeg_found: bool,
+    pub ffmpeg_install: &'a crate::first_run::Fetch,
     pub account: Option<&'a crate::bot::Me>,
     pub badge: Option<&'a crate::bot::Badge>,
     pub avatar: Option<&'a iced::widget::image::Handle>,
@@ -205,6 +206,7 @@ pub enum Message {
     Search(String),
     Side(Side),
     MapBackdrop(bool),
+    WinterTheme(bool),
     Subscribe,
     PickLang(Lang),
     Rename(String),
@@ -1102,6 +1104,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             let pre = |release: &crate::updates::Release| if release.pre { format!("  {}", w.t("prerelease")) } else { String::new() };
             let (said, colour) = match ground.update {
                 U::Unknown | U::Checking => (w.t("update-checking"), FAINT),
+                U::PreviewAvailable { version } => (w.with("update-preview-available", &[("version", version.clone())]), FAINT),
                 U::Latest { at } => (format!("{}  {}", w.t("update-latest"), w.clock(*at)), FAINT),
                 U::Found(release) => (format!("{} {}{}", w.t("update-found"), release.version, pre(release)), ACCENT),
                 U::Getting { release, done, total } => {
@@ -1137,6 +1140,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
             let said = text(said).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).width(if ground.page == Page::All { Length::Fixed(300.0) } else { Length::Fill }).color(ui::faded(colour));
             let mut deeds = row![].spacing(6);
             match ground.update {
+                U::PreviewAvailable { .. } => deeds = deeds.push(deed(w.t("update-switch-preview"), Message::PreviewUpdates(true), false)),
                 U::Found(_) | U::Failed { release: Some(_), .. } | U::Ready { .. } => deeds = deeds.push(deed(w.t("update-now"), Message::Update, false)),
                 U::Latest { .. } | U::Failed { release: None, .. } => deeds = deeds.push(deed(w.t("check"), Message::CheckBuild, false)),
                 _ => {}
@@ -1510,7 +1514,7 @@ fn worker_tile<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         problems.push(w.t("worker-no-ffmpeg"));
     }
     for problem in problems {
-        body = body.push(container(row![text("✕").font(theme::SANS_SEMI).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(ACCENT)), small(problem, INK)].spacing(6)).padding(Padding::ZERO.top(6.0)));
+        body = body.push(container(row![text(theme::CROSS).font(theme::SANS_SEMI).size(if ground.page == Page::All { 11. } else { 14. }).color(ui::faded(ACCENT)), small(problem, INK)].spacing(6)).padding(Padding::ZERO.top(6.0)));
     }
     match ground.worker_last {
         Some(W::Delivered { title }) => body = body.push(container(small(ui::shortened(w.with("worker-last-delivered", &[("title", title.clone())]), 60), green)).padding(Padding::ZERO.top(6.0))),

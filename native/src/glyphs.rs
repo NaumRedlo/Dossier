@@ -129,6 +129,7 @@ fn handle(icon: Icon) -> svg::Handle {
 
 pub fn glyph<'a, Message: 'a>(icon: Icon, side: f32, colour: Color) -> Element<'a, Message> {
     let alpha = crate::ui::fade();
+    let colour = crate::theme::live(colour);
     svg(handle(icon))
         .width(side)
         .height(side)

@@ -1,7 +1,11 @@
+//! Append --local to the titles, sections or profile benchmarks to use cached data.
+//! Add --cycle --details to rotate through players with locally saved profiles first.
+//! --ui-only skips synchronous screenshot readback when sampling UI CPU costs.
+mod support;
+
 use std::time::{Duration, Instant};
 
 use dossier_native::gallery;
-use dossier_native::lang::Lang;
 use dossier_native::main_screen::Message;
 use iced_test::core::renderer::Headless;
 use iced_test::core::{mouse, renderer, theme::Base};
@@ -40,34 +44,59 @@ fn main() {
     let community = std::env::args().nth(3).as_deref() == Some("community");
     let titles = std::env::args().nth(3).as_deref() == Some("titles");
     let profile = titles || std::env::args().nth(3).as_deref() == Some("profile");
-    let csv = profile && std::env::args().nth(4).as_deref() == Some("--csv");
+    let sections = std::env::args().nth(3).as_deref() == Some("sections");
+    let phases = if sections { ["boards", "titles"] } else { ["open", "close"] };
+    let csv = (profile || sections) && std::env::args().any(|arg| arg == "--csv");
+    let ui_only = (profile || sections) && std::env::args().any(|arg| arg == "--ui-only");
     if csv {
-        println!("frame,phase,tick_us,view_us,layout_us,draw_us,cpu_us,screenshot_us");
+        let readback = if ui_only { "" } else { ",screenshot_us" };
+        println!("frame,phase,tick_us,view_us,layout_us,draw_us,cpu_us{readback}");
     }
+    let local = std::env::args().any(|arg| arg == "--local");
+    assert!(!local || profile || sections, "--local needs titles, sections or profile");
     let mut transitions = [Vec::new(), Vec::new()];
-    for (name, mut main) in gallery::main_states(Lang::Ru) {
-        if profile && name != if titles { "main-community-titles" } else { "main-community-person" } {
+    let target = if titles || sections { "main-community-titles" } else { "main-community-person" };
+    let (scenes, player) = support::scenes(local, target);
+    for (name, mut main) in scenes {
+        if (profile || sections) && name != target {
             continue;
         }
         if community && !matches!(name.as_str(), "main-community-feed" | "main-community-person" | "main-community-profile-cover") {
             continue;
         }
         let (mut tick, mut view, mut layout, mut draw, mut open, mut present) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        main.width = width;
+        main.height = height;
         let start = main.now;
+        let rotation = support::players(&main, player);
         let mut cache = Cache::default();
+        let mut cover: Option<std::thread::JoinHandle<Message>> = None;
         for round in 0..=rounds + 2 {
+            let took = Instant::now();
+            if sections && round >= 3 && (round - 3) % 15 == 0 {
+                use dossier_native::community_screen::Section;
+                let next = if (round - 3) % 30 == 0 { Section::Boards } else { Section::Titles };
+                gallery::section_transition(&mut main, next);
+            }
             if profile && round >= 3 && (round - 3) % 15 == 0 {
-                if titles && (round - 3) % 30 == 0 {
-                    use dossier_native::community_screen::{Message as C, Reading};
-                    let _ = main.update(Message::Community(C::Read(Reading::Title { code: "registered".into(), who: None })));
-                    main.read_fade = iced::Animation::new(true);
-                    let _ = main.update(Message::Community(C::Person(Some(1))));
-                    main.now = start + Duration::from_millis(16 * round as u64);
+                if (round - 3) % 30 == 0 {
+                    main.community_person = Some(rotation[(round - 3) / 30 % rotation.len()]);
                 }
                 gallery::profile_transition(&mut main, (round - 3) % 30 == 0);
             }
-            let took = Instant::now();
-            let _ = main.update(Message::Tick(start + Duration::from_millis(16 * (round as u64 + 1))));
+            let pulse = Message::Tick(start + Duration::from_millis(16 * (round as u64 + 1)));
+            if profile || sections {
+                if cover.as_ref().is_some_and(|work| work.is_finished()) {
+                    let result = cover.take().unwrap().join().expect("cover worker");
+                    cover = main.animate_staged(result).map(std::thread::spawn);
+                }
+                if let Some(job) = main.animate_staged(pulse) {
+                    assert!(cover.is_none());
+                    cover = Some(std::thread::spawn(job));
+                }
+            } else {
+                let _ = main.update(pulse);
+            }
             if community && name == "main-community-feed" {
                 let offset = 120.0 + (round % 25) as f32 * 4.0;
                 let _ = main.update(Message::Community(dossier_native::community_screen::Message::FeedScrolled(offset)));
@@ -83,19 +112,23 @@ fn main() {
             ui.draw(&mut paint, &theme, &style, mouse::Cursor::Unavailable);
             let drawn = took.elapsed();
             let took = Instant::now();
-            let _ = Headless::screenshot(&mut paint, iced::Size::new((width * 2.0) as u32, (height * 2.0) as u32), 2.0, iced::Color::BLACK);
+            if !ui_only {
+                let _ = Headless::screenshot(&mut paint, iced::Size::new((width * 2.0) as u32, (height * 2.0) as u32), 2.0, iced::Color::BLACK);
+            }
             let presented = took.elapsed();
             cache = ui.into_cache();
-            if profile {
+            if profile || sections {
                 if round > 2 {
                     let index = (round - 3) / 15 % 2;
-                    let phase = ["open", "close"][index];
+                    let phase = phases[index];
                     let cpu = ticked + viewed + laid + drawn;
                     transitions[index].push(cpu);
                     if csv {
-                        println!("{},{phase},{},{},{},{},{},{}", round - 2, ticked.as_micros(),
-                            viewed.as_micros(), laid.as_micros(), drawn.as_micros(),
-                            cpu.as_micros(), presented.as_micros());
+                        let readback = if ui_only { String::new() } else { format!(",{}", presented.as_micros()) };
+                        println!("{},{phase},{},{},{},{},{}{readback}", round - 2, ticked.as_micros(),
+                            viewed.as_micros(), laid.as_micros(), drawn.as_micros(), cpu.as_micros());
+                    } else if ui_only {
+                        println!("{phase} {}", ms(cpu));
                     } else {
                         println!("{phase} {} {}", ms(cpu), ms(presented));
                     }
@@ -117,9 +150,12 @@ fn main() {
                 draw.push(drawn);
             }
         }
-        if profile {
+        if let Some(worker) = cover {
+            worker.join().expect("last cover worker");
+        }
+        if profile || sections {
             // Screenshot readback synchronizes with the GPU. Keep it out of UI time.
-            for (phase, mut times) in ["open", "close"].into_iter().zip(transitions) {
+            for (phase, mut times) in phases.into_iter().zip(transitions) {
                 if times.is_empty() { continue; }
                 times.sort_unstable();
                 let n = times.len();

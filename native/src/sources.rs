@@ -82,7 +82,7 @@ fn kept_in(root: PathBuf, on: bool) -> Source {
 }
 
 pub fn shortened(path: &Path) -> String {
-    let home = home();
+    let home = client_home();
     let shown = path.display().to_string();
     match home.to_str() {
         Some(prefix) if shown.starts_with(prefix) => format!("~{}", &shown[prefix.len()..]),
@@ -100,7 +100,21 @@ pub fn stage() {
     });
 }
 
+// A development wizard keeps its own settings, caches and binaries, while
+// discovery still inspects the user's normal client locations.
+pub(crate) fn setup_home() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("DOSSIER_SETUP_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+    } else {
+        None
+    }
+}
+
 pub fn home() -> PathBuf {
+    setup_home().unwrap_or_else(client_home)
+}
+
+fn client_home() -> PathBuf {
     if let Some(dir) = STAGE.get() {
         return dir.clone();
     }
@@ -189,15 +203,16 @@ pub fn lazer_install(root: &Path) -> bool {
         })
 }
 
-pub fn stable_at(root: &Path) -> Option<Source> {
+fn stable_songs(root: &Path) -> Option<PathBuf> {
     if root.join("client.realm").is_file() || lazer_install(root) {
         return None;
     }
-    let evidence = root.join("osu!.db").is_file() || stable_config(root).is_some() || (root.join("osu!.exe").is_file() && root.join("Songs").is_dir());
+    let config = stable_config(root);
+    let evidence = root.join("osu!.db").is_file() || config.is_some() || (root.join("osu!.exe").is_file() && root.join("Songs").is_dir());
     if !evidence && !holds_beatmaps(&root.join("Songs")) {
         return None;
     }
-    let songs = stable_config(root)
+    let songs = config
         .and_then(|config| beatmap_directory(&config))
         .map(|dir| {
             let path = PathBuf::from(&dir);
@@ -209,14 +224,44 @@ pub fn stable_at(root: &Path) -> Option<Source> {
         })
         .filter(|path| path.is_dir())
         .unwrap_or_else(|| root.join("Songs"));
+    Some(songs)
+}
+
+pub fn stable_at(root: &Path) -> Option<Source> {
+    let mut source = stable_root(root)?;
+    scan_stable(&mut source, &mut |_, _| {});
+    Some(source)
+}
+
+fn scan_stable(source: &mut Source, report: &mut dyn FnMut(&Source, u64)) {
+    if let Some(entries) = source.songs.as_ref().and_then(|path| std::fs::read_dir(path).ok()) {
+        let mut maps = 0;
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                maps += 1;
+                source.maps = Some(maps);
+                if maps % 256 == 0 {
+                    report(source, maps);
+                }
+            }
+        }
+    }
+    source.skin_count = source.skins.as_deref().map_or(0, count_dirs);
+    source.replay_count = count_files(&source.root.join("Replays"), "osr");
+    report(source, source.maps.unwrap_or(0));
+    source.scores = crate::scores::with_replays(&source.root).len() as u64;
+}
+
+fn stable_root(root: &Path) -> Option<Source> {
+    let songs = stable_songs(root)?;
     let skins = root.join("Skins");
     let replays = root.join("Replays");
     Some(Source {
         kind: Kind::Stable,
-        maps: Some(count_dirs(&songs)),
-        skin_count: count_dirs(&skins),
-        replay_count: count_files(&replays, "osr"),
-        scores: crate::scores::with_replays(root).len() as u64,
+        maps: Some(0),
+        skin_count: 0,
+        replay_count: 0,
+        scores: 0,
         songs: Some(songs),
         skins: skins.is_dir().then_some(skins),
         replays: replays.is_dir().then_some(replays),
@@ -282,15 +327,25 @@ fn remember(at: &Path, replays: &[u64], others: &[u64]) {
     }
 }
 
-fn looks_like_replay(path: &Path) -> Option<bool> {
+#[derive(Clone, Copy)]
+enum StoredFile { Replay, Beatmap, Other }
+
+fn identify(path: &Path) -> Option<StoredFile> {
     use std::io::Read;
     let file = std::fs::File::open(path).ok()?;
     let mut head = Vec::with_capacity(40);
     file.take(40).read_to_end(&mut head).ok()?;
-    Some(is_osr(&head))
+    let bytes = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&head);
+    Some(if is_osr(&head) {
+        StoredFile::Replay
+    } else if bytes.starts_with(b"osu file format v") {
+        StoredFile::Beatmap
+    } else {
+        StoredFile::Other
+    })
 }
 
-fn judge(unknown: Vec<(PathBuf, u64)>) -> Vec<(PathBuf, u64, Option<bool>)> {
+fn judge(unknown: &[(PathBuf, u64)]) -> Vec<(PathBuf, u64, Option<StoredFile>)> {
     if unknown.is_empty() {
         return Vec::new();
     }
@@ -299,7 +354,7 @@ fn judge(unknown: Vec<(PathBuf, u64)>) -> Vec<(PathBuf, u64, Option<bool>)> {
     std::thread::scope(|scope| {
         let lanes: Vec<_> = unknown
             .chunks(share)
-            .map(|chunk| scope.spawn(move || chunk.iter().map(|(path, word)| (path.clone(), *word, looks_like_replay(path))).collect::<Vec<_>>()))
+            .map(|chunk| scope.spawn(move || chunk.iter().map(|(path, word)| (path.clone(), *word, identify(path))).collect::<Vec<_>>()))
             .collect();
         lanes.into_iter().flat_map(|lane| lane.join().unwrap_or_default()).collect()
     })
@@ -314,6 +369,12 @@ pub fn store_replays(files: &Path) -> Vec<PathBuf> {
 }
 
 fn store_replays_minding(files: &Path, memory: &Path) -> Vec<PathBuf> {
+    scan_store(files, memory, false, &mut |_, _| {})
+}
+
+fn scan_store(files: &Path, memory: &Path, count_maps: bool, report: &mut dyn FnMut(u64, u64)) -> Vec<PathBuf> {
+    let mut checked = 0_u64;
+    let mut maps = 0_u64;
     let _walking = STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (replays, others) = recall(memory).unwrap_or_default();
     let mut found = Vec::new();
@@ -339,25 +400,40 @@ fn store_replays_minding(files: &Path, memory: &Path) -> Vec<PathBuf> {
             if replays.contains(&word) {
                 found.push(entry.path());
                 kept_replays.push(word);
-            } else if others.contains(&word) {
+            } else if !count_maps && others.contains(&word) {
                 kept_others.push(word);
             } else if entry.metadata().is_ok_and(|m| (SMALLEST_REPLAY..=BIGGEST_REPLAY).contains(&m.len())) {
                 unknown.push((entry.path(), word));
+                continue;
             } else {
                 kept_others.push(word);
             }
+            checked += 1;
+            if checked % 1024 == 0 {
+                report(maps, found.len() as u64);
+            }
         }
     }
-    for (path, word, verdict) in judge(unknown) {
+    report(maps, found.len() as u64);
+    for (path, word, verdict) in unknown.chunks(4096).flat_map(judge) {
         match verdict {
-            Some(true) => {
+            Some(StoredFile::Replay) => {
                 found.push(path);
                 kept_replays.push(word);
             }
-            Some(false) => kept_others.push(word),
+            Some(StoredFile::Beatmap) => {
+                maps += 1;
+                kept_others.push(word);
+            }
+            Some(StoredFile::Other) => kept_others.push(word),
             None => {}
         }
+        checked += 1;
+        if checked % 1024 == 0 {
+            report(maps, found.len() as u64);
+        }
     }
+    report(maps, found.len() as u64);
     remember(memory, &kept_replays, &kept_others);
     found
 }
@@ -452,7 +528,7 @@ pub fn counted(source: &Source) -> Source {
     out
 }
 
-pub fn lazer_at(root: &Path) -> Option<Source> {
+fn lazer_storage(root: &Path) -> Option<PathBuf> {
     let root = std::fs::read_to_string(root.join("storage.ini"))
         .ok()
         .and_then(|ini| storage_redirect(&ini))
@@ -461,12 +537,25 @@ pub fn lazer_at(root: &Path) -> Option<Source> {
     if !(root.join("client.realm").is_file() && root.join("files").is_dir()) {
         return None;
     }
+    Some(root)
+}
+
+pub fn lazer_at(root: &Path) -> Option<Source> {
+    let mut source = lazer_root(root)?;
+    let exports = source.root.join("exports");
+    source.skin_count = count_files(&exports, "osk");
+    source.replay_count = count_files(&exports, "osr") + store_known(&source.root.join("files")).unwrap_or(0);
+    Some(source)
+}
+
+fn lazer_root(root: &Path) -> Option<Source> {
+    let root = lazer_storage(root)?;
     let exports = root.join("exports");
     Some(Source {
         kind: Kind::Lazer,
         maps: None,
-        skin_count: count_files(&exports, "osk"),
-        replay_count: count_files(&exports, "osr") + store_known(&root.join("files")).unwrap_or(0),
+        skin_count: 0,
+        replay_count: 0,
         scores: 0,
         songs: None,
         skins: exports.is_dir().then_some(exports.clone()),
@@ -522,6 +611,49 @@ pub fn own() -> Result<Source, String> {
     })
 }
 
+pub(crate) fn probe(root: &Path) -> Option<Source> {
+    stable_root(root)
+        .or_else(|| lazer_root(root))
+        .or_else(|| lazer_install(root).then(|| lazer_roots().iter().find_map(|data| lazer_root(data))).flatten())
+        .or_else(|| folder_at(root))
+}
+
+pub(crate) fn discover(mut emit: impl FnMut(Source)) {
+    for root in lazer_roots() {
+        if let Some(source) = lazer_root(&root) {
+            emit(source);
+        }
+    }
+    for root in stable_roots() {
+        if let Some(source) = stable_root(&root) {
+            emit(source);
+        }
+    }
+}
+
+pub(crate) fn analyze(mut source: Source, mut report: impl FnMut(&Source, u64)) -> Source {
+    match source.kind {
+        Kind::Stable => scan_stable(&mut source, &mut report),
+        Kind::Lazer => {
+            let exports = source.root.join("exports");
+            let files = source.root.join("files");
+            source.skin_count = count_files(&exports, "osk");
+            let exported = count_files(&exports, "osr");
+            source.maps = Some(0);
+            source.replay_count = exported;
+            report(&source, 0);
+            let replays = scan_store(&files, &store_memory(&files), true, &mut |maps, found| {
+                source.maps = Some(maps);
+                source.replay_count = exported + found;
+                report(&source, maps);
+            });
+            source.replay_count = exported + replays.len() as u64;
+        }
+        _ => {}
+    }
+    source
+}
+
 pub fn read(root: &Path) -> Option<Source> {
     stable_at(root)
         .or_else(|| lazer_at(root))
@@ -530,7 +662,7 @@ pub fn read(root: &Path) -> Option<Source> {
 }
 
 pub fn stable_roots() -> Vec<PathBuf> {
-    let home = home();
+    let home = client_home();
     let mut out = vec![
         home.join("osu!"),
         home.join("osu"),
@@ -559,12 +691,29 @@ pub fn stable_roots() -> Vec<PathBuf> {
 }
 
 fn lazer_roots() -> Vec<PathBuf> {
-    let home = home();
-    let mut out = vec![home.join(".local").join("share").join("osu")];
+    lazer_roots_in(&client_home())
+}
+
+fn lazer_roots_in(home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "macos")]
+    out.push(home.join("Library/Application Support/osu"));
+    out.push(home.join(".local/share/osu"));
     if let Some(appdata) = std::env::var_os("APPDATA") {
         out.push(PathBuf::from(appdata).join("osu"));
     }
     out
+}
+
+// Skin refreshes only need directories. Avoid reading scores.db and enumerating replays.
+pub(crate) fn skin_roots() -> impl Iterator<Item = PathBuf> {
+    let stable = stable_roots().into_iter().filter_map(|root| {
+        let skins = root.join("Skins");
+        (skins.is_dir() && stable_songs(&root).is_some()).then_some(skins)
+    });
+    let lazer = lazer_roots().into_iter().filter_map(|root| lazer_storage(&root))
+        .map(|root| root.join("exports")).filter(|path| path.is_dir());
+    stable.chain(lazer)
 }
 
 pub fn find() -> Vec<Source> {
@@ -674,6 +823,21 @@ mod tests {
     }
 
     #[test]
+    fn setup_counts_lazer_maps_even_after_a_replay_only_scan() {
+        let root = scratch("setup-counts");
+        let files = root.join("files");
+        let memory = root.join("memory.bin");
+        shelve(&files, "a1replay", &replay_head());
+        shelve(&files, "b2map", &format!("\u{feff}osu file format v14\n{}", " ".repeat(128)).into_bytes());
+        shelve(&files, "c3audio", &[9; 4096]);
+        store_replays_minding(&files, &memory);
+        let mut totals = (0, 0);
+        scan_store(&files, &memory, true, &mut |maps, plays| totals = (maps, plays));
+        assert_eq!(totals, (1, 1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_store_is_walked_once_and_then_trusted_by_name() {
         let root = scratch("store");
         let files = root.join("files");
@@ -765,6 +929,22 @@ mod tests {
     }
 
     #[test]
+    fn probing_stable_defers_counts_until_analysis() {
+        let root = scratch("probe");
+        std::fs::create_dir_all(root.join("Songs/1")).unwrap();
+        std::fs::write(root.join("osu!.exe"), b"").unwrap();
+        std::fs::create_dir_all(root.join("Replays")).unwrap();
+        std::fs::write(root.join("Replays/play.osr"), b"").unwrap();
+        let source = probe(&root).unwrap();
+        assert_eq!((source.maps, source.replay_count), (Some(0), 0));
+        let mut progress = Vec::new();
+        let counted = analyze(source, |_, count| progress.push(count));
+        assert_eq!((counted.maps, counted.replay_count), (Some(1), 1));
+        assert_eq!(progress, [1]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_missing_replays_folder_is_none_rather_than_a_failure() {
         let root = scratch("bare");
         std::fs::create_dir_all(root.join("Songs")).unwrap();
@@ -773,6 +953,25 @@ mod tests {
         assert_eq!(source.replays, None);
         assert_eq!(source.replay_count, 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_lazer_finds_application_support_and_redirected_storage() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("Library/Application Support/osu");
+        let candidates = lazer_roots_in(home.path());
+        assert_eq!(candidates.first(), Some(&root));
+        assert!(candidates.contains(&home.path().join(".local/share/osu")));
+        std::fs::create_dir_all(root.join("files")).unwrap();
+        assert!(lazer_at(&root).is_none());
+        std::fs::write(root.join("client.realm"), []).unwrap();
+        assert_eq!(lazer_at(&root).unwrap().root, root);
+        let moved = home.path().join("Game data");
+        std::fs::create_dir_all(moved.join("files")).unwrap();
+        std::fs::write(moved.join("client.realm"), []).unwrap();
+        std::fs::write(root.join("storage.ini"), format!("FullPath = {}", moved.display())).unwrap();
+        assert_eq!(lazer_at(&root).unwrap().root, moved);
     }
 
     #[test]

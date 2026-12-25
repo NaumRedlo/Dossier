@@ -1,3 +1,5 @@
+pub mod memory;
+
 use std::time::{Duration, Instant};
 
 use crate::community_screen::{Message as C, Section};

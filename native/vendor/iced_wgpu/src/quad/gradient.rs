@@ -29,11 +29,11 @@ pub struct Layer {
 }
 
 impl Layer {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, count: usize) -> Self {
         let instances = Buffer::new(
             device,
             "iced_wgpu.quad.gradient.buffer",
-            quad::INITIAL_INSTANCES,
+            count,
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         );
 

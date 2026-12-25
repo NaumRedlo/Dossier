@@ -61,7 +61,7 @@ fn a_top_play_and_a_title_in_the_profile_open_their_sheets_where_they_are() {
     assert_eq!(opened.community_section, Section::Profile);
     opened.read_fade = iced::Animation::new(true);
     let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(main.width, main.height), gallery::main_frame(&opened, &backdrop));
-    assert!(ui.find("Обладатели в беседе").is_ok() && ui.find("Снять").is_ok(), "the title sheet opens over the profile with its wear button");
+    assert!(ui.find("Обладатели на сервере").is_ok() && ui.find("Снять").is_ok(), "the title sheet opens over the profile with its wear button");
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn a_sheet_opened_from_a_dossier_lies_over_it_and_another_dossier_closes_it() {
     main.read_fade = iced::Animation::new(true);
     {
         let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(980.0, 720.0), gallery::main_frame(&main, &backdrop));
-        assert!(ui.find("Обладатели в беседе").is_ok(), "the sheet is not drawn over the dossier");
+        assert!(ui.find("Обладатели на сервере").is_ok(), "the sheet is not drawn over the dossier");
     }
     let _ = main.update(M::Community(C::Person(Some(0))));
     assert!(!main.read_fade.value(), "the sheet stayed over the dossier it opened");
@@ -86,5 +86,6 @@ fn a_sheet_opened_from_a_dossier_lies_over_it_and_another_dossier_closes_it() {
     let _ = feed.update(M::Community(C::Read(Reading::Title { code: "wysi".into(), who: None })));
     assert!(!feed.read_over_person);
     let _ = feed.update(M::Community(C::Person(Some(0))));
-    assert!(feed.read_fade.value(), "a dossier opened from a sheet lies over it, the sheet stays");
+    assert!(feed.person_fade.value() && feed.community_person == Some(0));
+    assert!(!feed.read_fade.value() && feed.community_reading.is_none(), "opening a player releases the title sheet");
 }

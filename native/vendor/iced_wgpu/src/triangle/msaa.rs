@@ -1,3 +1,5 @@
+mod retention;
+
 use crate::core::{Rectangle, Size, Transformation};
 use crate::graphics;
 
@@ -151,6 +153,20 @@ impl Pipeline {
         targets.as_ref().unwrap().size
     }
 
+    // Called after all composites. The next frame can allocate smaller
+    // targets without invalidating the projection or bind groups of this one.
+    pub fn trim(&self, size: Size<u32>) {
+        let mut slot = self.targets.write().expect("Write MSAA targets");
+        let Some(targets) = slot.as_mut() else { return };
+        let area = |s: Size<u32>| u64::from(s.width) * u64::from(s.height);
+
+        match targets.retention.finish(area(size), area(targets.size)) {
+            Some(0) => *slot = None,
+            Some(keep) => targets.resolves.truncate(keep),
+            None => {}
+        }
+    }
+
     pub fn render_pass<'a>(
         &self,
         device: &wgpu::Device,
@@ -160,6 +176,7 @@ impl Pipeline {
         let mut targets = self.targets.write().expect("Write MSAA targets");
         let targets = targets.as_mut().unwrap();
 
+        targets.retention.used(group);
         while targets.resolves.len() <= group {
             let resolve = Resolve::new(
                 device,
@@ -193,6 +210,7 @@ impl Pipeline {
 struct Targets {
     attachment: wgpu::TextureView,
     resolves: Vec<Resolve>,
+    retention: retention::Retention,
     size: Size<u32>,
 }
 
@@ -266,6 +284,7 @@ impl Targets {
             attachment: attachment
                 .create_view(&wgpu::TextureViewDescriptor::default()),
             resolves: Vec::new(),
+            retention: retention::Retention::default(),
             size,
         }
     }

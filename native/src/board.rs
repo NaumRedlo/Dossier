@@ -7,6 +7,8 @@ use iced::advanced::widget::{tree, Tree, Widget};
 use iced::advanced::{overlay, renderer, Clipboard, Shell};
 use iced::{mouse, Background, Border, Color, Element, Length, Point, Rectangle, Shadow, Size, Theme, Transformation, Vector};
 
+use crate::ui::panels::{Feel, Spot, Spring, FLOW};
+
 type Renderer = iced::Renderer;
 
 const SLACK: f32 = 6.0;
@@ -14,88 +16,10 @@ const DWELL: Duration = Duration::from_millis(50);
 const SHOWN_FOR: Duration = Duration::from_millis(700);
 const RADIUS: f32 = 16.0;
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Spring {
-    x: f32,
-    v: f32,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Feel {
-    omega: f32,
-    zeta: f32,
-}
-
-pub(crate) const FLOW: Feel = Feel { omega: 15.0, zeta: 0.92 };
 const FOLLOW: Feel = Feel { omega: 26.0, zeta: 0.8 };
 const LAND: Feel = Feel { omega: 17.0, zeta: 0.86 };
 const LIFT: Feel = Feel { omega: 16.0, zeta: 1.0 };
 const FADE: Feel = Feel { omega: 13.0, zeta: 1.0 };
-
-impl Spring {
-    fn at(x: f32) -> Self {
-        Spring { x, v: 0.0 }
-    }
-
-    fn step(&mut self, target: f32, dt: f32, feel: Feel) -> bool {
-        let slices = (dt / (1.0 / 240.0)).ceil().max(1.0) as usize;
-        let h = dt / slices as f32;
-        for _ in 0..slices {
-            let pull = feel.omega * feel.omega * (target - self.x) - 2.0 * feel.zeta * feel.omega * self.v;
-            self.v += pull * h;
-            self.x += self.v * h;
-        }
-        let resting = (target - self.x).abs() < 0.05 && self.v.abs() < 0.5;
-        if resting {
-            self.x = target;
-            self.v = 0.0;
-        }
-        !resting
-    }
-
-    fn step_fraction(&mut self, target: f32, dt: f32, feel: Feel) -> bool {
-        let slices = (dt / (1.0 / 240.0)).ceil().max(1.0) as usize;
-        let h = dt / slices as f32;
-        for _ in 0..slices {
-            let pull = feel.omega * feel.omega * (target - self.x) - 2.0 * feel.zeta * feel.omega * self.v;
-            self.v += pull * h;
-            self.x += self.v * h;
-        }
-        let resting = (target - self.x).abs() < 0.001 && self.v.abs() < 0.01;
-        if resting {
-            self.x = target;
-            self.v = 0.0;
-        }
-        !resting
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Spot {
-    x: Spring,
-    y: Spring,
-}
-
-impl Spot {
-    pub(crate) fn at(p: Point) -> Self {
-        Spot { x: Spring::at(p.x), y: Spring::at(p.y) }
-    }
-
-    pub(crate) fn point(&self) -> Point {
-        Point::new(self.x.x, self.y.x)
-    }
-
-    pub(crate) fn moved_by(&mut self, by: Vector) {
-        self.x.x += by.x;
-        self.y.x += by.y;
-    }
-
-    pub(crate) fn step(&mut self, target: Point, dt: f32, feel: Feel) -> bool {
-        let a = self.x.step(target.x, dt, feel);
-        let b = self.y.step(target.y, dt, feel);
-        a || b
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 struct Press<K> {
@@ -118,7 +42,9 @@ struct State<K> {
     keys: Vec<K>,
     identity: Option<String>,
     sizes: HashMap<K, Size>,
-    width: f32,
+    packed: Option<(f32, f32, bool)>,
+    packed_order: Vec<K>,
+    height: f32,
     targets: HashMap<K, Point>,
     spots: HashMap<K, Spot>,
     order: Option<Vec<K>>,
@@ -140,7 +66,9 @@ impl<K: Copy + Eq + Hash> State<K> {
             keys,
             identity: None,
             sizes: HashMap::new(),
-            width: 0.0,
+            packed: None,
+            packed_order: Vec::new(),
+            height: 0.0,
             targets: HashMap::new(),
             spots: HashMap::new(),
             order: None,
@@ -157,20 +85,35 @@ impl<K: Copy + Eq + Hash> State<K> {
         }
     }
 
-    fn shown_order(&self) -> Vec<K> {
-        match &self.order {
-            Some(order) if order.len() == self.keys.len() && self.keys.iter().all(|k| order.contains(k)) => order.clone(),
-            _ => self.keys.clone(),
+    fn shown_order(&self) -> &[K] {
+        self.order.as_deref().unwrap_or(&self.keys)
+    }
+
+    /// Children still get a layout pass, since text and images can change at
+    /// any time. Repack only if their actual dimensions or arrangement changed.
+    fn arrange(&mut self, nodes: &[Node], width: f32, spacing: f32, centred: bool) {
+        let pack = (width, spacing, centred);
+        if self.packed == Some(pack) && self.packed_order == self.shown_order()
+            && self.keys.iter().zip(nodes).all(|(key, node)| self.sizes.get(key) == Some(&node.size()))
+        {
+            return;
+        }
+        self.packed = Some(pack);
+        self.packed_order.clone_from(self.order.as_ref().unwrap_or(&self.keys));
+        self.sizes.clear();
+        self.sizes.extend(self.keys.iter().zip(nodes).map(|(key, node)| (*key, node.size())));
+        (self.targets, self.height) = flow(&self.packed_order, &self.sizes, width, spacing);
+        if centred {
+            centre(&mut self.targets, &self.sizes, width);
+        }
+        self.spots.retain(|key, _| self.targets.contains_key(key));
+        for (key, target) in &self.targets {
+            self.spots.entry(*key).or_insert_with(|| Spot::at(*target));
         }
     }
 
     fn step(&mut self, now: Instant) -> bool {
-        let dt = match self.last {
-            Some(last) if now < last => return true,
-            Some(last) => now.duration_since(last).as_secs_f32().min(0.05),
-            None => 1.0 / 60.0,
-        };
-        self.last = Some(now);
+        let Some(dt) = crate::motion::frame_seconds(self.last, now) else { return true };
         let mut moving = false;
         let held = self.held.map(|held| held.key);
         for (key, spot) in self.spots.iter_mut() {
@@ -210,7 +153,8 @@ impl<K: Copy + Eq + Hash> State<K> {
             self.showing = false;
         }
         moving |= self.shown.step_fraction(if self.showing { 1.0 } else { 0.0 }, dt, FADE);
-        moving || self.shown_until.is_some()
+        self.last = moving.then_some(now);
+        moving
     }
 }
 
@@ -294,7 +238,7 @@ fn aim_at<K: Copy + Eq + Hash>(state: &mut State<K>, origin: Vector, fixed: Opti
     held.pointer = held.screen - origin;
     let (key, pointer) = (held.key, held.pointer);
     let order = state.shown_order();
-    match aimed(&order, key, &state.targets, &state.sizes, pointer, vertical) {
+    match aimed(order, key, &state.targets, &state.sizes, pointer, vertical) {
         Some(mut next) if next != order => {
             if let Some(key) = fixed { next.retain(|item| *item != key); next.insert(0, key); }
             if next == order { state.pending = None; return; }
@@ -448,36 +392,26 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
     }
 
     fn diff(&self, tree: &mut Tree) {
-        let keys = self.keys();
+        use crate::ui::panels::{reconcile, Change};
         let state = tree.state.downcast_mut::<State<K>>();
         let replaced = state.identity != self.identity;
-        state.identity = self.identity.clone();
-        let before = std::mem::replace(&mut state.keys, keys.clone());
+        if replaced { state.identity = self.identity.clone(); }
+        let change = reconcile(&mut state.keys, &mut tree.children, &self.pieces, replaced);
         if state.held.is_none_or(|held| held.released) {
             state.order = None;
             state.pending = None;
         }
-        let changed_while_held = before != keys && state.held.is_some_and(|held| !held.released);
-        if replaced || changed_while_held || before.len() != keys.len() || !keys.iter().all(|k| before.contains(k)) {
+        let changed_while_held = change != Change::Stable && state.held.is_some_and(|held| !held.released);
+        if change == Change::Replaced || changed_while_held {
             state.order = None;
             state.held = None;
             state.press = None;
             state.pending = None;
-            if replaced { state.spots.clear(); }
+            if replaced {
+                state.spots.clear();
+                state.packed = None;
+            }
         }
-        let mut old: HashMap<K, Tree> = before.into_iter().zip(tree.children.drain(..)).collect();
-        if replaced { old.clear(); }
-        tree.children = self
-            .pieces
-            .iter()
-            .map(|(key, piece)| match old.remove(key) {
-                Some(mut kept) => {
-                    kept.diff(piece);
-                    kept
-                }
-                None => Tree::new(piece),
-            })
-            .collect();
     }
 
     fn size(&self) -> Size<Length> {
@@ -500,26 +434,17 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
             .map(|((_, piece), child)| piece.as_widget_mut().layout(child, renderer, &loose))
             .collect();
         let state = tree.state.downcast_mut::<State<K>>();
-        state.sizes = self.pieces.iter().zip(&nodes).map(|((key, _), node)| (*key, node.size())).collect();
-        state.width = width;
-        let (mut targets, height) = flow(&state.shown_order(), &state.sizes, width, self.spacing);
-        if self.centred {
-            centre(&mut targets, &state.sizes, width);
-        }
-        for (key, target) in &targets {
-            state.spots.entry(*key).or_insert_with(|| Spot::at(*target));
-        }
+        state.arrange(&nodes, width, self.spacing, self.centred);
         if state.held.is_none() {
             state.frame = Spot::default();
         }
-        state.targets = targets;
         let placed = self
             .pieces
             .iter()
             .zip(nodes)
             .map(|((key, _), node)| node.move_to(state.targets.get(key).copied().unwrap_or(Point::ORIGIN)))
             .collect();
-        Node::with_children(Size::new(width, height), placed)
+        Node::with_children(Size::new(width, state.height), placed)
     }
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn iced::advanced::widget::Operation) {
@@ -552,6 +477,8 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
             }
             if state.step(*now) {
                 shell.request_redraw();
+            } else if let Some(until) = state.shown_until {
+                shell.request_redraw_at(iced::window::RedrawRequest::At(until));
             }
             if state.held.is_some_and(|held| !held.released) && state.pending.as_ref().is_some_and(|(_, since)| now.saturating_duration_since(*since) >= DWELL) {
                 state.order = state.pending.take().map(|(next, _)| next);
@@ -595,7 +522,7 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
                 if let Some((order, _)) = state.pending.take() {
                     state.order = Some(order);
                 }
-                let order = state.shown_order();
+                let order = state.shown_order().to_vec();
                 if let Some(held) = state.held.as_mut() {
                     held.released = true;
                     if let (true, Some(on_move)) = (order != state.keys, self.on_move.as_ref()) {
@@ -615,7 +542,7 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
                         if Some(press.key) == self.fixed_first { return; }
                         let pointer = position - origin_v;
                         state.held = Some(Held { key: press.key, grab: press.grab, pointer, screen: position, released: false, lift: Spring::default() });
-                        state.order = Some(state.shown_order());
+                        state.order = Some(state.shown_order().to_vec());
                         let slot = state.targets.get(&press.key).copied().unwrap_or(Point::ORIGIN);
                         state.frame = Spot::at(slot);
                         state.frame_seen = Spring::default();
@@ -637,14 +564,13 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
         }
 
         let held = state.held.map(|held| held.key);
-        let spots: HashMap<K, Point> = state.spots.iter().map(|(k, s)| (*k, s.point())).collect();
         for (((key, piece), child), place) in self.pieces.iter_mut().zip(tree.children.iter_mut()).zip(layout.children()) {
             if (Some(*key) == held || Some(*key) == self.hidden) && !matches!(event, iced::Event::Window(_)) {
                 continue;
             }
-            let shown = spots.get(key).map_or(place.bounds().position(), |p| *p + origin_v);
+            let shown = state.spots.get(key).map_or(place.bounds().position(), |spot| spot.point() + origin_v);
             let by = shown - place.bounds().position();
-            piece.as_widget_mut().update(child, event, place, shifted(cursor, by), renderer, clipboard, shell, viewport);
+            piece.as_widget_mut().update(child, event, place, shifted(cursor, by), renderer, clipboard, shell, &(*viewport - by));
         }
 
         let state = tree.state.downcast_mut::<State<K>>();
@@ -751,6 +677,9 @@ impl<Message, K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> fo
                 continue;
             }
             let at = state.spots.get(key).map_or(place.bounds().position(), |s| s.point() + origin_v);
+            if !crate::ui::panels::visible(Rectangle::new(at, place.bounds().size()), viewport) {
+                continue;
+            }
             let by = at - place.bounds().position();
             let calm = 1.0 - 0.025 * shown;
             let transformation = Transformation::translate(by.x, by.y) * about(place.bounds(), calm);
@@ -849,6 +778,32 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for DragPreview<'_, Mes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repack_tracks_wrapping_child_sizes_alignment_order_and_removed_keys() {
+        let mut state = State::new(vec![1u8, 2]);
+        let mut nodes = vec![Node::new(Size::new(40., 30.)), Node::new(Size::new(50., 20.))];
+        state.arrange(&nodes, 100., 10., false);
+        assert_eq!(state.targets[&2], Point::new(50., 0.));
+        assert_eq!(state.height, 30.);
+        state.arrange(&nodes, 100., 10., false);
+        assert_eq!(state.targets[&2], Point::new(50., 0.));
+        state.arrange(&nodes, 99., 10., false);
+        assert_eq!(state.targets[&2], Point::new(0., 40.));
+        nodes[0] = Node::new(Size::new(20., 30.));
+        state.arrange(&nodes, 99., 10., false);
+        assert_eq!(state.targets[&2], Point::new(30., 0.));
+        state.arrange(&nodes, 99., 9., true);
+        assert_eq!(state.targets[&1], Point::new(10., 0.));
+        state.order = Some(vec![2, 1]);
+        state.arrange(&nodes, 99., 9., true);
+        assert_eq!(state.targets[&1], Point::new(69., 0.));
+        state.order = None;
+        state.keys.pop();
+        state.arrange(&nodes[..1], 99., 9., true);
+        assert!(!state.spots.contains_key(&2));
+        assert_eq!(state.spots.len(), 1);
+    }
 
     #[test]
     fn a_fixed_first_tile_cannot_be_displaced_by_a_drag() {

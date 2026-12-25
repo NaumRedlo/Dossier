@@ -75,7 +75,7 @@ impl Intro {
         let logo = self.logo();
         let spin = self.spinner();
         let ground = container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: veil, ..theme::GROUND })),
+            background: Some(Background::Color(Color { a: veil, ..theme::ground() })),
             ..container::Style::default()
         });
         let mark = ui::fading(logo, || ui::brand_scaled(LOGO));
@@ -136,7 +136,7 @@ pub fn arc(renderer: &Renderer, bounds: Rectangle, seconds: f32, alpha: f32, wid
         });
         let shade = to.powf(1.6);
         let cap = if piece + 1 == TRAIL { canvas::LineCap::Round } else { canvas::LineCap::Butt };
-        frame.stroke(&path, Stroke::default().with_width(width).with_line_cap(cap).with_color(Color { a: shade * alpha, ..theme::ACCENT }));
+        frame.stroke(&path, Stroke::default().with_width(width).with_line_cap(cap).with_color(Color { a: shade * alpha, ..theme::accent() }));
     }
     frame.into_geometry()
 }

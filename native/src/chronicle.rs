@@ -351,7 +351,7 @@ fn day_divider<'a>(ground: &Ground<'a>, at: i64, counts: [usize; 3]) -> Element<
 pub(crate) fn counts_row<'a>(ground: &Ground<'a>, counts: [Option<u32>; 4], combo: Option<(u32, u32)>, stars: Option<f32>) -> Element<'a, Message> {
     let w = ground.words;
     let k = ui::fade();
-    let cells = [("300", counts[0], LINK_BLUE), ("100", counts[1], GREEN), ("50", counts[2], theme::GRADE_S), ("✕", counts[3], ACCENT)];
+    let cells = [("300", counts[0], LINK_BLUE), ("100", counts[1], GREEN), ("50", counts[2], theme::GRADE_S), (theme::CROSS, counts[3], ACCENT)];
     let mut shown = row![].spacing(8);
     for (label, value, colour) in cells {
         let Some(value) = value else {
@@ -410,12 +410,13 @@ impl Table {
     }
 }
 
-const CORAL: Color = Color::from_rgb(0.941, 0.408, 0.408);
+const CORAL: Color = theme::ACCENT_LIGHT;
 const ROW_RADIUS: f32 = 12.0;
 const COVER_RADIUS: f32 = 8.0;
 
 fn blend(tint: Color, share: f32, alpha: f32) -> Color {
-    let base = theme::GROUND;
+    let base = theme::ground();
+    let tint = theme::live(tint);
     Color { r: base.r + (tint.r - base.r) * share, g: base.g + (tint.g - base.g) * share, b: base.b + (tint.b - base.b) * share, a: alpha }
 }
 
@@ -437,9 +438,14 @@ fn map_pieces(title: String, version: String) -> Vec<ui::Piece> {
 
 fn chip<'a>(inside: Element<'a, Message>) -> Element<'a, Message> {
     let k = ui::fade();
+    let fill = theme::mix_color(Color::from_rgba8(0x14, 0x08, 0x0b, 0.9 * k), Color::from_rgba8(0x07, 0x15, 0x1a, 0.9 * k), theme::winter_t());
     container(inside)
         .padding([2, 6])
-        .style(move |_| container::Style { background: Some(Background::Color(Color::from_rgba8(0x14, 0x08, 0x0b, 0.9 * k))), border: Border { radius: 6.0.into(), ..Border::default() }, ..container::Style::default() })
+        .style(move |_| container::Style {
+            background: Some(Background::Color(fill)),
+            border: Border { radius: 6.0.into(), ..Border::default() },
+            ..container::Style::default()
+        })
         .into()
 }
 
@@ -499,7 +505,8 @@ fn name_line<'a>(ground: &Ground<'a>, person: &Person, who: usize, at: i64) -> E
             shadow: Shadow::default(),
             snap: true,
         }))
-        .on_press(Message::Person(Some(who)));
+        .on_press(Message::Person(Some(who)))
+        .prepare_with(Message::prepare_profile);
     row![screen::with_mark(ground, person, name, 14.0), screen::flag(ground, &person.country, 10.0), ui::mono_small(when_text(ground, at), FAINT)].spacing(8).align_y(iced::Center).into()
 }
 
@@ -607,11 +614,11 @@ fn journal_row<'a>(ground: &Ground<'a>, event: &Event<'a>, table: Table) -> Opti
 
 fn row_card<'a>(ground: &Ground<'a>, event: &Event<'a>, inside: Element<'a, Message>, press: Message) -> Element<'a, Message> {
     let glow = glow_of(ground, event) * ui::fade();
-    let row = ui::hover(button(inside).padding(0).width(Length::Fill).style(ui::button_faded(row_hover)).on_press(press), ui::Glow::row(ROW_RADIUS));
+    let row = ui::hover(button(inside).padding(0).width(Length::Fill).style(ui::button_faded(row_hover)).on_press(press).prepare_with(Message::prepare_profile), ui::Glow::row(ROW_RADIUS));
     container(row)
         .style(move |_| container::Style {
-            background: (glow > 0.001).then_some(Background::Color(Color { a: 0.09 * glow, ..ACCENT })),
-            border: Border { color: crate::theme::outline(Color { a: 0.35 * glow, ..ACCENT }), width: if glow > 0.001 { 1.0 } else { 0.0 }, radius: ROW_RADIUS.into() },
+            background: (glow > 0.001).then_some(Background::Color(Color { a: 0.09 * glow, ..theme::accent() })),
+            border: Border { color: crate::theme::outline(Color { a: 0.35 * glow, ..theme::accent() }), width: if glow > 0.001 { 1.0 } else { 0.0 }, radius: ROW_RADIUS.into() },
             ..container::Style::default()
         })
         .into()
@@ -907,16 +914,23 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
 
 fn refresh_look(pulse: screen::Pulse) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let wt = theme::winter_t();
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed) && !matches!(pulse, screen::Pulse::Running | screen::Pulse::Done);
         let (fill, line) = match pulse {
-            screen::Pulse::Failed(screen::Fault::Denied) => (if lit { Color::from_rgb8(0xf0, 0x5e, 0x5e) } else { ACCENT }, ACCENT),
-            screen::Pulse::Failed(_) => (Color::from_rgba(0.886, 0.282, 0.282, if lit { 0.16 } else { 0.1 }), Color::from_rgba(0.886, 0.282, 0.282, 0.4)),
-            _ if lit => (Color::from_rgb8(0x2c, 0x1d, 0x21), Color::from_rgb8(0x55, 0x40, 0x45)),
-            _ => (Color::from_rgb8(0x1d, 0x12, 0x16), Color::from_rgb8(0x36, 0x27, 0x2b)),
+            screen::Pulse::Failed(screen::Fault::Denied) => (if lit { theme::control_fill_hover() } else { theme::accent() }, theme::accent()),
+            screen::Pulse::Failed(_) => (theme::accent_alpha(if lit { 0.16 } else { 0.1 }), theme::accent_alpha(0.4)),
+            _ if lit => (
+                theme::mix_color(Color::from_rgb8(0x2c, 0x1d, 0x21), Color::from_rgb8(0x16, 0x2c, 0x33), wt),
+                theme::mix_color(Color::from_rgb8(0x55, 0x40, 0x45), Color::from_rgb8(0x32, 0x55, 0x5e), wt),
+            ),
+            _ => (
+                theme::mix_color(Color::from_rgb8(0x1d, 0x12, 0x16), Color::from_rgb8(0x0e, 0x1d, 0x23), wt),
+                theme::mix_color(Color::from_rgb8(0x36, 0x27, 0x2b), Color::from_rgb8(0x20, 0x36, 0x3d), wt),
+            ),
         };
         button::Style {
             background: Some(Background::Color(fill)),
-            text_color: INK,
+            text_color: theme::live(INK),
             border: Border { color: crate::theme::outline(line), width: 1.0, radius: 9.0.into() },
             shadow: Shadow::default(),
             snap: true,
@@ -1023,8 +1037,9 @@ fn empty_rows<'a>(ground: &Ground<'a>, everything: bool, table: Table) -> Elemen
 
 fn skeleton_rows<'a>(ground: &Ground<'a>, table: Table) -> Element<'a, Message> {
     let k = ui::fade();
-    let strong = Color::from_rgba8(0x24, 0x18, 0x1c, k);
-    let weak = Color::from_rgba8(0x1a, 0x11, 0x14, k);
+    let wt = theme::winter_t();
+    let strong = theme::mix_color(Color::from_rgba8(0x24, 0x18, 0x1c, k), Color::from_rgba8(0x12, 0x24, 0x2b, k), wt);
+    let weak = theme::mix_color(Color::from_rgba8(0x1a, 0x11, 0x14, k), Color::from_rgba8(0x0d, 0x1a, 0x20, k), wt);
     let bone = move |wide: f32, high: f32, colour: Color, radius: f32| -> Element<'a, Message> {
         container(Space::new())
             .width(wide)
@@ -1080,7 +1095,7 @@ fn timeline<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
         container(
             row![
                 glyph(Icon::Search, 13.0, FAINT),
-                iced::widget::text_input(&w.t("feed-search"), ground.query).on_input(Message::Search).size(12.0).padding(0).style(ui::bare_input(ui::fade())).width(Length::Fill),
+                iced::widget::text_input(&w.t(if wide < 640.0 { "feed-search-short" } else { "feed-search" }), ground.query).on_input(Message::Search).size(12.0).padding(0).style(ui::bare_input(ui::fade())).width(Length::Fill),
             ]
             .spacing(8)
             .align_y(iced::Center),
@@ -1148,7 +1163,7 @@ fn timeline<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
         .style(ui::button_faded(|_, status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: Some(Background::Color(if lit { Color::from_rgb8(0xf0, 0x5e, 0x5e) } else { ACCENT })),
+                background: Some(Background::Color(if lit { theme::CONTROL_FILL_HOVER } else { theme::CONTROL_FILL })),
                 text_color: Color::WHITE,
                 border: Border { color: crate::theme::outline(Color::TRANSPARENT), width: 0.0, radius: 15.0.into() },
                 shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.4), offset: Vector::new(0.0, 4.0), blur_radius: 14.0 },
@@ -1160,7 +1175,7 @@ fn timeline<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
 }
 
 pub fn ring<'a>(ground: &Ground<'a>, you: &Person, side: f32, share: f32, band: f32) -> Element<'a, Message> {
-    ring_in(ground, you, side, share, band, Color::from_rgb(0.894, 0.298, 0.298))
+    ring_in(ground, you, side, share, band, theme::accent())
 }
 
 pub fn ring_in<'a>(ground: &Ground<'a>, you: &Person, side: f32, share: f32, band: f32, colour: Color) -> Element<'a, Message> {
@@ -1191,9 +1206,11 @@ impl<M> iced::widget::canvas::Program<M> for Arc {
         let centre = iced::Point::new(bounds.width / 2.0, bounds.height / 2.0);
         let radius = bounds.width.min(bounds.height) / 2.0 - self.band / 2.0 - 1.0;
         let a = self.alpha;
-        frame.stroke(&Path::circle(centre, radius), Stroke::default().with_color(Color::from_rgba(0.243, 0.188, 0.204, a)).with_width(self.band));
+        let track = theme::mix_color(Color::from_rgba(0.243, 0.188, 0.204, a), Color::from_rgba(0.145, 0.235, 0.265, a), theme::winter_t());
+        frame.stroke(&Path::circle(centre, radius), Stroke::default().with_color(track).with_width(self.band));
         let share = self.share.clamp(0.0, 1.0);
-        let paint = Color { a: self.colour.a * a, ..self.colour };
+        let live_colour = theme::live(self.colour);
+        let paint = Color { a: live_colour.a * a, ..live_colour };
         if share >= 0.999 {
             frame.stroke(&Path::circle(centre, radius), Stroke::default().with_color(paint).with_width(self.band));
         } else if share > 0.002 {
@@ -1240,7 +1257,7 @@ fn me_card<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
     let at = ground.catalog.people.iter().position(|person| person.you);
     let in_group = at.and_then(|at| ground.catalog.ranked(Board::Pp).iter().position(|x| *x == at)).map(|x| x + 1);
     let f = ui::tally(ground.section_t, 0.1);
-    let coral = Color::from_rgb(0.941, 0.408, 0.408);
+    let coral = theme::ACCENT_LIGHT;
     let place_w = match in_group {
         Some(_) if wide >= ME_LABELLED => 68.0,
         Some(_) => 44.0,

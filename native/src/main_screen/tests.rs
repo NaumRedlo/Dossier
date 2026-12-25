@@ -483,7 +483,7 @@ fn notification_errors_stay_longer_and_closing_a_popup_keeps_its_history() {
 #[test]
 fn repeated_pointer_positions_do_not_wake_the_resting_interface() {
     let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-rest").unwrap();
-    main.input_pointer = Some(iced::Point::new(100.0, 100.0));
+    main.input_pointer.moved(iced::Point::new(100.0, 100.0), std::time::Instant::now());
     main.resting = iced::Animation::new(true);
     let last_input = main.last_input;
     let _ = main.update(super::Message::PointerActivity(iced::Point::new(100.0, 100.0)));
@@ -491,6 +491,23 @@ fn repeated_pointer_positions_do_not_wake_the_resting_interface() {
     assert_eq!(main.last_input, last_input);
     let _ = main.update(super::Message::PointerActivity(iced::Point::new(101.0, 100.0)));
     assert!(!main.resting.value());
+}
+
+#[test]
+fn pointer_activity_delays_rest_even_without_an_application_message() {
+    use super::{Message, REST_AFTER};
+    use std::time::{Duration, Instant};
+    let mut main = signed("main-rest");
+    main.gallery = false;
+    let start = Instant::now();
+    main.last_input = start;
+    let moved = start + Duration::from_secs(90);
+    main.input_pointer.moved(iced::Point::new(4., 8.), moved);
+    let _ = main.update(Message::RestCheck(start + REST_AFTER));
+    assert!(!main.rest_waiting && !main.resting.value());
+    assert!(main.rest_check_in(start + REST_AFTER) >= Duration::from_secs(90));
+    let _ = main.update(Message::RestCheck(moved + REST_AFTER));
+    assert!(main.rest_waiting || main.resting.value());
 }
 
 #[test]
@@ -650,6 +667,43 @@ fn closing_title_holders_keeps_the_original_dossier_return_point() {
     let _ = main.update(super::Message::Community(C::Person(None)));
     assert_eq!(main.panel_from, Some(original));
     assert!(!main.person_fade.value());
+}
+
+#[test]
+fn profile_press_prepares_only_local_art_and_keeps_the_current_panel() {
+    use crate::community_screen::Message as C;
+    use super::Message;
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter()
+        .find(|(name, _)| name == "main-community-titles").unwrap();
+    let catalog = main.community.as_mut().unwrap();
+    let at = catalog.people.iter().position(|person| !person.you).unwrap();
+    let url = "test/cover".to_owned();
+    catalog.people[at].cover = url.clone();
+    main.people_cards.clear();
+    main.people_dossiers.clear();
+    main.news_pictures.clear();
+    let asked = main.news_asked.clone();
+    let press = || Message::Community(C::PrepareProfile(at));
+    assert!(main.animate_staged(press()).is_none());
+    assert_eq!(main.news_asked, asked);
+    let art = iced::widget::image::Handle::from_rgba(8, 4, [55, 66, 77, 255].repeat(32));
+    let id = art.id();
+    main.news_pictures.insert(url, art);
+    let work = main.animate_staged(press()).expect("prepare on pointer down");
+    assert!(!main.person_fade.value());
+    assert!(main.community_person.is_none());
+    assert!(main.animate_staged(press()).is_none(), "no duplicate worker");
+    let finished = work();
+    let Message::CoverReady(key, Some(_)) = &finished else { panic!("missing cover") };
+    assert_eq!(key.0, id);
+    let wide = crate::community_screen::profile_width(main.width / super::COMMUNITY_SCALE);
+    assert_eq!(key.1, (wide / 2.).round() as u32);
+    assert!(main.animate_staged(finished).is_none());
+    assert!(main.animate_staged(Message::Community(C::Person(Some(at)))).is_none());
+    assert_eq!(main.community_person, Some(at));
+    assert!(main.person_fade.value());
+    main.width = 840.0;
+    assert!(main.animate_staged(press()).is_some(), "resize needs a new resolution");
 }
 
 #[test]
@@ -1991,6 +2045,48 @@ fn an_animated_avatar_keeps_its_frames_and_turns_them_by_their_delays() {
 }
 
 #[test]
+fn animated_avatars_share_the_still_and_only_run_in_the_active_community() {
+    let mut main = signed("main-menu-waiting");
+    main.gallery = false;
+    main.overlay = super::Overlay::Community;
+    let url = "test://moving".to_owned();
+    let animation = super::moving_bytes(&gif_of(3, 60), 16).unwrap();
+    let original = animation.frames[0].id();
+    main.news_asked.insert(url.clone());
+    let _ = main.update(super::Message::NewsMoving(url.clone(), animation));
+    assert_eq!(main.shelf().get(&url).unwrap().id(), original);
+    assert!(!main.news_asked.contains(&url));
+    assert_eq!(main.shelf().animation(&url).unwrap().at(90), 1);
+    assert_eq!(main.weigh().into_iter().find(|entry| entry.0 == "moving").unwrap().2, 16 * 16 * 4 * 2);
+    main.minimized = true;
+    assert!(main.shelf().animation(&url).is_none());
+    main.minimized = false;
+    main.overlay = super::Overlay::None;
+    assert!(main.shelf().animation(&url).is_none());
+    main.overlay = super::Overlay::Community;
+    assert_eq!(main.shelf().get(&url).unwrap().id(), original);
+    let still = iced::widget::image::Handle::from_rgba(1, 1, vec![255; 4]);
+    let _ = main.update(super::Message::NewsPicture(url.clone(), Some(still.clone())));
+    assert_eq!(main.shelf().get(&url).unwrap().id(), still.id());
+    assert!(main.shelf().animation(&url).is_none());
+    assert!(!main.moving_order.contains(&url));
+}
+
+#[test]
+fn dropping_an_old_animation_keeps_its_first_frame_without_a_second_download() {
+    let mut main = signed("main-menu-waiting");
+    for at in 0..=super::MOVING_CACHE_LIMIT {
+        let animation = super::moving_bytes(&gif_of(3, 60), 16).unwrap();
+        let _ = main.update(super::Message::NewsMoving(format!("test://moving-{at}"), animation));
+    }
+    assert_eq!(main.moving_pictures.len(), super::MOVING_CACHE_LIMIT);
+    assert_eq!(main.moving_order.len(), super::MOVING_CACHE_LIMIT);
+    assert!(!main.moving_pictures.contains_key("test://moving-0"));
+    assert!(main.shelf().get("test://moving-0").is_some());
+    assert!(!main.ask_picture("test://moving-0", std::time::Instant::now()));
+}
+
+#[test]
 fn only_a_subscriber_sees_the_map_behind_the_interface_and_may_turn_it_off() {
     use std::time::Instant;
     let plan: crate::bot::Plan = serde_json::from_value(serde_json::json!({ "id": "a", "offer_id": "a", "periodicity": "MONTHLY", "currency": "RUB", "amount": "120.0" })).expect("a plan");
@@ -2671,7 +2767,7 @@ fn replay_controls_at_window_sizes() {
     main.settings.token = "staged".into();
     main.account = Some(crate::bot::Me { telegram_id: 7, name: "Test".into(), username: "test".into(), avatar: false, telegram: true, player: None });
     let dir = std::env::temp_dir().join("dossier-replay-controls");
-    for (width, height, scale) in [(820, 600, 100), (1024, 640, 100), (1280, 800, 125), (1920, 1080, 150)] {
+    for (width, height, scale) in [(820, 600, 100), (1024, 640, 100), (1280, 800, 125), (1512, 840, 150), (1920, 1080, 150)] {
         main.width = width as f32;
         main.height = height as f32;
         main.settings.ui_scale = scale;
@@ -2796,4 +2892,125 @@ fn community_requires_sign_in_and_leaves_on_sign_out() {
 
     let _ = main.update(super::Message::SignOut);
     assert_eq!(main.overlay, super::Overlay::None, "signing out leaves Community");
+}
+
+#[test]
+fn preview_keeps_space_at_high_scale() {
+    let mut main = super::Main::staged(crate::lang::Words::new(crate::lang::Lang::Ru), crate::settings::Settings::default(), crate::library::Library::default(), None);
+    for (width, height, scale) in [(1512., 840., 150), (1280., 800., 125), (1920., 1080., 150), (820., 600., 100)] {
+        let factor = crate::scale_in(iced::Size::new(width, height), scale);
+        main.width = width / factor;
+        main.height = height / factor;
+        let layout = main.scene_layout();
+        assert!((layout.wide / layout.tall - 16.0 / 9.0).abs() < 0.001);
+        assert!(layout.wide <= layout.details_width + 0.01);
+        assert!(layout.wide >= layout.details_width * 0.80, "{width}x{height} {scale}%: {layout:?}");
+    }
+}
+
+#[cfg(test)]
+mod memory {
+    use super::super::{Main, Message, Moving, Overlay, IDLE_PICTURE_CACHE_BYTES, SCENE_CACHE_BYTES};
+    use crate::{gallery, lang::{Lang, Words}, settings::Settings};
+    use iced::widget::image::Handle;
+    use std::time::{Duration, Instant};
+
+    fn window() -> Main {
+        let mut main = Main::staged(Words::new(Lang::En), Settings::default(), gallery::mock_library(), Some(0));
+        main.width = 1280.0;
+        main.height = 800.0;
+        main
+    }
+
+    fn art() -> Handle {
+        // Clones share storage. Each cache key still accounts for its full pixel size.
+        Handle::from_rgba(1024, 1024, vec![128; 1024 * 1024 * 4])
+    }
+
+    #[test]
+    fn library_warmup_is_bounded_and_tracks_the_actual_carousel() {
+        let mut main = window();
+        let model = main.entries().iter().find(|e| e.map.is_some()).unwrap().clone();
+        main.library.as_mut().unwrap().entries = (0..2000).map(|at| {
+            let mut e = model.clone();
+            e.map_hash = format!("map-{at}");
+            e.replay_hash = format!("replay-{at}");
+            e.path = format!("{at}.osr").into();
+            let map = e.map.as_mut().unwrap();
+            map.title = format!("song-{at}");
+            map.background = Some(format!("{at}.jpg").into());
+            e
+        }).collect();
+        main.group = crate::carousel::Group::Maps;
+        let first = main.initial_thumbs();
+        assert!(!first.is_empty() && first.len() <= crate::main_screen::select::BANNERS_AT_ONCE * 2);
+        main.cache_thumb(first[0].0.clone(), art());
+        assert!(!main.initial_thumbs().contains(&first[0]));
+        main.free = Some(-100_000.0);
+        main.scroll = None;
+        let other = main.near_banners();
+        assert!(!other.is_empty());
+        assert!(other.iter().all(|p| !first.contains(p)));
+    }
+
+    #[test]
+    fn large_scenes_respect_the_byte_limit_and_keep_the_selection() {
+        let mut main = window();
+        let art = art();
+        let current = main.chosen_entry().unwrap().map_hash.clone();
+        main.cache_scene(&current, art.clone());
+        for at in 0..40 {
+            main.cache_scene(&format!("other-{at}"), art.clone());
+        }
+        assert!(main.scenes.contains_key(&current));
+        assert!(main.scenes.contains_key("other-39"));
+        assert_eq!(main.scenes.len(), SCENE_CACHE_BYTES / (4 * 1024 * 1024));
+        assert_eq!(main.scene_order.len(), main.scenes.len());
+    }
+
+    #[test]
+    fn closing_community_frees_old_art_after_the_fade_but_keeps_the_front_page() {
+        let mut main = window();
+        main.overlay = Overlay::Community;
+        main.overlay_drawn = Overlay::Community;
+        main.overlay_fade = iced::Animation::new(true).duration(Duration::from_millis(200));
+        let art = art();
+        main.kept_pictures.community.insert("avatar".into());
+        main.picture_arrived("avatar".into(), art.clone());
+        let old = "old-cover".to_owned();
+        let frames = Moving { frames: vec![art.clone(), art.clone()], ends_ms: vec![50, 100] };
+        let _ = main.update(Message::NewsMoving(old.clone(), frames));
+        for at in 0..9 {
+            main.picture_arrived(format!("poster-{at}"), art.clone());
+        }
+        assert!(main.news_picture_bytes > IDLE_PICTURE_CACHE_BYTES);
+        let _ = main.update(Message::Show(Overlay::None));
+        let _ = main.update(Message::Tick(Instant::now() + Duration::from_millis(20)));
+        assert!(main.moving_pictures.contains_key(&old));
+        let _ = main.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert!(main.news_picture_bytes <= IDLE_PICTURE_CACHE_BYTES);
+        assert!(main.news_pictures.contains_key("avatar"));
+        assert!(!main.moving_pictures.contains_key(&old) && !main.moving_order.contains(&old));
+        assert!(main.ask_picture(&old, Instant::now()));
+        assert_eq!(main.news_picture_order.len(), main.news_pictures.len());
+        assert_eq!(main.news_picture_bytes, main.news_pictures.values().map(super::super::image_bytes).sum::<usize>());
+    }
+
+    #[test]
+    fn minimizing_keeps_recent_art_and_late_loads_respect_the_idle_budget() {
+        let mut main = window();
+        main.overlay = Overlay::Community;
+        let art = art();
+        main.picture_arrived("visible".into(), art.clone());
+        main.pictures_seen.borrow_mut().at.insert("visible".into(), Instant::now());
+        for at in 0..14 { main.picture_arrived(format!("old-{at}"), art.clone()); }
+        main.set_minimized(true);
+        assert!(main.news_pictures.contains_key("visible"));
+        assert!(main.news_picture_bytes <= IDLE_PICTURE_CACHE_BYTES);
+        main.picture_arrived("late".into(), art);
+        assert!(main.news_pictures.contains_key("late") && main.news_pictures.contains_key("visible"));
+        assert!(main.news_picture_bytes <= IDLE_PICTURE_CACHE_BYTES);
+        main.set_minimized(false);
+        assert!(!main.minimized);
+    }
 }

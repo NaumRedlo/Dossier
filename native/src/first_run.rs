@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use iced::animation::Easing;
 use crate::button::button;
-use iced::widget::{column, container, row, scrollable, text, text_input, toggler};
+use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{window, Animation, Element, Length, Subscription, Task};
 
 use crate::bot::{self, Paired, Refused};
@@ -17,7 +17,7 @@ use crate::ui::{self, Glyph, Line, Mood, Sign};
 pub const STEPS: u64 = 4;
 const POLL: Duration = Duration::from_secs(3);
 pub const REVEAL: Duration = crate::motion::ENTER;
-pub const RETYPE: Duration = Duration::from_millis(640);
+pub const LANGUAGE_FADE: Duration = Duration::from_millis(240);
 pub const SETTLE: Duration = crate::motion::PAGE;
 pub const BREATH: Duration = Duration::from_millis(1600);
 
@@ -46,6 +46,7 @@ impl Step {
 pub enum Pairing {
     Idle,
     Asking,
+    Opening,
     Waiting { code: String },
     Linked { who: String },
     Unavailable,
@@ -67,7 +68,7 @@ pub enum Message {
     Continue,
     Back,
     Looked(Vec<Source>),
-    Counted(std::path::PathBuf, u64),
+    Progress(Source, Option<u64>),
     Switch(usize, bool),
     Browse,
     FolderPicked(Option<std::path::PathBuf>),
@@ -103,7 +104,8 @@ pub struct FirstRun {
     pub step: Step,
     pub looked: bool,
     pub sources: Vec<Source>,
-    pub counting: std::collections::HashSet<std::path::PathBuf>,
+    pub counting: std::collections::HashMap<std::path::PathBuf, u64>,
+    source_switches: std::collections::HashMap<usize, Animation<bool>>,
     pub analyzing_folder: bool,
     pub pairing: Pairing,
     pub checks: Vec<(Check, Option<Outcome>)>,
@@ -112,7 +114,7 @@ pub struct FirstRun {
     pub settles: Vec<Animation<bool>>,
     pub breath: Animation<bool>,
     pub came_from: Step,
-    pub retype: Animation<bool>,
+    pub language_fade: Animation<bool>,
     pub fetch: Fetch,
 }
 
@@ -147,7 +149,8 @@ impl FirstRun {
             step: Step::Language,
             looked: false,
             sources: Vec::new(),
-            counting: std::collections::HashSet::new(),
+            counting: std::collections::HashMap::new(),
+            source_switches: Default::default(),
             analyzing_folder: false,
             pairing: Pairing::Idle,
             checks: Vec::new(),
@@ -156,34 +159,36 @@ impl FirstRun {
             settles: Vec::new(),
             breath: breathing(Instant::now()),
             came_from: Step::Language,
-            retype: settled(),
+            language_fade: settled(),
             fetch: Fetch::Idle,
         };
-        (made, ui::in_thread(sources::find).map(Message::Looked))
+        let discovery = ui::streamed(|push| {
+            sources::discover(|source| { push(Message::Looked(vec![source])); });
+            push(Message::Looked(Vec::new()));
+        });
+        (made, discovery)
     }
 
     fn count_later(&mut self, source: &Source) -> Task<Message> {
-        if source.kind != sources::Kind::Lazer {
+        if !matches!(source.kind, sources::Kind::Stable | sources::Kind::Lazer) {
             return Task::none();
         }
-        self.counting.insert(source.root.clone());
+        self.counting.insert(source.root.clone(), 0);
         let source = source.clone();
-        ui::in_thread(move || {
-            let counted = sources::counted(&source);
-            Message::Counted(counted.root, counted.replay_count)
+        ui::streamed(move |push| {
+            let mut last = None;
+            let counted = sources::analyze(source, |snapshot, visited| {
+                if last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(100)) {
+                    push(Message::Progress(snapshot.clone(), Some(visited)));
+                    last = Some(Instant::now());
+                }
+            });
+            push(Message::Progress(counted, None));
         })
     }
 
-    fn replays_shown(&self, source: &Source) -> String {
-        if self.counting.contains(&source.root) {
-            "…".to_owned()
-        } else {
-            self.words.lang().group(source.replay_count + source.scores)
-        }
-    }
-
     fn waiting_on_something(&self) -> bool {
-        matches!(self.pairing, Pairing::Waiting { .. } | Pairing::Asking)
+        matches!(self.pairing, Pairing::Waiting { .. } | Pairing::Asking | Pairing::Opening)
             || (self.step == Step::Checks && !self.all_checked())
             || self.fetching()
             || self.analyzing_folder
@@ -199,7 +204,8 @@ impl FirstRun {
 
     pub fn moving(&self) -> bool {
         self.reveal.is_animating(self.now)
-            || self.retype.is_animating(self.now)
+            || !self.source_switches.is_empty()
+            || self.language_fade.is_animating(self.now)
             || self.settles.iter().any(|s| s.is_animating(self.now))
             || self.waiting_on_something()
     }
@@ -216,6 +222,13 @@ impl FirstRun {
     }
 
     fn turn_page(&mut self, step: Step) {
+        if self.words.lang() != self.settings.lang {
+            self.words = Words::new(self.settings.lang);
+        }
+        self.language_fade = settled();
+        if self.step == Step::Bot && !matches!(self.pairing, Pairing::Linked { .. }) {
+            self.pairing = Pairing::Idle;
+        }
         self.came_from = self.step;
         self.step = step;
         self.reveal = reveal_from(Instant::now());
@@ -231,17 +244,17 @@ impl FirstRun {
         self.fetch = Fetch::Idle;
         self.checks = CHECKS.iter().map(|c| (*c, None)).collect();
         self.settles = CHECKS.iter().map(|_| Animation::new(false).duration(SETTLE).easing(crate::motion::CURVE)).collect();
-        let sources = self.live_sources();
+        let selected = self.sources.iter().any(|s| s.on);
         let server = self.settings.server.clone();
         let token = self.settings.token.clone();
         let name = self.settings.device.clone();
-        Task::perform(async move { checks::folder(&sources) }, |o| Message::Checked(Check::Folder, o))
-            .chain(Task::perform(async { checks::ffmpeg() }, |o| Message::Checked(Check::Ffmpeg, o)))
+        Task::done(Message::Checked(Check::Folder, if selected { Outcome::Passed(String::new()) } else { Outcome::Failed(String::new()) }))
+            .chain(ui::in_thread(checks::ffmpeg).map(|o| Message::Checked(Check::Ffmpeg, o)))
             .chain({
                 let (server, token, name) = (server.clone(), token.clone(), name.clone());
-                Task::perform(async move { checks::engine(&server, &token, &name) }, |o| Message::Checked(Check::Engine, o))
+                ui::in_thread(move || checks::engine(&server, &token, &name)).map(|o| Message::Checked(Check::Engine, o))
             })
-            .chain(Task::perform(async move { checks::bot(&server, &token, &name) }, |o| Message::Checked(Check::Bot, o)))
+            .chain(ui::in_thread(move || checks::bot(&server, &token, &name)).map(|o| Message::Checked(Check::Bot, o)))
     }
 
     fn ask_to_pair(&mut self) -> Task<Message> {
@@ -251,10 +264,7 @@ impl FirstRun {
         self.pairing = Pairing::Asking;
         let server = self.settings.server.clone();
         let name = self.settings.device.clone();
-        Task::perform(
-            async move { bot::pair(&server, &name).map(|p| (p.code, p.osu)) },
-            Message::PairAsked,
-        )
+        ui::in_thread(move || Message::PairAsked(bot::pair(&server, &name).map(|p| (p.code, p.osu))))
     }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Done) {
@@ -263,9 +273,7 @@ impl FirstRun {
             Message::PickLang(lang) => {
                 if lang != self.settings.lang {
                     self.settings.lang = lang;
-                    let words = std::mem::replace(&mut self.words, Words::new(lang));
-                    self.words = words.retyping_into(lang);
-                    self.retype = Animation::new(false).duration(RETYPE).easing(Easing::Linear).go(true, Instant::now());
+                    self.language_fade = Animation::new(false).duration(LANGUAGE_FADE).easing(Easing::Linear).go(true, Instant::now());
                 }
                 Task::none()
             }
@@ -299,21 +307,33 @@ impl FirstRun {
                 let mut counts = Vec::new();
                 for source in found {
                     if !self.sources.iter().any(|s| s.root == source.root) {
+                        let mut source = source;
+                        source.on = matches!(self.step, Step::Language | Step::Folder);
                         counts.push(self.count_later(&source));
                         self.sources.push(source);
                     }
                 }
                 Task::batch(counts)
             }
-            Message::Counted(root, replays) => {
-                self.counting.remove(&root);
-                if let Some(source) = self.sources.iter_mut().find(|s| s.root == root) {
-                    source.replay_count = replays;
+            Message::Progress(mut snapshot, progress) => {
+                if let Some(source) = self.sources.iter_mut().find(|s| s.root == snapshot.root) {
+                    snapshot.on = source.on;
+                    *source = snapshot;
+                    if let Some(n) = progress {
+                        self.counting.insert(source.root.clone(), n);
+                    } else {
+                        self.counting.remove(&source.root);
+                    }
                 }
                 Task::none()
             }
             Message::Switch(index, on) => {
                 if let Some(source) = self.sources.get_mut(index) {
+                    let now = Instant::now();
+                    self.now = now;
+                    self.source_switches.entry(index)
+                        .or_insert_with(|| Animation::new(source.on).duration(crate::main_screen::MARK).easing(crate::motion::CURVE))
+                        .go_mut(on, now);
                     source.on = on;
                 }
                 Task::none()
@@ -325,7 +345,7 @@ impl FirstRun {
             Message::FolderPicked(picked) => {
                 if let Some(path) = picked {
                     self.analyzing_folder = true;
-                    ui::in_thread(move || sources::read(&path)).map(Message::Browsed)
+                    ui::in_thread(move || sources::probe(&path)).map(Message::Browsed)
                 } else {
                     Task::none()
                 }
@@ -354,16 +374,34 @@ impl FirstRun {
                 self.settings.device = name;
                 Task::none()
             }
+            Message::PairAsked(_) if !matches!(self.pairing, Pairing::Asking | Pairing::Opening) => Task::none(),
             Message::PairAsked(Ok((code, osu))) => {
-                self.pairing = if osu { Pairing::Waiting { code } } else { Pairing::Unavailable };
-                Task::none()
-            }
-            Message::OpenOsu => {
-                if let Pairing::Waiting { code } = &self.pairing {
-                    crate::links::open(&bot::osu_link(&self.settings.server, code));
+                let open = matches!(self.pairing, Pairing::Opening);
+                self.pairing = if osu && !code.is_empty() { Pairing::Waiting { code } } else { Pairing::Unavailable };
+                if open && matches!(self.pairing, Pairing::Waiting { .. }) {
+                    Task::done(Message::OpenOsu)
+                } else {
+                    Task::none()
                 }
-                Task::none()
             }
+            Message::OpenOsu => match &self.pairing {
+                Pairing::Asking => {
+                    self.pairing = Pairing::Opening;
+                    Task::none()
+                }
+                Pairing::Unavailable => {
+                    let task = self.ask_to_pair();
+                    self.pairing = Pairing::Opening;
+                    task
+                }
+                Pairing::Waiting { code } => {
+                    if !crate::links::open(&bot::osu_link(&self.settings.server, code)) {
+                        self.pairing = Pairing::Unavailable;
+                    }
+                    Task::none()
+                }
+                _ => Task::none(),
+            },
             Message::PairAsked(Err(_)) => {
                 self.pairing = Pairing::Unavailable;
                 Task::none()
@@ -372,10 +410,11 @@ impl FirstRun {
                 Pairing::Waiting { code, .. } => {
                     let server = self.settings.server.clone();
                     let code = bot::tidy(code);
-                    Task::perform(async move { bot::paired(&server, &code) }, Message::Polled)
+                    ui::in_thread(move || Message::Polled(bot::paired(&server, &code)))
                 }
                 _ => Task::none(),
             },
+            Message::Polled(_) if !matches!(self.pairing, Pairing::Waiting { .. }) => Task::none(),
             Message::Polled(Ok(Paired::Linked { token, who })) => {
                 self.settings.token = token;
                 self.settings.linked_as = who.clone();
@@ -416,7 +455,7 @@ impl FirstRun {
                             *settle = Animation::new(false).duration(SETTLE).easing(crate::motion::CURVE);
                         }
                     }
-                    Task::perform(async { checks::ffmpeg() }, |o| Message::Checked(Check::Ffmpeg, o))
+                    ui::in_thread(checks::ffmpeg).map(|o| Message::Checked(Check::Ffmpeg, o))
                 }
                 ffmpeg::Step::Failed(why) => {
                     self.fetch = Fetch::Failed(why);
@@ -434,10 +473,10 @@ impl FirstRun {
                 Task::none()
             }
             Message::Tick(now) => {
+                self.source_switches.retain(|_, animation| animation.is_animating(now));
                 self.now = now;
-                self.words.typed_up_to(self.retype.interpolate(0.0, 1.0, now));
-                if !self.retype.is_animating(now) {
-                    self.words.settle();
+                if self.words.lang() != self.settings.lang && self.language_fade.interpolate(0.0, 1.0, now) >= 0.5 {
+                    self.words = Words::new(self.settings.lang);
                 }
                 Task::none()
             }
@@ -472,6 +511,7 @@ impl FirstRun {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let opacity = (2.0 * self.language_fade.interpolate(0.0, 1.0, self.now) - 1.0_f32).abs();
         let w = &self.words;
         let (head_sign, head_words, head_count) = match self.step {
             Step::Checks if self.all_checked() && self.checks_failed().is_empty() => {
@@ -484,8 +524,8 @@ impl FirstRun {
         let card = match self.step {
             Step::Checks => ui::fading(k, || self.checks_card()),
             _ => ui::card(
-                ui::ledger(&self.steps_ledger(), None),
-                Some(ui::fading(k, || self.step_body())),
+                ui::fading(opacity, || ui::ledger(&self.steps_ledger(), None)),
+                Some(ui::fading(k, || self.step_body(opacity))),
             ),
         };
         let column = column![
@@ -546,9 +586,9 @@ impl FirstRun {
             .collect()
     }
 
-    fn step_body(&self) -> Element<'_, Message> {
+    fn step_body(&self, opacity: f32) -> Element<'_, Message> {
         match self.step {
-            Step::Language => self.language_body(),
+            Step::Language => self.language_body(opacity),
             Step::Folder => self.folder_body(),
             Step::Device => self.device_body(),
             Step::Bot => self.bot_body(),
@@ -556,23 +596,23 @@ impl FirstRun {
         }
     }
 
-    fn language_body(&self) -> Element<'_, Message> {
+    fn language_body(&self, opacity: f32) -> Element<'_, Message> {
         let w = &self.words;
         let mut options = row![].spacing(8);
         for lang in Lang::ALL {
-            let on = lang == w.lang();
+            let on = lang == self.settings.lang;
             options = options.push(
                 button(container(text(lang.own_name()).font(theme::SANS_SEMI).size(theme::LEAD).color(ui::faded(INK))).center(Length::Fill))
                     .width(Length::Fill)
                     .height(64.0)
-                    .style(theme::choice(on))
+                    .style(ui::button_faded(theme::choice(on)))
                     .on_press(Message::PickLang(lang)),
             );
         }
         column![
-            ui::heading(w.t("step-language"), w.t("language-why")),
+            ui::fading(opacity, || ui::heading(w.t("step-language"), w.t("language-why"))),
             options,
-            row![ui::grow(), ui::primary(w.t("continue"), Some(Message::Continue))].spacing(8),
+            row![ui::grow(), ui::fading(opacity, || ui::primary(w.t("continue"), Some(Message::Continue)))].spacing(8),
         ]
         .spacing(16)
         .into()
@@ -580,32 +620,29 @@ impl FirstRun {
 
     fn source_row(&self, index: usize, source: &Source) -> Element<'_, Message> {
         let w = &self.words;
+        let position = self.source_switches.get(&index)
+            .map_or(if source.on { 1.0 } else { 0.0 }, |animation| animation.interpolate(0.0, 1.0, self.now));
         let mut counts = Vec::new();
         if let Some(maps) = source.maps {
             counts.push(w.count("maps-label", maps));
         }
-        if source.skin_count > 0 {
-            counts.push(w.count("skins-label", source.skin_count));
-        }
-        if self.counting.contains(&source.root) {
-            counts.push(format!("… {}", w.n("replays-label", 0)));
-        } else {
-            counts.push(w.count("replays-label", source.replay_count + source.scores));
-        }
+        counts.push(w.count("skins-label", source.skin_count));
+        counts.push(w.count("replays-label", source.replay_count + source.scores));
+        let values = row![
+            ui::turning_if(self.counting.contains_key(&source.root), 13.0),
+            text(counts.join("    ")).font(theme::SANS).size(theme::CAPTION).color(ui::faded(MUTED)),
+        ].spacing(6).align_y(iced::Center);
         container(
             row![
                 ui::tag(source.kind.tag().to_owned()),
-                ui::mono(source.shown(), INK),
-                ui::grow(),
-                text(counts.join("  ")).font(theme::SANS).size(theme::CAPTION).color(ui::faded(MUTED)),
-                toggler(source.on).on_toggle(move |on| Message::Switch(index, on)).size(18.0).style(theme::switch),
+                column![ui::moving_text(source.shown(), theme::MONO, theme::BODY, INK), values].spacing(5).width(Length::Fill),
+                container(ui::setting_switch(position, Some(Message::Switch(index, !source.on))))
+                    .id(iced::widget::Id::from(format!("setup-switch-{index}"))),
             ]
             .spacing(12)
             .align_y(iced::Center),
         )
-        .padding([0, 12])
-        .height(44.0)
-        .center_y(44.0)
+        .padding([10, 12])
         .width(Length::Fill)
         .style(theme::well)
         .into()
@@ -623,14 +660,7 @@ impl FirstRun {
         }
         let mut body = column![].spacing(16);
         if self.analyzing_folder {
-            body = body.push(
-                row![
-                    ui::turning(14.0),
-                    text(w.t("folder-analyzing")).font(theme::MONO_BOLD).size(theme::BODY).color(ui::faded(INK)),
-                ]
-                .spacing(12)
-                .align_y(iced::Center),
-            );
+            body = body.push(ui::turning(14.0));
         }
         match self.sources.len() {
             0 => {
@@ -655,24 +685,24 @@ impl FirstRun {
                 body = body.push(ui::heading(w.t("step-folder"), found));
                 body = body.push(ui::well(
                     row![
-                        ui::mono(source.shown(), INK),
-                        ui::grow(),
+                        container(ui::moving_text(source.shown(), theme::MONO, theme::BODY, INK)).width(Length::Fill).id("setup-path"),
                         ui::tag(source.kind.tag().to_owned()),
                     ]
                     .spacing(8)
                     .align_y(iced::Center)
                     .into(),
                 ));
+                let busy = self.counting.contains_key(&source.root);
                 let maps = match source.maps {
-                    Some(n) => ui::tile(w.lang().group(n), w.n("maps-label", n)),
-                    None => ui::tile("—".to_owned(), w.t("maps-from-mirrors")),
+                    Some(n) => ui::counting_tile(w.lang().group(n), w.n("maps-label", n), busy),
+                    None => ui::counting_tile("—".to_owned(), w.t("maps-from-mirrors"), busy),
                 };
                 let skins = match source.kind {
                     sources::Kind::Lazer => ui::tile(w.lang().group(source.skin_count), w.t("skins-exported")),
                     _ => ui::tile(w.lang().group(source.skin_count), w.n("skins-label", source.skin_count)),
                 };
                 body = body.push(
-                    row![maps, skins, ui::tile(self.replays_shown(source), w.n("replays-label", source.replay_count + source.scores))].spacing(8),
+                    row![maps, skins, ui::tile(w.lang().group(source.replay_count + source.scores), w.n("replays-label", source.replay_count + source.scores))].spacing(8),
                 );
                 body = body.push(
                     row![
@@ -739,8 +769,10 @@ impl FirstRun {
         let mut body = column![ui::heading(w.t("step-bot"), w.t("sign-in-how"))].spacing(16);
         match &self.pairing {
             Pairing::Linked { who } => body = body.push(ui::body(if who.is_empty() { w.t("signed-in") } else { who.clone() }, INK)),
-            Pairing::Unavailable => body = body.push(ui::body(w.t("no-pairing-yet"), MUTED)),
-            _ => body = body.push(ui::primary(w.t("sign-in-osu"), matches!(self.pairing, Pairing::Waiting { .. }).then_some(Message::OpenOsu))),
+            Pairing::Unavailable => body = body.push(ui::body(w.t("no-pairing-yet"), MUTED))
+                .push(ui::primary(w.t("try-again"), Some(Message::OpenOsu))),
+            Pairing::Opening => body = body.push(ui::body(w.t("asking-bot"), MUTED)),
+            _ => body = body.push(ui::primary(w.t("sign-in-osu"), (!matches!(self.pairing, Pairing::Opening)).then_some(Message::OpenOsu))),
         }
         let mut actions = row![ui::quiet(w.t("back"), Some(Message::Back)), ui::grow()].spacing(8);
         actions = actions.push(if linked { ui::primary(w.t("continue"), Some(Message::Continue)) } else { ui::quiet(w.t("later"), Some(Message::Later)) });
@@ -759,11 +791,10 @@ impl FirstRun {
         match outcome {
             Some(Outcome::Passed(detail)) => {
                 let detail = match which {
-                    Check::Engine => format!("{}, {}", detail, w.t("same-build")),
                     Check::Folder => {
                         let live = self.live_sources();
                         let maps: u64 = live.iter().filter_map(|s| s.maps).sum();
-                        let replays: u64 = live.iter().map(|s| s.replay_count).sum();
+                        let replays: u64 = live.iter().map(|s| s.replay_count + s.scores).sum();
                         format!("{}  {}", w.count("maps-label", maps), w.count("replays-label", replays))
                     }
                     _ => detail.clone(),
@@ -827,11 +858,21 @@ impl FirstRun {
         }
         let failed = self.checks_failed();
         let finished = self.all_checked();
+        if finished && failed == [Check::Ffmpeg] && self.can_fetch() {
+            for line in &mut lines {
+                line.action = None;
+            }
+        }
         let ledger = ui::ledger_with(&lines, Some(Message::WhereToGet), Some(Message::Download));
         if !finished {
             return ui::card(ledger, None);
         }
-        let buttons = if failed.is_empty() {
+        let buttons = if self.fetching() {
+            row![ui::grow(), ui::quiet(w.t("continue-anyway"), None)]
+        } else if failed == [Check::Ffmpeg] && self.can_fetch() {
+            row![ui::quiet(w.t("continue-anyway"), Some(Message::Finish)), ui::grow(),
+                ui::primary(w.t("install-ffmpeg"), Some(Message::Download))]
+        } else if failed.is_empty() {
             row![ui::grow(), ui::primary(w.t("open-dossier"), Some(Message::Finish))]
         } else {
             row![
@@ -893,7 +934,8 @@ impl FirstRun {
             step,
             looked: true,
             sources,
-            counting: std::collections::HashSet::new(),
+            counting: std::collections::HashMap::new(),
+            source_switches: Default::default(),
             analyzing_folder: false,
             pairing,
             checks,
@@ -902,7 +944,7 @@ impl FirstRun {
             settles,
             breath: Animation::new(false),
             came_from: step,
-            retype: settled(),
+            language_fade: settled(),
             fetch: Fetch::Idle,
         }
     }

@@ -12,8 +12,6 @@ use bytemuck::{Pod, Zeroable};
 
 use std::mem;
 
-const INITIAL_INSTANCES: usize = 2_000;
-
 /// The properties of a quad.
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
@@ -76,7 +74,7 @@ impl State {
     ) {
         if self.layers.len() <= self.prepare_layer {
             self.layers
-                .push(Layer::new(device, &pipeline.constant_layout));
+                .push(Layer::new(device, &pipeline.constant_layout, quads));
         }
 
         let layer = &mut self.layers[self.prepare_layer];
@@ -175,7 +173,10 @@ impl Layer {
     pub fn new(
         device: &wgpu::Device,
         constant_layout: &wgpu::BindGroupLayout,
+        quads: &Batch,
     ) -> Self {
+        // A clipped widget often has only one quad. Size each buffer for its
+        // first batch and rely on Buffer::resize for subsequent larger frames.
         let constants_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("iced_wgpu::quad uniforms buffer"),
             size: mem::size_of::<Uniforms>() as wgpu::BufferAddress,
@@ -195,8 +196,8 @@ impl Layer {
         Self {
             constants,
             constants_buffer,
-            solid: solid::Layer::new(device),
-            gradient: gradient::Layer::new(device),
+            solid: solid::Layer::new(device, quads.solids.len()),
+            gradient: gradient::Layer::new(device, quads.gradients.len()),
         }
     }
 

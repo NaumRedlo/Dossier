@@ -395,11 +395,11 @@ impl Player {
             procs.push(child);
         }
         let stop = self.stop.clone();
-        let frame_bytes = width as usize * height as usize * 4;
         thread::spawn(move || {
             let mut index: u64 = 0;
-            loop {
-                let mut buffer = vec![0u8; frame_bytes];
+            while !stop.load(Ordering::Relaxed) {
+                // Closing the sender uses the same cleanup path as a decoder failure.
+                let Some(mut buffer) = frame_buffer(width, height) else { return; };
                 if stop.load(Ordering::Relaxed) || out.read_exact(&mut buffer).is_err() {
                     return;
                 }
@@ -614,6 +614,17 @@ fn steady(rate: f32) -> f32 {
         .unwrap_or(1.0)
 }
 
+fn frame_buffer(width: u32, height: u32) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || width > 1920 || height > 1080 {
+        return None;
+    }
+    let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(len).ok()?;
+    buffer.resize(len, 0);
+    Some(buffer)
+}
+
 fn display_size(width: u32, height: u32) -> (u32, u32) {
     let width = width.max(1);
     let height = height.max(1);
@@ -631,6 +642,14 @@ pub fn next_rate(rate: f32, by: i32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_frame_sizes_stop_the_decoder_before_allocating() {
+        assert!(frame_buffer(0, 720).is_none());
+        assert!(frame_buffer(u32::MAX, u32::MAX).is_none());
+        assert!(frame_buffer(1920, 1081).is_none());
+        assert_eq!(frame_buffer(1920, 1080).unwrap().len(), 8_294_400);
+    }
 
     #[test]
     fn first_frame_waits_for_delayed_audio_but_paused_seek_can_preview() {

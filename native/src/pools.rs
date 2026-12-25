@@ -486,8 +486,19 @@ pub const SENT_HIGH: u32 = 540;
 pub const SENT_MOST: usize = 240 * 1024;
 
 pub fn backdrop_copy(path: &Path) -> Option<Vec<u8>> {
-    let picture = ::image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
-    let small = picture.resize_to_fill(SENT_WIDE, SENT_HIGH, ::image::imageops::FilterType::Triangle).to_rgb8();
+    let small = {
+        let _guard = crate::ui::media::thumbnail::decode_guard();
+        let input = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        let source = crate::ui::media::read_picture(input)?;
+        let rgba = crate::ui::media::thumbnail::resize(&source, SENT_WIDE, SENT_HIGH)?;
+        drop(source);
+        let mut pixels = rgba.into_raw();
+        for i in 0..pixels.len() / 4 {
+            pixels.copy_within(i * 4..i * 4 + 3, i * 3);
+        }
+        pixels.truncate(pixels.len() / 4 * 3);
+        ::image::RgbImage::from_raw(SENT_WIDE, SENT_HIGH, pixels)?
+    };
     for quality in [78u8, 62, 46, 30] {
         let mut bytes = Vec::new();
         ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality).encode_image(&small).ok()?;

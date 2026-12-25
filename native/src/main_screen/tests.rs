@@ -3026,7 +3026,7 @@ fn preview_keeps_space_at_high_scale() {
 
 #[cfg(test)]
 mod memory {
-    use super::super::{Main, Message, Moving, Overlay, IDLE_PICTURE_CACHE_BYTES, SCENE_CACHE_BYTES};
+    use super::super::{Main, Message, Moving, Overlay, IDLE_PICTURE_CACHE_BYTES, NEWS_PICTURE_CACHE_BYTES, SCENE_CACHE_BYTES};
     use crate::{gallery, lang::{Lang, Words}, settings::Settings};
     use iced::widget::image::Handle;
     use std::time::{Duration, Instant};
@@ -3082,6 +3082,31 @@ mod memory {
         assert!(main.scenes.contains_key("other-39"));
         assert_eq!(main.scenes.len(), SCENE_CACHE_BYTES / (4 * 1024 * 1024));
         assert_eq!(main.scene_order.len(), main.scenes.len());
+    }
+
+    #[test]
+    fn cover_and_frost_share_the_cache_budget_and_are_evicted_together() {
+        let mut main = window();
+        let art = art();
+        let cost = super::super::image_bytes(&art);
+        let frost = crate::community_screen::Frost {
+            width: 2, height: 2, pixels: std::sync::Arc::new(vec![255; 16]),
+        };
+        let before = main.news_picture_bytes;
+        main.cover_arrived("pair".into(), art.clone(), Some(frost.clone()));
+        assert_eq!(main.news_picture_bytes, before + cost + 16);
+        main.cover_arrived("pair".into(), art.clone(), Some(frost.clone()));
+        assert_eq!(main.news_picture_bytes, before + cost + 16);
+        main.picture_arrived("pair".into(), art.clone());
+        assert_eq!(main.news_picture_bytes, before + cost);
+        assert!(!main.news_frosts.contains_key("pair"));
+        main.cover_arrived("pair".into(), art.clone(), Some(frost));
+        for i in 0..=NEWS_PICTURE_CACHE_BYTES / cost {
+            main.picture_arrived(format!("fill-{i}"), art.clone());
+        }
+        assert!(!main.news_pictures.contains_key("pair"));
+        assert!(!main.news_frosts.contains_key("pair"));
+        assert_eq!(main.news_picture_bytes, main.news_pictures.values().map(super::super::image_bytes).sum::<usize>());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Shared CPU-side decoding and centre-cropping for iced artwork.
 //! Call on the image worker, outside the widget view and draw paths.
 use iced::widget::image::Handle;
+pub(crate) mod thumbnail;
 use image::{imageops::FilterType, DynamicImage, ImageBuffer, Rgba, RgbaImage};
 
 pub(crate) fn picture_limits() -> image::Limits {
@@ -14,11 +15,7 @@ pub(crate) fn picture_limits() -> image::Limits {
 pub(crate) fn read_picture(
     input: impl std::io::BufRead + std::io::Seek,
 ) -> Option<DynamicImage> {
-    let mut reader = image::ImageReader::new(input)
-        .with_guessed_format()
-        .ok()?;
-    reader.limits(picture_limits());
-    reader.decode().ok()
+    thumbnail::decode(input)
 }
 
 // Crop in source coordinates. Scaling a panorama to the target height first
@@ -29,6 +26,9 @@ pub(crate) fn cover_pixels(
     h: u32,
     filter: FilterType,
 ) -> Option<DynamicImage> {
+    if matches!(filter, FilterType::Triangle) {
+        return thumbnail::resize(&picture, w, h).map(DynamicImage::ImageRgba8);
+    }
     let (sw, sh) = (picture.width(), picture.height());
     let (cw, ch) = cover_size(sw, sh, w, h)?;
     let cropped = if (cw, ch) == (sw, sh) {
@@ -54,10 +54,8 @@ fn cover_size(sw: u32, sh: u32, w: u32, h: u32) -> Option<(u32, u32)> {
 pub(crate) fn cover_rgba(handle: &Handle, w: u32, h: u32) -> Option<RgbaImage> {
     let picture = match handle {
         Handle::Rgba { width, height, pixels, .. } => {
-            let (cw, ch) = cover_size(*width, *height, w, h)?;
             let source = ImageBuffer::<Rgba<u8>, _>::from_raw(*width, *height, &pixels[..])?;
-            let crop = image::imageops::crop_imm(&source, (width - cw) / 2, (height - ch) / 2, cw, ch);
-            return Some(image::imageops::resize(&*crop, w, h, FilterType::Triangle));
+            return thumbnail::resize(&source, w, h);
         }
         Handle::Bytes(_, bytes) => read_picture(std::io::Cursor::new(bytes))?,
         Handle::Path(_, path) => read_picture(std::io::BufReader::new(std::fs::File::open(path).ok()?))?,

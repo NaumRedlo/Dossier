@@ -2,8 +2,18 @@ use super::*;
 
 fn load_picture(url: String, side: u32, push: &mut dyn FnMut(Message) -> bool) -> bool {
     let bytes = crate::news::picture(crate::community::fetched(&url));
-    if let Some(frost) = bytes.as_deref().filter(|_| side == crate::community::COVER).and_then(crate::community_screen::Frost::of) {
-        if !push(Message::NewsFrost(url.clone(), frost)) { return false; }
+    if side == crate::community::COVER {
+        let cover = bytes.and_then(|bytes| {
+            let _guard = thumbnail::decode_guard();
+            let source = read_picture(std::io::Cursor::new(bytes))?;
+            let handle = fitted_handle(&source, side)?;
+            let frost = crate::community_screen::Frost::from_picture(&source);
+            Some((handle, frost))
+        });
+        return push(match cover {
+            Some((handle, frost)) => Message::NewsCover(url, handle, frost),
+            None => Message::NewsPicture(url, None),
+        });
     }
     if let Some(moving) = bytes.as_deref().filter(|_| side <= 256).and_then(|bytes| moving_bytes(bytes, side)) {
         return push(Message::NewsMoving(url, moving));
@@ -59,14 +69,17 @@ impl Main {
     }
 
     pub(super) fn picture_arrived(&mut self, url: String, handle: image::Handle) {
+        self.cover_arrived(url, handle, None);
+    }
+
+    pub(crate) fn cover_arrived(&mut self, url: String, handle: image::Handle, frost: Option<crate::community_screen::Frost>) {
         self.news_picture_failures.remove(&url);
         self.feed_pictures.came(&url, Instant::now());
-        let old_bytes = self.news_pictures.get(&url).map_or(0, image_bytes);
-        let new_bytes = image_bytes(&handle);
-        if old_bytes == new_bytes && self.news_pictures.contains_key(&url) {
-            self.news_pictures.insert(url.clone(), handle);
-            self.news_asked.remove(&url);
-            return;
+        let old_bytes = self.news_pictures.get(&url).map_or(0, image_bytes)
+            + self.news_frosts.remove(&url).map_or(0, |f| f.pixels.len());
+        let new_bytes = image_bytes(&handle) + frost.as_ref().map_or(0, |f| f.pixels.len());
+        if let Some(frost) = frost {
+            self.news_frosts.insert(url.clone(), frost);
         }
         if !self.news_pictures.contains_key(&url) {
             self.news_picture_order.push_back(url.clone());
@@ -103,7 +116,9 @@ impl Main {
             if let Some(removed) = self.news_pictures.remove(&oldest) {
                 self.news_picture_bytes = self.news_picture_bytes.saturating_sub(image_bytes(&removed));
                 self.news_asked.remove(&oldest);
-                self.news_frosts.remove(&oldest);
+                if let Some(frost) = self.news_frosts.remove(&oldest) {
+                    self.news_picture_bytes = self.news_picture_bytes.saturating_sub(frost.pixels.len());
+                }
                 self.moving_pictures.remove(&oldest);
                 self.moving_order.retain(|known| known != &oldest);
             }

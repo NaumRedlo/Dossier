@@ -1275,8 +1275,7 @@ fn community_states(
             let picture = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main").join("bg-freedom.jpg");
             if let Ok(bytes) = std::fs::read(&picture) {
                 if let (Some(handle), Some(frost)) = (crate::main_screen::fitted_bytes(&bytes, crate::community::COVER), crate::community_screen::Frost::of(&bytes)) {
-                    main.news_pictures.insert(cover.clone(), handle);
-                    main.news_frosts.insert(cover.clone(), frost);
+                    main.cover_arrived(cover.clone(), handle, Some(frost));
                 }
             }
             if let Some(catalog) = main.community.as_mut() {

@@ -12,13 +12,19 @@ fn belongs_to(card: &wire::Card, player: &Person) -> bool {
 pub fn scenes(local: bool, target: &str) -> (Vec<(String, Main)>, usize) {
     use dossier_native::{gallery, lang::Lang};
     if !local { return (gallery::main_states(Lang::Ru), 1); }
-    let saved = wire::load().expect("No readable community cache");
+    let settings = dossier_native::settings::Settings::load();
+    let files = dossier_native::dossier_cache::CommunityFiles::new(
+        &dossier_native::sources::own_root(),
+        &settings,
+        settings.chat_id.filter(|id| *id < 0),
+    );
+    let saved = files.feed().expect("No readable community cache");
     let when = saved.at;
     let catalog = Catalog::from_wire(saved);
     let at = catalog.people.iter().position(|person| person.you)
         .expect("No local player in the community cache");
     let news = news::News::load();
-    let card = wire::load_card().filter(|card| belongs_to(card, &catalog.people[at]))
+    let card = files.card().filter(|card| belongs_to(card, &catalog.people[at]))
         .or_else(|| catalog.card_of());
     let mut cards = std::collections::HashMap::new();
     let mut images = std::collections::HashMap::new();

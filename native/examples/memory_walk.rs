@@ -6,7 +6,7 @@
 use std::{collections::HashSet, path::PathBuf, time::{Duration, Instant}};
 
 use dossier_native::{
-    community::{self, wire, Catalog}, community_screen::Section, gallery, lang::{Lang, Words},
+    community::{self, Catalog}, community_screen::Section, dossier_cache::CommunityFiles, gallery, lang::{Lang, Words},
     library, main_screen::{backdrop_bytes, covered_bytes, fitted_bytes, poster_bytes, Main, Message, Overlay},
     mapper_faces, news, settings::Settings, soak::memory, sources, ui,
 };
@@ -53,8 +53,10 @@ impl Walk {
         let mut catalog = None;
         let mut card = None;
         if matches!(mode, Mode::Community) && (flag("--local") || flag("--stress")) {
-            let local = Catalog::from_wire(wire::load().expect("No local community cache"));
-            card = wire::load_card();
+            let local_settings = Settings::load();
+            let files = CommunityFiles::new(&sources::own_root(), &local_settings, local_settings.chat_id.filter(|id| *id < 0));
+            let local = Catalog::from_wire(files.feed().expect("No local community cache"));
+            card = files.card();
             let mut wanted = if flag("--stress") { local.pictures_with(usize::MAX) } else { local.front_pictures(60) };
             for (at, player) in local.people.iter().enumerate() {
                 if !player.cover.is_empty() && news::picture_path(&player.cover).is_file() {

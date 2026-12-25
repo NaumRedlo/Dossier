@@ -383,13 +383,15 @@ impl App {
             };
             return (App { screen: Screen::Main(main), backdrop, backdrop_winter, winter_anim: Self::winter_animation(winter), winter_now: now, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro: None }, Task::batch([task.map(Message::Main), snap, press, flood, soak]));
         }
-        let intro = Some(intro::Intro::new(now));
+        let demo_intro = std::env::var_os("DOSSIER_FIRST_RUN_INTRO").is_some();
         if settings::first_run() {
+            let intro = Some(intro::Intro::first_run(now));
             let winter = Settings::default().winter_theme;
             theme::set_winter(winter);
             let (flow, task) = FirstRun::new();
             (App { screen: Screen::FirstRun(flow), backdrop, backdrop_winter, winter_anim: Self::winter_animation(winter), winter_now: now, viewport: WINDOW, monitor: None, opened: false, tray: None, hidden: false, focused: true, intro }, task.map(Message::FirstRun))
         } else {
+            let intro = Some(if demo_intro { intro::Intro::first_run(now) } else { intro::Intro::new(now) });
             let said = Settings::load();
             let winter = said.winter_theme;
             theme::set_winter(winter);

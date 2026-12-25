@@ -392,6 +392,257 @@ impl Letter {
         }
         image::Handle::from_rgba(self.side, self.side, pixels)
     }
+
+    pub fn contours(&self) -> Vec<LetterContour> {
+        let side = self.side as usize;
+        if side < 2 {
+            return Vec::new();
+        }
+        let s = side as f32;
+        let iso = 127.5f32;
+        let interp = |v0: f32, v1: f32| {
+            if (v1 - v0).abs() < 1e-6 { 0.5 } else { ((iso - v0) / (v1 - v0)).clamp(0.0, 1.0) }
+        };
+        let mut edge_pos: std::collections::BTreeMap<(bool, usize, usize), (f32, f32)> = std::collections::BTreeMap::new();
+        let mut next_edge: std::collections::BTreeMap<(bool, usize, usize), (bool, usize, usize)> = std::collections::BTreeMap::new();
+        for y in 0..side - 1 {
+            for x in 0..side - 1 {
+                let tl = self.mask[y * side + x] as f32;
+                let tr = self.mask[y * side + x + 1] as f32;
+                let br = self.mask[(y + 1) * side + x + 1] as f32;
+                let bl = self.mask[(y + 1) * side + x] as f32;
+                let idx = (if tl >= iso { 8 } else { 0 })
+                    | (if tr >= iso { 4 } else { 0 })
+                    | (if br >= iso { 2 } else { 0 })
+                    | (if bl >= iso { 1 } else { 0 });
+                if idx == 0 || idx == 15 {
+                    continue;
+                }
+                let center = (tl + tr + br + bl) * 0.25;
+                let pairs: &[(u8, u8)] = match idx {
+                    1 => &[(2, 3)],
+                    2 => &[(1, 2)],
+                    3 => &[(1, 3)],
+                    4 => &[(0, 1)],
+                    5 => if center >= iso { &[(0, 3), (2, 1)] } else { &[(0, 1), (2, 3)] },
+                    6 => &[(0, 2)],
+                    7 => &[(0, 3)],
+                    8 => &[(3, 0)],
+                    9 => &[(2, 0)],
+                    10 => if center >= iso { &[(3, 2), (1, 0)] } else { &[(3, 0), (1, 2)] },
+                    11 => &[(1, 0)],
+                    12 => &[(3, 1)],
+                    13 => &[(2, 1)],
+                    14 => &[(3, 2)],
+                    _ => &[],
+                };
+                let eid = |e: u8| match e {
+                    0 => (false, x, y),
+                    1 => (true, x + 1, y),
+                    2 => (false, x, y + 1),
+                    _ => (true, x, y),
+                };
+                let epos = |e: u8| match e {
+                    0 => ((x as f32 + 0.5 + interp(tl, tr)) / s, (y as f32 + 0.5) / s),
+                    1 => ((x as f32 + 1.5) / s, (y as f32 + 0.5 + interp(tr, br)) / s),
+                    2 => ((x as f32 + 0.5 + interp(bl, br)) / s, (y as f32 + 1.5) / s),
+                    _ => ((x as f32 + 0.5) / s, (y as f32 + 0.5 + interp(tl, bl)) / s),
+                };
+                for &(a, b) in pairs {
+                    let ea = eid(a);
+                    let eb = eid(b);
+                    edge_pos.insert(ea, epos(a));
+                    edge_pos.insert(eb, epos(b));
+                    next_edge.insert(ea, eb);
+                }
+            }
+        }
+
+        let mut visited = std::collections::BTreeSet::new();
+        let mut raw_loops: Vec<Vec<(f32, f32)>> = Vec::new();
+        let keys: Vec<_> = next_edge.keys().copied().collect();
+        for start in keys {
+            if visited.contains(&start) {
+                continue;
+            }
+            let mut pts = Vec::new();
+            let mut cur = start;
+            while !visited.contains(&cur) {
+                visited.insert(cur);
+                if let Some(&p) = edge_pos.get(&cur) {
+                    pts.push(p);
+                }
+                match next_edge.get(&cur) {
+                    Some(&nxt) => cur = nxt,
+                    None => break,
+                }
+            }
+            if cur == start && pts.len() >= 4 {
+                raw_loops.push(simplify_closed_contour(&pts, 0.0005));
+            }
+        }
+
+        let centroid = |pts: &[(f32, f32)]| -> (f32, f32) {
+            let n = pts.len().max(1) as f32;
+            let (sx, sy) = pts.iter().fold((0.0f32, 0.0f32), |(ax, ay), &(x, y)| (ax + x, ay + y));
+            (sx / n, sy / n)
+        };
+        raw_loops.sort_by(|a, b| {
+            let (ax, ay) = centroid(a);
+            let (bx, by) = centroid(b);
+            let row_a = (ay * 5.0).round() as i32;
+            let row_b = (by * 5.0).round() as i32;
+            row_a.cmp(&row_b).then_with(|| ax.total_cmp(&bx))
+        });
+
+        // Distinct starting side and winding direction for each of the 8 D segments.
+        const STARTS: [(f32, f32, bool); 8] = [
+            (-1.0, 0.0, false),
+            (0.7, -0.7, true),
+            (0.7, 0.7, false),
+            (0.0, 1.0, false),
+            (0.0, -1.0, true),
+            (-0.8, 0.6, true),
+            (-0.7, -0.7, false),
+            (1.0, 0.0, true),
+        ];
+
+        raw_loops
+            .into_iter()
+            .enumerate()
+            .map(|(idx, mut pts)| {
+                let (cx, cy) = centroid(&pts);
+                let (dx, dy, reverse) = STARTS[idx % STARTS.len()];
+                let mut best_v = 0usize;
+                let mut best_vp = f32::NEG_INFINITY;
+                for (i, &(x, y)) in pts.iter().enumerate() {
+                    let p = (x - cx) * dx + (y - cy) * dy;
+                    if p > best_vp {
+                        best_vp = p;
+                        best_v = i;
+                    }
+                }
+                let mut best_e = None;
+                let mut best_ep = f32::NEG_INFINITY;
+                let n = pts.len();
+                for i in 0..n {
+                    let a = pts[i];
+                    let b = pts[(i + 1) % n];
+                    let mx = (a.0 + b.0) * 0.5;
+                    let my = (a.1 + b.1) * 0.5;
+                    let p = (mx - cx) * dx + (my - cy) * dy;
+                    if p > best_ep {
+                        best_ep = p;
+                        best_e = Some((i, (mx, my)));
+                    }
+                }
+                if let Some((edge_i, mid)) = best_e.filter(|_| best_ep >= best_vp - 0.002) {
+                    pts.insert(edge_i + 1, mid);
+                    pts.rotate_left(edge_i + 1);
+                } else {
+                    pts.rotate_left(best_v);
+                }
+                if reverse && pts.len() > 2 {
+                    pts[1..].reverse();
+                }
+                let mut lengths = Vec::with_capacity(pts.len() + 1);
+                lengths.push(0.0);
+                let mut total = 0.0f32;
+                for i in 0..pts.len() {
+                    let a = pts[i];
+                    let b = pts[(i + 1) % pts.len()];
+                    total += (b.0 - a.0).hypot(b.1 - a.1);
+                    lengths.push(total);
+                }
+                LetterContour { points: pts, lengths, perimeter: total }
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LetterContour {
+    pub points: Vec<(f32, f32)>,
+    pub lengths: Vec<f32>,
+    pub perimeter: f32,
+}
+
+fn perp_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let l2 = dx * dx + dy * dy;
+    if l2 <= 1e-12 {
+        return (p.0 - a.0).hypot(p.1 - a.1);
+    }
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0);
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
+fn rdp_open(pts: &[(f32, f32)], eps: f32, out: &mut Vec<(f32, f32)>) {
+    if pts.len() <= 2 {
+        out.extend_from_slice(pts);
+        return;
+    }
+    let first = pts[0];
+    let last = pts[pts.len() - 1];
+    let mut dmax = 0.0f32;
+    let mut split = 0usize;
+    for (i, &p) in pts.iter().enumerate().take(pts.len() - 1).skip(1) {
+        let d = perp_distance(p, first, last);
+        if d > dmax {
+            dmax = d;
+            split = i;
+        }
+    }
+    if dmax > eps {
+        rdp_open(&pts[..=split], eps, out);
+        out.pop();
+        rdp_open(&pts[split..], eps, out);
+    } else {
+        out.push(first);
+        out.push(last);
+    }
+}
+
+fn simplify_closed_contour(pts: &[(f32, f32)], eps: f32) -> Vec<(f32, f32)> {
+    if pts.len() < 4 {
+        return pts.to_vec();
+    }
+    let p0 = pts[0];
+    let mut i_far = 0usize;
+    let mut d_far = -1.0f32;
+    for (i, &p) in pts.iter().enumerate() {
+        let d = (p.0 - p0.0).powi(2) + (p.1 - p0.1).powi(2);
+        if d > d_far {
+            d_far = d;
+            i_far = i;
+        }
+    }
+    let p1 = pts[i_far];
+    let mut j_far = 0usize;
+    let mut d_far2 = -1.0f32;
+    for (i, &p) in pts.iter().enumerate() {
+        let d = (p.0 - p1.0).powi(2) + (p.1 - p1.1).powi(2);
+        if d > d_far2 {
+            d_far2 = d;
+            j_far = i;
+        }
+    }
+    let (a, b) = if i_far <= j_far { (i_far, j_far) } else { (j_far, i_far) };
+    if a == b {
+        return pts.to_vec();
+    }
+    let mut half1 = Vec::new();
+    rdp_open(&pts[a..=b], eps, &mut half1);
+    let mut second_src = Vec::with_capacity(pts.len() - b + a + 1);
+    second_src.extend_from_slice(&pts[b..]);
+    second_src.extend_from_slice(&pts[..=a]);
+    let mut half2 = Vec::new();
+    rdp_open(&second_src, eps, &mut half2);
+    half1.pop();
+    half2.pop();
+    half1.extend(half2);
+    half1
 }
 
 pub fn letter() -> &'static Letter {
@@ -402,6 +653,11 @@ pub fn letter() -> &'static Letter {
 pub fn letter_red() -> &'static image::Handle {
     static HANDLE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
     HANDLE.get_or_init(|| letter().tinted(ACCENT, ACCENT_DEEP))
+}
+
+pub fn letter_contours() -> &'static [LetterContour] {
+    static CONTOURS: std::sync::OnceLock<Vec<LetterContour>> = std::sync::OnceLock::new();
+    CONTOURS.get_or_init(|| letter().contours())
 }
 
 pub fn letter_winter() -> &'static image::Handle {

@@ -3553,18 +3553,26 @@ pub fn slider_style() -> impl Fn(&Theme, iced::widget::slider::Status) -> iced::
         let active = status != iced::widget::slider::Status::Active;
         let wt = theme::winter_t();
         let fill = if active {
-            theme::mix_color(Color::from_rgb8(255, 102, 115), theme::accent_hot(), wt)
+            theme::accent_hot()
         } else {
             theme::accent()
         };
-        let track = theme::mix_color(Color::from_rgb8(226, 219, 222), Color::from_rgb8(204, 224, 228), wt);
+        let track = if active {
+            theme::mix_color(Color::from_rgb8(66, 59, 68), Color::from_rgb8(44, 65, 76), wt)
+        } else {
+            theme::mix_color(Color::from_rgb8(50, 44, 52), Color::from_rgb8(33, 50, 60), wt)
+        };
+        let knob = if active { Color::WHITE } else { theme::live(INK) };
         style.rail.backgrounds = (dim(fill, alpha).into(), dim(track, alpha).into());
-        style.rail.width = 5.0;
-        style.rail.border = iced::Border { radius: 2.5.into(), ..iced::Border::default() };
-        style.handle.shape = iced::widget::slider::HandleShape::Circle { radius: if active { 8.0 } else { 7.0 } };
-        style.handle.background = dim(fill, alpha).into();
-        style.handle.border_width = 0.0;
-        style.handle.border_color = Color::TRANSPARENT;
+        style.rail.width = if active { 6.0 } else { 5.0 };
+        style.rail.border = iced::Border { radius: 3.0.into(), ..iced::Border::default() };
+        style.handle.shape = iced::widget::slider::HandleShape::Rectangle {
+            width: if active { 12 } else { 10 },
+            border_radius: 5.0.into(),
+        };
+        style.handle.background = dim(knob, alpha).into();
+        style.handle.border_width = 1.5;
+        style.handle.border_color = dim(theme::ground(), 0.55 * alpha);
         style
     }
 }

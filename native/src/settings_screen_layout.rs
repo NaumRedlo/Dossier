@@ -115,15 +115,79 @@ impl Page {
 }
 
 const INK: Color = theme::INK;
-const RED: Color = theme::ACCENT;
-const HOT: Color = theme::ACCENT_HOT;
-const ITEM: Color = Color::from_rgb8(33, 30, 34);
-const ITEM_HOVER: Color = Color::from_rgb8(51, 45, 50);
-const SOFT: Color = Color::from_rgb8(188, 168, 169);
-const PAPER: Color = Color::from_rgb8(13, 9, 14);
-const LINE: Color = Color::from_rgb8(28, 22, 28);
-const CARD_EDGE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.055);
 type El<'a> = Element<'a, Message>;
+
+fn red() -> Color {
+    theme::accent()
+}
+
+fn hot() -> Color {
+    theme::accent_hot()
+}
+
+fn soft() -> Color {
+    theme::mix_color(
+        Color::from_rgb8(182, 165, 168),
+        Color::from_rgb8(152, 184, 194),
+        theme::winter_t(),
+    )
+}
+
+fn heading_ink() -> Color {
+    theme::mix_color(
+        Color::from_rgb8(168, 148, 154),
+        Color::from_rgb8(142, 180, 194),
+        theme::winter_t(),
+    )
+}
+
+fn item() -> Color {
+    theme::mix_color(
+        Color::from_rgb8(33, 29, 34),
+        Color::from_rgb8(21, 35, 43),
+        theme::winter_t(),
+    )
+}
+
+fn item_hover() -> Color {
+    theme::mix_color(
+        Color::from_rgb8(50, 44, 51),
+        Color::from_rgb8(31, 50, 61),
+        theme::winter_t(),
+    )
+}
+
+fn paper() -> Color {
+    theme::mix_color(
+        Color::from_rgb8(14, 10, 15),
+        Color::from_rgb8(11, 19, 25),
+        theme::winter_t(),
+    )
+}
+
+fn preview_well() -> Color {
+    theme::mix_color(
+        Color::from_rgb8(14, 14, 18),
+        Color::from_rgb8(9, 16, 22),
+        theme::winter_t(),
+    )
+}
+
+fn line() -> Color {
+    theme::mix_color(
+        Color::from_rgba(1.0, 1.0, 1.0, 0.022),
+        Color::from_rgba(0.74, 0.94, 0.98, 0.030),
+        theme::winter_t(),
+    )
+}
+
+fn card_edge() -> Color {
+    theme::mix_color(
+        Color::from_rgba(1.0, 1.0, 1.0, 0.035),
+        Color::from_rgba(0.68, 0.92, 0.97, 0.050),
+        theme::winter_t(),
+    )
+}
 
 fn surface(c: Color, r: f32) -> iced::widget::container::Style {
     iced::widget::container::Style {
@@ -135,9 +199,9 @@ fn surface(c: Color, r: f32) -> iced::widget::container::Style {
 
 fn card_surface(r: f32) -> iced::widget::container::Style {
     iced::widget::container::Style {
-        background: Some(PAPER.into()),
+        background: Some(paper().into()),
         border: Border {
-            color: CARD_EDGE,
+            color: card_edge(),
             width: 1.0,
             radius: r.into(),
         },
@@ -154,17 +218,28 @@ pub(super) fn label<'a>(s: impl Into<String>, size: f32, ink: Color) -> El<'a> {
         .into()
 }
 
+fn panel_heading<'a>(title: String) -> El<'a> {
+    text(title)
+        .size(13.5)
+        .color(ui::faded(heading_ink()))
+        .font(theme::SANS_SEMI)
+        .wrapping(text::Wrapping::None)
+        .into()
+}
+
 fn note<'a>(s: String) -> El<'a> {
     text(s)
-        .size(13.5)
-        .color(ui::faded(SOFT))
+        .size(13.0)
+        .line_height(1.32)
+        .color(ui::faded(soft()))
         .font(theme::SANS)
         .into()
 }
 
 fn small_note<'a>(s: String, colour: Color) -> El<'a> {
     text(s)
-        .size(13.5)
+        .size(13.0)
+        .line_height(1.32)
         .color(ui::faded(colour))
         .font(theme::SANS)
         .into()
@@ -176,9 +251,9 @@ pub(super) fn action<'a>(content: impl Into<El<'a>>, msg: Message) -> El<'a> {
         .style(ui::button_faded(|_, status| button::Style {
             background: Some(
                 if status == button::Status::Hovered {
-                    ITEM_HOVER
+                    item_hover()
                 } else {
-                    ITEM
+                    item()
                 }
                 .into(),
             ),
@@ -196,9 +271,9 @@ fn accent_action<'a>(text_label: String, msg: Message) -> El<'a> {
         .style(ui::button_faded(|_, status| button::Style {
             background: Some(
                 if status == button::Status::Hovered {
-                    theme::CONTROL_FILL_HOVER
+                    theme::control_fill_hover()
                 } else {
-                    theme::CONTROL_FILL
+                    theme::control_fill()
                 }
                 .into(),
             ),
@@ -211,28 +286,28 @@ fn accent_action<'a>(text_label: String, msg: Message) -> El<'a> {
 }
 
 fn chip_button<'a>(words: String, press: Message, danger: bool) -> El<'a> {
-    action(label(words, 14.0, if danger { HOT } else { INK }), press)
+    action(label(words, 14.0, if danger { hot() } else { INK }), press)
 }
 
 fn option_row<'a>(inside: impl Into<El<'a>>, active: f32, h: f32, msg: Message) -> El<'a> {
-    let line = container(Space::new())
+    let line_bar = container(Space::new())
         .width(3)
         .height(h - 14.)
-        .style(ui::box_faded(move |_| surface(ui::dim(RED, active), 2.)));
+        .style(ui::box_faded(move |_| surface(ui::dim(red(), active), 2.)));
     let body = container(inside)
         .padding([0, 8])
         .height(Length::Fill)
         .align_y(iced::Center)
         .width(Length::Fill);
-    button(row![Space::new().width(5), line, body].align_y(iced::Center).height(h))
+    button(row![Space::new().width(5), line_bar, body].align_y(iced::Center).height(h))
         .width(Length::Fill)
         .padding(0)
         .style(ui::button_faded(move |_, status| button::Style {
             background: Some(
                 if active > 0. {
-                    ui::dim(theme::ACCENT_TINT, active)
+                    theme::accent_alpha(0.14 * active)
                 } else if status == button::Status::Hovered {
-                    ITEM
+                    item()
                 } else {
                     Color::TRANSPARENT
                 }
@@ -250,7 +325,7 @@ fn divider<'a>() -> El<'a> {
     container(Space::new())
         .height(1)
         .width(Length::Fill)
-        .style(ui::box_faded(|_| surface(LINE, 0.)))
+        .style(ui::box_faded(|_| surface(line(), 0.)))
         .into()
 }
 
@@ -264,13 +339,13 @@ fn block<'a>(title: String, rows: Vec<El<'a>>) -> El<'a> {
 
 fn block_header<'a>(title: String, trailing: Option<El<'a>>, rows: Vec<El<'a>>) -> El<'a> {
     let header: El<'a> = match trailing {
-        Some(right) => row![label(title, 17.5, INK), ui::grow(), right]
+        Some(right) => row![panel_heading(title), ui::grow(), right]
             .align_y(iced::Center)
             .spacing(12)
             .into(),
-        None => label(title, 17.5, INK),
+        None => panel_heading(title),
     };
-    let mut list = column![header, Space::new().height(10)];
+    let mut list = column![header, Space::new().height(8)];
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
             list = list.push(divider());
@@ -281,7 +356,7 @@ fn block_header<'a>(title: String, trailing: Option<El<'a>>, rows: Vec<El<'a>>) 
         .padding(Padding {
             left: 24.,
             right: 24.,
-            top: 20.,
+            top: 18.,
             bottom: 14.,
         })
         .width(Length::Fill)
@@ -298,7 +373,7 @@ fn query_hits(g: &Ground<'_>, name: &str, detail: Option<&str>) -> bool {
 }
 
 fn highlight_title(name: String, matched: bool) -> iced::widget::Text<'static> {
-    let color = if matched { HOT } else { INK };
+    let color = if matched { hot() } else { INK };
     text(name)
         .size(15)
         .font(theme::SANS_SEMI)
@@ -307,7 +382,7 @@ fn highlight_title(name: String, matched: bool) -> iced::widget::Text<'static> {
 
 fn setting_inner<'a>(matched: bool, name: String, detail: Option<String>, control: El<'a>) -> El<'a> {
     let mut copy = column![highlight_title(name, matched)]
-        .spacing(3)
+        .spacing(4)
         .width(Length::Fill);
     if let Some(detail) = detail {
         if !detail.is_empty() {
@@ -315,21 +390,21 @@ fn setting_inner<'a>(matched: bool, name: String, detail: Option<String>, contro
         }
     }
     let body = container(copy).padding(Padding {
-        top: 8.,
+        top: 9.,
         right: 12.,
-        bottom: 8.,
+        bottom: 9.,
         left: 0.,
     });
-    let mut line = row![Space::new().height(52)];
+    let mut row_line = row![Space::new().height(52)];
     if matched {
-        line = line.push(
+        row_line = row_line.push(
             container(Space::new())
                 .width(3)
                 .height(26)
-                .style(ui::box_faded(|_| surface(RED, 2.))),
+                .style(ui::box_faded(|_| surface(red(), 2.))),
         ).push(Space::new().width(10));
     }
-    line.push(body)
+    row_line.push(body)
         .push(control)
         .width(Length::Fill)
         .align_y(iced::Center)
@@ -386,26 +461,26 @@ fn tagged_switch_setting<'a>(
     if let Some(tag) = badge {
         head = head.push(ui::tag(tag));
     }
-    let mut copy = column![head].spacing(3).width(Length::Fill);
+    let mut copy = column![head].spacing(4).width(Length::Fill);
     if let Some(detail) = detail.filter(|d| !d.is_empty()) {
         copy = copy.push(note(detail));
     }
     let body = container(copy).padding(Padding {
-        top: 8.,
+        top: 9.,
         right: 12.,
-        bottom: 8.,
+        bottom: 9.,
         left: 0.,
     });
-    let mut line = row![Space::new().height(52)];
+    let mut row_line = row![Space::new().height(52)];
     if matched {
-        line = line.push(
+        row_line = row_line.push(
             container(Space::new())
                 .width(3)
                 .height(26)
-                .style(ui::box_faded(|_| surface(RED, 2.))),
+                .style(ui::box_faded(|_| surface(red(), 2.))),
         ).push(Space::new().width(10));
     }
-    let row = line
+    let row = row_line
         .push(body)
         .push(switch(g, id, on, None))
         .width(Length::Fill)
@@ -449,7 +524,7 @@ fn compact_switch<'a>(g: &Ground<'a>, id: &str, name: String, on: bool, msg: Mes
         text(name)
             .size(14.5)
             .font(theme::SANS_SEMI)
-            .color(ui::faded(if matched { HOT } else { INK }))
+            .color(ui::faded(if matched { hot() } else { INK }))
             .width(Length::Fill),
         switch(g, id, on, None),
     ]
@@ -500,10 +575,22 @@ pub(super) fn dropdown<'a>(
 }
 
 fn fixed<'a>(s: &'static str) -> El<'a> {
-    container(label(s, 14.5, SOFT))
+    container(label(s, 14.0, soft()))
         .padding([8, 12])
-        .style(ui::box_faded(|_| surface(ITEM, 8.)))
+        .style(ui::box_faded(|_| surface(item(), 8.)))
         .into()
+}
+
+fn slider_readout<'a>(value: String, ink: Color, width: f32) -> El<'a> {
+    container(
+        text(value)
+            .size(13.5)
+            .color(ui::faded(ink))
+            .font(theme::MONO_BOLD)
+            .wrapping(text::Wrapping::None),
+    )
+    .align_right(width)
+    .into()
 }
 
 fn slider_row_inner<'a>(
@@ -520,12 +607,12 @@ fn slider_row_inner<'a>(
         .width(156)
         .height(20)
         .style(ui::slider_style());
-    let readout = container(label(value, 14.5, INK)).align_right(58);
+    let readout = slider_readout(value, INK, 60.);
     setting_inner(
         matched,
         name,
         detail,
-        row![bar, readout].spacing(8).align_y(iced::Center).into(),
+        row![bar, readout].spacing(10).align_y(iced::Center).into(),
     )
 }
 
@@ -588,7 +675,7 @@ pub(super) fn scale_row<'a>(g: &Ground<'a>) -> El<'a> {
         bar
     };
     let readout_text = if auto {
-        format!("{} · {scale}%", w.t("pref-auto"))
+        format!("{} ({scale}%)", w.t("pref-auto"))
     } else {
         format!("{scale}%")
     };
@@ -601,9 +688,9 @@ pub(super) fn scale_row<'a>(g: &Ground<'a>) -> El<'a> {
         detail,
         row![
             bar,
-            container(label(readout_text, 14.5, if auto { SOFT } else { INK })).align_right(92)
+            slider_readout(readout_text, if auto { soft() } else { INK }, 96.),
         ]
-        .spacing(8)
+        .spacing(10)
         .align_y(iced::Center)
         .into(),
     )
@@ -638,20 +725,32 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
         190.,
         |i| Message::Startup(i as u8),
     );
-    let channel = dropdown(
-        g,
-        "channel",
-        vec![w.t("pref-stable"), w.t("pref-test")],
-        usize::from(s.preview_updates),
-        150.,
-        |i| Message::PreviewUpdates(i == 1),
-    );
     let autostart_control: El<'a> = match g.autostart {
         Some(on) => switch(g, "autostart", on, Some(Message::Autostart(!on))),
         None => ui::tip(
             switch(g, "autostart", false, None),
             w.t("pref-autorun-info"),
         ),
+    };
+    let tray_row: El<'a> = if g.tray {
+        switch_setting(
+            g,
+            "close-to-tray",
+            w.t("pref-tray"),
+            Some(w.t("pref-tray-note")),
+            s.close_to_tray,
+            Some(Message::CloseToTray(!s.close_to_tray)),
+        )
+    } else {
+        q_setting(
+            g,
+            w.t("pref-tray"),
+            Some(w.t("pref-tray-note")),
+            ui::tip(
+                switch(g, "close-to-tray", false, None),
+                w.t("pref-autorun-info"),
+            ),
+        )
     };
     column![
         block(
@@ -674,14 +773,7 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
             w.t("pref-behavior"),
             vec![
                 q_setting(g, w.t("pref-autorun"), None, autostart_control),
-                switch_setting(
-                    g,
-                    "close-to-tray",
-                    w.t("pref-tray"),
-                    Some(w.t("pref-tray-note")),
-                    s.close_to_tray,
-                    g.tray.then_some(Message::CloseToTray(!s.close_to_tray)),
-                ),
+                tray_row,
                 switch_setting(
                     g,
                     "pause",
@@ -692,29 +784,115 @@ fn general<'a>(g: &Ground<'a>) -> El<'a> {
                 ),
             ],
         ),
-        block(
-            w.t("builds"),
-            vec![
-                q_setting(g, w.t("pref-channel"), None, channel),
-                switch_setting(
-                    g,
-                    "quiet-updates",
-                    w.t("quiet-updates"),
-                    None,
-                    s.quiet_updates,
-                    Some(Message::QuietUpdates(!s.quiet_updates)),
-                ),
-            ],
-        ),
     ]
     .spacing(16)
     .into()
+}
+
+fn theme_card<'a>(
+    title: String,
+    subtitle: String,
+    selected: bool,
+    matched: bool,
+    swatch_bg: Color,
+    swatch_accent: Color,
+    swatch_line: Color,
+    msg: Message,
+) -> El<'a> {
+    let preview = container(
+        column![
+            container(Space::new().height(4).width(44))
+                .style(ui::box_faded(move |_| surface(swatch_accent, 2.))),
+            container(Space::new().height(4).width(82))
+                .style(ui::box_faded(move |_| surface(swatch_line, 2.))),
+        ]
+        .spacing(6),
+    )
+    .padding([10, 12])
+    .width(Length::Fill)
+    .style(ui::box_faded(move |_| iced::widget::container::Style {
+        background: Some(swatch_bg.into()),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }));
+    let mut head = row![
+        label(title, 15.0, if matched { hot() } else { INK }),
+        ui::grow(),
+    ]
+    .align_y(iced::Center);
+    if selected {
+        head = head.push(glyph(Icon::Check, 15., hot()));
+    }
+    let inside = column![preview, head, note(subtitle)].spacing(8);
+    button(inside)
+        .padding(12)
+        .width(Length::FillPortion(1))
+        .style(ui::button_faded(move |_, status| button::Style {
+            background: Some(
+                if selected {
+                    theme::accent_alpha(0.12)
+                } else if status == button::Status::Hovered {
+                    item_hover()
+                } else {
+                    item()
+                }
+                .into(),
+            ),
+            border: Border {
+                color: if selected {
+                    red()
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                },
+                width: if selected { 1.5 } else { 1.0 },
+                radius: 10.0.into(),
+            },
+            text_color: INK,
+            ..Default::default()
+        }))
+        .on_press(msg)
+        .into()
 }
 
 fn appearance<'a>(g: &Ground<'a>) -> El<'a> {
     let w = g.words;
     let s = g.settings;
     let held = g.subscribed;
+    let classic_title = w.t("pref-theme-classic");
+    let classic_note = w.t("pref-theme-classic-note");
+    let winter_title = w.t("pref-theme-winter");
+    let winter_note = w.t("pref-theme-winter-short");
+    let theme_picker = container(
+        row![
+            theme_card(
+                classic_title.clone(),
+                classic_note.clone(),
+                !s.winter_theme,
+                query_hits(g, &classic_title, Some(&classic_note)),
+                Color::from_rgb8(21, 13, 21),
+                Color::from_rgb8(0xe6, 0x3a, 0x46),
+                Color::from_rgba(0.95, 0.90, 0.91, 0.32),
+                Message::WinterTheme(false),
+            ),
+            theme_card(
+                winter_title.clone(),
+                winter_note.clone(),
+                s.winter_theme,
+                query_hits(g, &winter_title, Some(&winter_note)),
+                Color::from_rgb8(11, 22, 30),
+                Color::from_rgb8(0x3c, 0xd6, 0xd0),
+                Color::from_rgba(0.76, 0.95, 0.98, 0.34),
+                Message::WinterTheme(true),
+            ),
+        ]
+        .spacing(12)
+        .width(Length::Fill),
+    )
+    .padding([6, 0]);
     let mut replay_rows = vec![if held {
         tagged_switch_setting(
             g,
@@ -726,7 +904,8 @@ fn appearance<'a>(g: &Ground<'a>) -> El<'a> {
             Some(Message::MapBackdrop(!s.map_backdrop)),
         )
     } else {
-        setting(
+        q_setting(
+            g,
             w.t("map-backdrop"),
             Some(w.t("map-backdrop-note")),
             accent_action(w.t("subscribe-now"), Message::Subscribe),
@@ -749,17 +928,7 @@ fn appearance<'a>(g: &Ground<'a>) -> El<'a> {
         Some(Message::AutoFlip(!s.auto_flip)),
     ));
     let mut blocks = vec![
-        block(
-            w.t("pref-theme"),
-            vec![switch_setting(
-                g,
-                "winter-theme",
-                w.t("pref-winter-theme"),
-                Some(w.t("pref-winter-theme-note")),
-                s.winter_theme,
-                Some(Message::WinterTheme(!s.winter_theme)),
-            )],
-        ),
+        block(w.t("pref-theme"), vec![theme_picker.into()]),
         block(w.t("replays"), replay_rows),
         block(
             w.t("pref-behavior"),
@@ -784,7 +953,7 @@ fn appearance<'a>(g: &Ground<'a>) -> El<'a> {
         ),
     ];
     if let Some(badge) = g.badge {
-        let mut seen = row![label(w.t("badge-seen"), 14.5, SOFT)]
+        let mut seen = row![label(w.t("badge-seen"), 14.5, soft())]
             .spacing(8)
             .align_y(iced::Center);
         if badge.show_badge {
@@ -879,7 +1048,7 @@ fn account_page<'a>(g: &Ground<'a>) -> El<'a> {
     let apart = g.account.is_some_and(|me| !me.telegram);
     let under = match g.account {
         Some(_) if apart => w.t("account-osu"),
-        Some(me) if !me.username.is_empty() => format!("@{}  ·  ID {}", me.username, me.telegram_id),
+        Some(me) if !me.username.is_empty() => format!("@{}   ID {}", me.username, me.telegram_id),
         Some(me) => format!("ID {}", me.telegram_id),
         None => s.linked_as.clone(),
     };
@@ -898,9 +1067,9 @@ fn account_page<'a>(g: &Ground<'a>) -> El<'a> {
             label(name, 16.0, INK),
             text(under)
                 .font(theme::MONO)
-                .size(13.5)
+                .size(13.0)
                 .wrapping(text::Wrapping::None)
-                .color(ui::faded(SOFT)),
+                .color(ui::faded(soft())),
         ]
         .spacing(2),
     ]
@@ -937,11 +1106,16 @@ fn account_page<'a>(g: &Ground<'a>) -> El<'a> {
 
     let link = &g.link;
     let moment = |at: i64| format!("{} {}", w.day(at, g.now_unix), w.clock(at));
-    let mut link_rows = vec![setting(
-        w.t("link-answered"),
-        None,
-        label(link.answered.map_or_else(|| w.t("link-never"), moment), 14.5, INK),
-    )];
+    let mut device_rows = vec![
+        container(row![device_who, ui::grow(), device_input].align_y(iced::Center))
+            .padding([8, 0])
+            .into(),
+        setting(
+            w.t("link-answered"),
+            None,
+            label(link.answered.map_or_else(|| w.t("link-never"), moment), 14.0, INK),
+        ),
+    ];
     if let Some((at, refused)) = &link.refused {
         let kind = match refused {
             crate::bot::Refused::Network(_) => w.t("link-fault-network"),
@@ -951,16 +1125,16 @@ fn account_page<'a>(g: &Ground<'a>) -> El<'a> {
             }
             crate::bot::Refused::NotThere => w.t("link-fault-gone"),
         };
-        link_rows.push(setting(
+        device_rows.push(setting(
             w.t("link-refused"),
             Some(moment(*at)),
-            label(kind, 14.5, HOT),
+            label(kind, 14.0, hot()),
         ));
     }
-    link_rows.push(setting(
+    device_rows.push(setting(
         w.t("link-retries"),
         None,
-        label(link.retries.to_string(), 14.5, INK),
+        label(link.retries.to_string(), 14.0, INK),
     ));
 
     column![
@@ -970,16 +1144,10 @@ fn account_page<'a>(g: &Ground<'a>) -> El<'a> {
                 .padding([8, 0])
                 .into()],
         ),
-        block(
-            w.t("device-tile"),
-            vec![container(row![device_who, ui::grow(), device_input].align_y(iced::Center))
-                .padding([8, 0])
-                .into()],
-        ),
         block_header(
             w.t("this-device"),
             Some(chip_button(w.t("unlink"), Message::Unlink, true)),
-            link_rows,
+            device_rows,
         ),
     ]
     .spacing(16)
@@ -999,7 +1167,7 @@ fn game_page<'a>(g: &Ground<'a>) -> El<'a> {
         let mut under = match (source.replay_count, source.maps) {
             (replays, Some(maps)) if maps > 0 => {
                 format!(
-                    "{}  ·  {}",
+                    "{}, {}",
                     w.count("replays-count", replays),
                     w.count("maps-count", maps)
                 )
@@ -1007,7 +1175,7 @@ fn game_page<'a>(g: &Ground<'a>) -> El<'a> {
             (replays, _) => w.count("replays-count", replays),
         };
         if source.scores > 0 {
-            under = format!("{under}  ·  {}", w.count("scores-count", source.scores));
+            under = format!("{under}, {}", w.count("scores-count", source.scores));
         }
         let shared = source.is_shared();
         let witnessed = source.is_witnessed();
@@ -1279,7 +1447,7 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
         .spacing(10)
         .align_y(iced::Center);
         let line = if on {
-            line.push(glyph(Icon::Check, 16., HOT))
+            line.push(glyph(Icon::Check, 16., hot()))
         } else {
             line
         };
@@ -1375,7 +1543,7 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
                 .spacing(10)
                 .align_y(iced::Center);
                 let line = if on {
-                    line.push(glyph(Icon::Check, 16., HOT))
+                    line.push(glyph(Icon::Check, 16., hot()))
                 } else {
                     line
                 };
@@ -1403,7 +1571,7 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
             let disc = ui::mark(" ", on, k, 28.0);
             let face = iced::widget::stack![
                 disc,
-                container(glyph(icon, 15.0, if on { Color::WHITE } else { SOFT })).center(28.0),
+                container(glyph(icon, 15.0, if on { Color::WHITE } else { soft() })).center(28.0),
             ]
             .width(28.0)
             .height(28.0);
@@ -1419,7 +1587,7 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
             .spacing(10)
             .align_y(iced::Center);
             let line = if on {
-                line.push(glyph(Icon::Check, 16., HOT))
+                line.push(glyph(Icon::Check, 16., hot()))
             } else {
                 line
             };
@@ -1455,7 +1623,7 @@ fn integration_badge<'a>(service: ui::Service, connected: bool) -> El<'a> {
             Color::from_rgba(0.165, 0.671, 0.933, 0.14),
             Color::from_rgb(0.26, 0.73, 0.96),
         ),
-        (_, false) => (ITEM, SOFT),
+        (_, false) => (item(), soft()),
     };
     container(ui::service_mark(service, 23.0, ink))
         .center(36.0)
@@ -1540,7 +1708,7 @@ fn services_block<'a>(g: &Ground<'a>) -> El<'a> {
         w.t("link-telegram-how")
     };
     let tg_action: El<'a> = if !signed_in {
-        label(w.t("integration-after-sign-in"), 13.5, SOFT)
+        label(w.t("integration-after-sign-in"), 13.5, soft())
     } else if tg_checking {
         ui::turning(16.0)
     } else if tg_linked {
@@ -1621,9 +1789,9 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
                 &[("n", w.lang().group(u64::from(seen.written)))],
             ));
         }
-        let detail = (!meta.is_empty()).then(|| meta.join("  ·  "));
+        let detail = (!meta.is_empty()).then(|| meta.join(", "));
         let status_colour = if matches!(seen.status, Status::Unavailable | Status::LaunchFailed(_)) {
-            HOT
+            hot()
         } else {
             INK
         };
@@ -1638,7 +1806,7 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
             status_col = status_col.push(note(d));
         }
         if seen.untold {
-            status_col = status_col.push(small_note(w.t("witness-untold"), HOT));
+            status_col = status_col.push(small_note(w.t("witness-untold"), hot()));
         }
         witness_rows.push(
             container(status_col)
@@ -1695,7 +1863,7 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
         } else {
             "overlay-waiting"
         });
-        format!("{state_text}  ·  {}", w.t("overlay-keys"))
+        format!("{state_text} ({})", w.t("overlay-keys"))
     } else {
         w.t("overlay-keys")
     };
@@ -1716,12 +1884,33 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
         ("profile", "overlay-show-profile", s.overlay_profile),
         ("duel", "overlay-show-duel", s.overlay_duel),
     ];
+    let overlay_active = running && s.witness_overlay;
     let overlay_toggles: Vec<El<'a>> = shows
         .into_iter()
         .map(|(key, words, on)| {
             compact_switch(g, words, w.t(words), on, Message::OverlayShows(key, !on))
         })
         .collect();
+    let scale_control = q_slider(
+        g,
+        w.t("overlay-scale"),
+        None,
+        format!("{scale} %"),
+        at(scale, &scales),
+        scales.len().saturating_sub(1),
+        Message::OverlayScale,
+    );
+    let scale_row_el = if overlay_active {
+        scale_control
+    } else {
+        ui::inert(ui::fading(0.45, || scale_control), true)
+    };
+    let parts_block = block(w.t("pref-overlay-parts"), grid_switches(overlay_toggles));
+    let parts_block = if overlay_active {
+        parts_block
+    } else {
+        ui::inert(ui::fading(0.45, || parts_block), true)
+    };
 
     column![
         services_block(g),
@@ -1738,18 +1927,10 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
                     s.witness_overlay,
                     running.then_some(Message::WitnessOverlay(!s.witness_overlay)),
                 ),
-                q_slider(
-                    g,
-                    w.t("overlay-scale"),
-                    None,
-                    format!("{scale} %"),
-                    at(scale, &scales),
-                    scales.len().saturating_sub(1),
-                    Message::OverlayScale,
-                ),
+                scale_row_el,
             ],
         ),
-        block(w.t("pref-overlay-parts"), grid_switches(overlay_toggles)),
+        parts_block,
     ]
     .spacing(16)
     .into()
@@ -1765,7 +1946,7 @@ fn worker_history<'a>(g: &Ground<'a>) -> El<'a> {
     let page = log.page.min(pages.saturating_sub(1));
     let mut body = column![
         row![
-            label(w.t("worker-history"), 18., INK),
+            panel_heading(w.t("worker-history")),
             ui::grow(),
             deed(w.t("worker-history-all"), Message::WorkerHistory(false, 0), !only),
             deed(w.t("worker-history-returns"), Message::WorkerHistory(true, 0), only),
@@ -1780,14 +1961,14 @@ fn worker_history<'a>(g: &Ground<'a>) -> El<'a> {
     }
     for (index, entry) in log.entries.iter().enumerate().filter(|(_, entry)| !only || entry.reason.is_some()).skip(page * PER_PAGE).take(PER_PAGE) {
         let (status, colour) = if entry.reason.is_some() {
-            ("worker-handed-back", HOT)
+            ("worker-handed-back", hot())
         } else {
             ("worker-delivered", theme::HIT_100)
         };
         let mut line = row![
             label(w.t(status), 14., colour),
             ui::grow(),
-            ui::mono_small(entry.time.clone(), SOFT),
+            ui::mono_small(entry.time.clone(), soft()),
         ].align_y(iced::Center).spacing(10);
         if let Some(s) = entry.seconds {
             line = line.push(ui::mono_small(format!("{}:{:02}", s / 60, s % 60), INK));
@@ -1796,19 +1977,19 @@ fn worker_history<'a>(g: &Ground<'a>) -> El<'a> {
         if !entry.phases.is_empty() {
             line = line.push(details_button(w, expanded, Some(index)));
         }
-        let mut item = column![
+        let mut item_col = column![
             line,
             text(entry.title.clone()).font(theme::SANS_SEMI).size(15).color(ui::faded(INK)),
         ].spacing(5);
         if let Some(reason) = &entry.reason {
             let why = if reason == crate::worker::CLAIM_LOST { w.t("worker-claim-lost") } else { reason.clone() };
-            item = item.push(note(format!("{} · {why}", w.t(&entry.stage))));
+            item_col = item_col.push(note(format!("{}: {why}", w.t(&entry.stage))));
         }
         if expanded && !entry.phases.is_empty() {
-            item = item.push(cycle(w, &entry.phases, false, entry.reason.is_some()));
+            item_col = item_col.push(cycle(w, &entry.phases, false, entry.reason.is_some()));
         }
-        body = body.push(container(item).width(Length::Fill).padding([12, 14])
-            .style(ui::box_faded(|_| surface(ITEM, 9.))));
+        body = body.push(container(item_col).width(Length::Fill).padding([12, 14])
+            .style(ui::box_faded(|_| surface(item(), 9.))));
     }
     if pages > 1 {
         let mut nav = row![].spacing(10).align_y(iced::Center);
@@ -1840,7 +2021,7 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
                 .push(ui::grow())
                 .push(ui::mono_small(
                     w.with("worker-fps", &[("n", format!("{}", fps.round() as u64))]),
-                    SOFT,
+                    soft(),
                 ));
         }
     }
@@ -1873,28 +2054,25 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
             ]);
         }
         if let Some(left) = left {
-            active = active.push(ui::mono_small(left, SOFT));
+            active = active.push(ui::mono_small(left, soft()));
         }
         status_block = status_block.push(active);
         if g.worker_journal.expanded {
             status_block = status_block.push(cycle(w, &g.worker_journal.phases, true, false));
         }
     }
-    status_block = status_block.push(ui::mono_small(
-        format!(
-            "{} {}  ·  {} {}",
-            w.t("worker-delivered"),
-            g.worker_done,
-            w.t("worker-handed-back"),
-            g.worker_back
-        ),
-        SOFT,
-    ));
+    status_block = status_block.push(
+        row![
+            ui::mono_small(format!("{} {}", w.t("worker-delivered"), g.worker_done), soft()),
+            ui::mono_small(format!("{} {}", w.t("worker-handed-back"), g.worker_back), soft()),
+        ]
+        .spacing(16),
+    );
     if s.token.is_empty() {
-        status_block = status_block.push(small_note(w.t("worker-not-paired"), HOT));
+        status_block = status_block.push(small_note(w.t("worker-not-paired"), hot()));
     }
     if !g.ffmpeg_found {
-        status_block = status_block.push(small_note(w.t("worker-no-ffmpeg"), HOT));
+        status_block = status_block.push(small_note(w.t("worker-no-ffmpeg"), hot()));
     }
     match g.worker_last {
         Some(W::Delivered { title }) => {
@@ -1906,7 +2084,7 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
         Some(W::HandedBack { title, reason }) => {
             let why = if reason == crate::worker::CLAIM_LOST { w.t("worker-claim-lost") } else { ui::shortened(reason.clone(), 300) };
             status_block = status_block.push(small_note(
-                w.with("worker-last-back", &[("title", title.clone()), ("reason", why)]), HOT,
+                w.with("worker-last-back", &[("title", title.clone()), ("reason", why)]), hot(),
             ));
         }
         _ => {}
@@ -1956,7 +2134,7 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
     if !s.token.is_empty() {
         let waiting = g.farm.map_or(0, |farm| farm.waiting);
         let workers = g.farm.map(|farm| farm.workers.clone()).unwrap_or_default();
-        let queue = label(w.with("farm-waiting", &[("n", waiting.to_string())]), 14.5, SOFT);
+        let queue = label(w.with("farm-waiting", &[("n", waiting.to_string())]), 14.0, soft());
         let mut farm_rows = Vec::new();
         if workers.is_empty() {
             farm_rows.push(container(note(w.t("farm-nobody"))).padding([8, 0]).into());
@@ -1965,14 +2143,14 @@ fn worker_page<'a>(g: &Ground<'a>) -> El<'a> {
                 let (said, colour) = match worker.state.as_str() {
                     "rendering" => (w.t("farm-rendering"), theme::GRADE_S),
                     "ready" => (w.t("farm-ready"), theme::HIT_100),
-                    _ => (w.t("farm-resting"), SOFT),
+                    _ => (w.t("farm-resting"), soft()),
                 };
                 farm_rows.push(setting(
                     worker.name,
                     worker.mine.then(|| w.t("farm-this")),
                     column![
                         label(said, 14.0, colour),
-                        label(format!("{}: {}", w.t("worker-delivered"), worker.delivered), 13.0, SOFT),
+                        label(format!("{}: {}", w.t("worker-delivered"), worker.delivered), 13.0, soft()),
                     ]
                     .spacing(3)
                     .align_x(iced::Right)
@@ -1995,11 +2173,11 @@ fn storage_page<'a>(g: &Ground<'a>) -> El<'a> {
         .data
         .saturating_sub(store.videos + store.skins + store.maps + store.cache);
     let parts = [
-        ("storage-videos", store.videos, theme::ACCENT),
+        ("storage-videos", store.videos, red()),
         ("storage-skins", store.skins, theme::GRADE_C),
         ("storage-maps", store.maps, theme::HIT_300),
         ("storage-cache", store.cache, theme::GRADE_S),
-        ("storage-rest", rest, SOFT),
+        ("storage-rest", rest, soft()),
     ];
     let total = parts.iter().map(|part| part.1).sum::<u64>().max(1);
     let mut bar = row![].spacing(2).height(8.0).width(Length::Fill);
@@ -2053,7 +2231,7 @@ fn storage_page<'a>(g: &Ground<'a>) -> El<'a> {
                 swatch,
                 label(w.t(key), 15., INK),
                 ui::grow(),
-                label(w.mb(size), 14.5, SOFT),
+                label(w.mb(size), 14.0, soft()),
             ]
             .spacing(10)
             .height(44)
@@ -2071,7 +2249,7 @@ fn storage_page<'a>(g: &Ground<'a>) -> El<'a> {
         setting(
             w.t("maps-and-cache"),
             Some(format!(
-                "{}  ·  {}  ·  {} {}",
+                "{} ({}), {} {}",
                 g.maps,
                 w.mb(g.maps_size),
                 w.t("cache"),
@@ -2086,7 +2264,7 @@ fn storage_page<'a>(g: &Ground<'a>) -> El<'a> {
         ),
         setting(
             w.t("videos"),
-            Some(format!("{}  ·  {}", g.videos, w.mb(g.videos_size))),
+            Some(format!("{} ({})", g.videos, w.mb(g.videos_size))),
             row![
                 chip_button(w.t("in-folder"), Message::OpenRenders, false),
                 chip_button(w.t("change"), Message::PickRenders, false),
@@ -2116,12 +2294,12 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
         }
     };
     let (said, colour) = match g.update {
-        U::Unknown | U::Checking => (w.t("update-checking"), SOFT),
-        U::PreviewAvailable { version } => (w.with("update-preview-available", &[("version", version.clone())]), SOFT),
-        U::Latest { at } => (format!("{}  ·  {}", w.t("update-latest"), w.clock(*at)), SOFT),
+        U::Unknown | U::Checking => (w.t("update-checking"), soft()),
+        U::PreviewAvailable { version } => (w.with("update-preview-available", &[("version", version.clone())]), soft()),
+        U::Latest { at } => (format!("{} ({})", w.t("update-latest"), w.clock(*at)), soft()),
         U::Found(release) => (
             format!("{} {}{}", w.t("update-found"), release.version, pre(release)),
-            HOT,
+            hot(),
         ),
         U::Getting {
             release,
@@ -2133,7 +2311,7 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
                 _ => w.mb(*done),
             };
             (
-                format!("{} {}  ·  {how_far}", w.t("update-getting"), release.version),
+                format!("{} {} — {how_far}", w.t("update-getting"), release.version),
                 INK,
             )
         }
@@ -2145,7 +2323,7 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
             } else {
                 w.t("update-ready")
             };
-            (format!("{}  ·  {when}", release.version), INK)
+            (format!("{} — {when}", release.version), INK)
         }
         U::Failed { why, .. } => {
             let said = match why.as_str() {
@@ -2156,9 +2334,9 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
                 crate::updates::EMPTY => w.t("update-empty"),
                 other => other.to_owned(),
             };
-            (format!("{}  ·  {said}", w.t("update-failed")), HOT)
+            (format!("{}: {said}", w.t("update-failed")), hot())
         }
-        U::Source => (String::new(), SOFT),
+        U::Source => (String::new(), soft()),
     };
     let mut deeds = row![].spacing(8);
     match g.update {
@@ -2172,33 +2350,11 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
         _ => {}
     }
     deeds = deeds.push(chip_button(w.t("whats-new"), Message::WhatsNew, false));
-    use crate::first_run::Fetch;
-    let install = match g.ffmpeg_install {
-        Fetch::Going(crate::ffmpeg::Step::Downloading { done, total, .. }) => {
-            let size = total.map_or_else(|| w.mb(*done), |total| w.mb_of(*done, total));
-            small_note(format!("FFmpeg  {size}"), SOFT)
-        }
-        Fetch::Going(_) => small_note(w.t("unpacking"), SOFT),
-        Fetch::Failed(_) => chip_button(w.t("try-again"), Message::GetFfmpeg, false),
-        Fetch::Idle if g.ffmpeg_found => chip_button("FFmpeg".into(), Message::GetFfmpeg, false),
-        Fetch::Idle if crate::ffmpeg::builds().is_empty() => chip_button(w.t("where-to-get"), Message::GetFfmpeg, false),
-        Fetch::Idle => chip_button(w.t("install-ffmpeg"), Message::GetFfmpeg, false),
-    };
-    deeds = deeds.push(install);
-    let sub = if matches!(g.ffmpeg_install, Fetch::Failed(_)) {
-        format!("FFmpeg  {}", w.t("could-not-download"))
-    } else if matches!(g.ffmpeg_install, Fetch::Going(_)) || g.ffmpeg_found {
-        said
-    } else if said.is_empty() {
-        w.t("no-ffmpeg")
-    } else {
-        format!("{}  ·  {said}", w.t("no-ffmpeg"))
-    };
     let version_row = container(
         row![
             column![
                 figure(g.build.to_owned(), String::new()),
-                small_note(sub, colour),
+                small_note(said, colour),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -2210,20 +2366,63 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
     .padding([8, 0])
     .into();
 
-    block(
-        w.t("builds"),
-        vec![
-            version_row,
-            switch_setting(
-                g,
-                "quiet-updates",
-                w.t("quiet-updates"),
-                None,
-                s.quiet_updates,
-                Some(Message::QuietUpdates(!s.quiet_updates)),
-            ),
-        ],
-    )
+    let channel = dropdown(
+        g,
+        "channel",
+        vec![w.t("pref-stable"), w.t("pref-test")],
+        usize::from(s.preview_updates),
+        150.,
+        |i| Message::PreviewUpdates(i == 1),
+    );
+
+    use crate::first_run::Fetch;
+    let (ffmpeg_detail, ffmpeg_action): (String, El<'a>) = match g.ffmpeg_install {
+        Fetch::Going(crate::ffmpeg::Step::Downloading { done, total, .. }) => {
+            let size = total.map_or_else(|| w.mb(*done), |total| w.mb_of(*done, total));
+            (size, ui::turning(16.0))
+        }
+        Fetch::Going(_) => (w.t("unpacking"), ui::turning(16.0)),
+        Fetch::Failed(_) => (
+            w.t("could-not-download"),
+            chip_button(w.t("try-again"), Message::GetFfmpeg, false),
+        ),
+        Fetch::Idle if g.ffmpeg_found => (
+            w.t("ffmpeg-ready"),
+            chip_button(w.t("ffmpeg-reinstall"), Message::GetFfmpeg, false),
+        ),
+        Fetch::Idle if crate::ffmpeg::builds().is_empty() => (
+            w.t("no-ffmpeg"),
+            chip_button(w.t("where-to-get"), Message::GetFfmpeg, false),
+        ),
+        Fetch::Idle => (
+            w.t("no-ffmpeg"),
+            accent_action(w.t("install-ffmpeg"), Message::GetFfmpeg),
+        ),
+    };
+
+    column![
+        block(
+            w.t("builds"),
+            vec![
+                version_row,
+                q_setting(g, w.t("pref-channel"), None, channel),
+                switch_setting(
+                    g,
+                    "quiet-updates",
+                    w.t("quiet-updates"),
+                    None,
+                    s.quiet_updates,
+                    Some(Message::QuietUpdates(!s.quiet_updates)),
+                ),
+            ],
+        ),
+        block(
+            "FFmpeg".into(),
+            vec![q_setting(g, "FFmpeg".into(), Some(ffmpeg_detail), ffmpeg_action)],
+        ),
+    ]
+    .spacing(16)
+    .into()
 }
 
 fn preview<'a>(g: &Ground<'a>) -> El<'a> {
@@ -2248,19 +2447,19 @@ fn preview<'a>(g: &Ground<'a>) -> El<'a> {
     };
     let (x, y) = s.render_size();
     let title = if g.page == Page::Render {
-        format!("{x} × {y} · {} FPS · H.264", s.render_fps)
+        format!("{x} × {y}   {} FPS   H.264", s.render_fps)
     } else {
         skin
     };
     let height = if g.width < 1060. { 145. } else { 190. };
     let body = column![
-        label(g.words.t("prefs-preview"), 17.5, INK),
-        Space::new().height(16),
+        panel_heading(g.words.t("prefs-preview")),
+        Space::new().height(12),
         container(picture)
             .width(Length::Fill)
             .height(height)
-            .style(ui::box_faded(|_| surface(Color::from_rgb8(14, 14, 18), 8.))),
-        Space::new().height(16),
+            .style(ui::box_faded(|_| surface(preview_well(), 8.))),
+        Space::new().height(14),
         label(ui::shortened(title, 36), 15., INK),
         Space::new().height(4),
         note(ui::shortened(
@@ -2304,7 +2503,7 @@ fn skins<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
         };
         let mut line = row![
             img,
-            label(ui::shortened(name, 26), 15., if on { HOT } else { INK }),
+            label(ui::shortened(name, 26), 15., if on { hot() } else { INK }),
         ]
         .spacing(12)
         .align_y(iced::Center);
@@ -2314,7 +2513,7 @@ fn skins<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
         line = line.push(ui::grow());
         if let Some(path) = folder {
             line = line.push(
-                button(container(glyph(Icon::Close, 13., SOFT)).center(24))
+                button(container(glyph(Icon::Close, 13., soft())).center(24))
                     .padding(0)
                     .style(ui::button_faded(theme::bare))
                     .on_press(Message::AskDeleteSkin(path.clone())),
@@ -2336,7 +2535,7 @@ fn skins<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
     .wrap();
     let installed = container(
         column![
-            label(w.t("prefs-skins"), 17.5, INK),
+            panel_heading(w.t("prefs-skins")),
             iced::widget::scrollable(list.width(Length::Fill))
                 .height(254)
                 .direction(ui::hidden_bar()),
@@ -2515,9 +2714,9 @@ fn render_page<'a>(g: &Ground<'a>) -> (El<'a>, El<'a>) {
             .style(ui::button_faded(|_, status| button::Style {
                 background: Some(
                     if status == button::Status::Hovered {
-                        Color::from_rgb8(51, 45, 50)
+                        item_hover()
                     } else {
-                        ITEM
+                        item()
                     }
                     .into(),
                 ),
@@ -2557,7 +2756,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
     let input = theme::field_faded(ui::fade());
     let search = container(
         row![
-            glyph(Icon::Search, 18., SOFT),
+            glyph(Icon::Search, 18., soft()),
             text_input(&w.t(if narrow { "prefs-find-short" } else { "prefs-find" }), g.query)
                 .on_input(Message::Search)
                 .font(theme::SANS)
@@ -2575,7 +2774,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
     .padding([0, 10])
     .height(40)
     .align_y(iced::Center)
-    .style(ui::box_faded(|_| surface(ITEM, 8.)));
+    .style(ui::box_faded(|_| surface(item(), 8.)));
     let mut nav = column![];
     let query = g.query.trim().to_lowercase();
     let mut matches = 0;
@@ -2590,14 +2789,13 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
                 "pref-behavior",
                 "pref-tray",
                 "pref-background",
-                "pref-channel",
-                "quiet-updates",
                 "look-tile",
                 "language",
-                "builds",
             ],
             Page::Appearance => &[
                 "pref-theme",
+                "pref-theme-classic",
+                "pref-theme-winter",
                 "pref-winter-theme",
                 "replays",
                 "map-backdrop",
@@ -2702,7 +2900,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
                 "videos",
                 "cache",
             ],
-            Page::About => &["builds", "update-now", "whats-new", "quiet-updates", "ffmpeg"],
+            Page::About => &["builds", "pref-channel", "update-now", "whats-new", "quiet-updates", "ffmpeg"],
             Page::All => unreachable!(),
         };
         if !query.is_empty() {
@@ -2731,7 +2929,7 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
             if let Some(key) = group {
                 let top = if page == Page::General { 2. } else { 14. };
                 nav = nav.push(
-                    container(label(w.t(key), 11.5, Color { a: 0.65, ..SOFT }))
+                    container(label(w.t(key), 11.5, Color { a: 0.65, ..soft() }))
                         .padding(Padding { top, right: 12., bottom: 4., left: 12. }),
                 );
             }
@@ -2745,8 +2943,8 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
         };
         nav = nav.push(option_row(
             row![
-                glyph(icon, 18., Color::from_rgb8(205, 201, 202)),
-                label(w.t(page.title()), 15., ui::mix(theme::live(SOFT), theme::live(HOT), active))
+                glyph(icon, 18., ui::mix(soft(), theme::live(INK), active)),
+                label(w.t(page.title()), 15., ui::mix(soft(), hot(), active))
             ]
             .spacing(12)
             .align_y(iced::Center),
@@ -2856,7 +3054,7 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
     ) {
         title = title.push(action(
             row![
-                glyph(Icon::Undo, 18., SOFT),
+                glyph(Icon::Undo, 18., soft()),
                 label(w.t("pref-reset"), 15., INK),
             ]
             .spacing(12)

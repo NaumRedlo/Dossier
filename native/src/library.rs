@@ -227,6 +227,18 @@ pub fn read(sources: &[Source]) -> Library {
     read_with(sources, &mut |_| {})
 }
 
+/// An explicit render must open the named file, even if a sibling has the
+/// same replay hash. A one-folder lookup must not replace the library index.
+pub fn open_replay(path: &Path) -> Option<Entry> {
+    if !path.is_file() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("osr")) {
+        return None;
+    }
+    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let source = crate::sources::folder_at(parent)?;
+    let index = Index::scan(source.songs.as_slice(), &mut |_, _| {}, false);
+    entry(path, source.kind, &index)
+}
+
 pub fn songs_of(sources: &[Source]) -> Vec<PathBuf> {
     let live: Vec<&Source> = sources.iter().filter(|s| s.on).collect();
     let mut songs: Vec<PathBuf> = live.iter().filter_map(|s| s.songs.clone()).collect();
@@ -332,7 +344,7 @@ fn entry_of(replay: &dossier_replay::Replay, path: &Path, kind: Kind, index: &In
     };
     let counts = [replay.hits.count_300, replay.hits.count_100, replay.hits.count_50, replay.hits.count_miss];
     let failed = failed(&replay.life_bar);
-    let accuracy = if mania.is_some() { mania_accuracy(replay.hits) } else { replay.hits.accuracy_std() };
+    let accuracy = if mania.is_some() { mania_accuracy(replay.hits) } else { replay.accuracy_std() };
     let outcome = if failed {
         Outcome::Fail
     } else if replay.hits.count_miss > 0 {
@@ -443,6 +455,10 @@ impl Index {
     }
 
     pub fn load_with(songs: &[PathBuf], report: &mut dyn FnMut(usize, usize)) -> Index {
+        Self::scan(songs, report, true)
+    }
+
+    fn scan(songs: &[PathBuf], report: &mut dyn FnMut(usize, usize), save: bool) -> Index {
         let mut remembered: HashMap<PathBuf, Remembered> = std::fs::read_to_string(cache_path())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -473,11 +489,13 @@ impl Index {
                 fresh.insert(file, Remembered { modified, hash, map, sought: SOUGHT });
             }
         }
-        if let Ok(text) = serde_json::to_string(&fresh) {
-            if let Some(dir) = cache_path().parent() {
-                let _ = std::fs::create_dir_all(dir);
+        if save {
+            if let Ok(text) = serde_json::to_string(&fresh) {
+                if let Some(dir) = cache_path().parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(cache_path(), text);
             }
-            let _ = std::fs::write(cache_path(), text);
         }
         Index { by_hash }
     }

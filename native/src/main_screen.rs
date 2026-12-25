@@ -1,5 +1,6 @@
 mod notifications;
 mod account;
+mod community_scope;
 mod pictures;
 mod billing;
 mod video_control;
@@ -111,6 +112,8 @@ pub enum Message {
     NewsFrost(String, crate::community_screen::Frost),
     LiveArrive,
     CommunityArrived(Result<crate::community::wire::Community, crate::bot::Refused>),
+    AccountReply(u64, Box<Message>),
+    GroupReply(u64, Box<Message>),
     FeedReceived(u64, Result<crate::community::wire::Community, crate::bot::Refused>),
     Paste,
     PoolClipboard(String),
@@ -142,8 +145,8 @@ pub enum Message {
     Worked((Instant, crate::worker::Step)),
     FarmHeard(Option<crate::bot::Farm>),
     UpdateTick,
-    UpdateChecked(Result<Option<crate::updates::Release>, String>),
-    UpdateGot(crate::updates::Step),
+    UpdateChecked(u64, Result<Option<crate::updates::Release>, String>),
+    UpdateGot(u64, crate::updates::Step),
     UpdateIdle,
     NewsTick,
     ClipFetched(String, Result<(PathBuf, videos::Probe), String>),
@@ -221,8 +224,10 @@ pub enum Message {
     LaterSignIn,
     SignOut,
     Known(Result<bot::Me, Refused>),
+    LinkedOsuName(i64, String),
     Avatar(Option<image::Handle>),
     SendVideo,
+    TelegramReady(u64),
     Sending(u64),
     Sent(Result<bot::Sent, String>),
     Sharing(sharing::Message),
@@ -613,6 +618,7 @@ pub struct Main {
     pub notices: notices::Queue,
     pub toasts: Vec<Toast>,
     pub account: Option<bot::Me>,
+    linked_osu_name: Option<(i64, String)>,
     pub avatar: Option<image::Handle>,
     pub menu: Option<Tab>,
     pub error_shown: Option<u64>,
@@ -637,6 +643,10 @@ pub struct Main {
     everyone: Vec<crate::community::wire::Person>,
     pub worn: std::collections::HashMap<i64, crate::bot::Worn>,
     pub pin: Option<crate::community::wire::Pin>,
+    pinning: bool,
+    pub(crate) account_epoch: u64,
+    group_epoch: u64,
+    feed_request: u64,
     pub compare: Vec<i64>,
     pub compare_query: String,
     pub(crate) compare_pool: Vec<crate::community::Person>,
@@ -710,6 +720,8 @@ pub struct Main {
     watch_sig: u64,
     watch_seen: u64,
     pub(crate) update_wanted: bool,
+    update_epoch: u64,
+    update_handle: Option<iced::task::Handle>,
     update_told: Option<String>,
     pub now: Instant,
     pub started: Instant,
@@ -961,6 +973,7 @@ impl Main {
             notices: notices::Queue::load(),
             toasts: Vec::new(),
             account: None,
+            linked_osu_name: None,
             avatar: None,
             menu: None,
             error_shown: None,
@@ -984,6 +997,10 @@ impl Main {
             everyone: Vec::new(),
             worn: std::collections::HashMap::new(),
             pin: None,
+            pinning: false,
+            account_epoch: 0,
+            group_epoch: 0,
+            feed_request: 0,
             compare: Vec::new(),
             compare_query: String::new(),
             compare_pool: Vec::new(),
@@ -1062,6 +1079,8 @@ impl Main {
             watch_sig: 0,
             watch_seen: 0,
             update_wanted: false,
+            update_epoch: 0,
+            update_handle: None,
             update_told: None,
             now: Instant::now(),
             started: Instant::now(),
@@ -1190,7 +1209,9 @@ impl Main {
             _ => Task::none(),
         };
         let who = made.ask_who();
-        let warm = if made.settings.token.is_empty() { Task::none() } else { load_community_cache(made.billing_epoch, made.community_chat()) };
+        let warm = made.profile_files().map_or_else(Task::none, |files| {
+            load_community_cache(made.group_epoch, made.community_chat(), files)
+        });
         let warm = if made.settings.worker_on { Task::batch([warm, made.start_worker()]) } else { warm };
         let duels = if made.settings.token.is_empty() { Task::none() } else { Task::done(Message::Community(crate::community_screen::Message::Duels(crate::duels_screen::Message::Again))) };
         (made, Task::batch([read_library(sources, Message::Loaded), adopt, who, warm, duels]))
@@ -1258,9 +1279,9 @@ impl Main {
     }
 
     fn overlay_profile_card(&self) -> Option<crate::community::wire::Card> {
-        self.osu_card.clone().or_else(crate::osu_profile::load)
+        self.osu_card.clone().or_else(|| self.profile_files()?.osu())
             .filter(|card| !card.username.trim().is_empty())
-            .or_else(|| self.community_card.clone().or_else(crate::community::wire::load_card))
+            .or_else(|| self.community_card.clone().or_else(|| self.profile_files()?.card()))
     }
 
     fn overlay_profile(&self) -> Option<dossier_hud::Profile> {
@@ -1487,8 +1508,8 @@ impl Main {
             }
             Event::State(state) if state.id > 0 && !state.md5.is_empty() && !state.md5.eq_ignore_ascii_case(&self.overlay_map) => {
                 self.overlay_map = state.md5.clone();
-                let (hash, beatmap, chat) = (state.md5.clone(), state.id as u64, self.settings.chat_id);
-                ui::in_thread(move || {
+                let (hash, beatmap, chat) = (state.md5.clone(), state.id as u64, self.board_chat());
+                self.for_group(ui::in_thread(move || {
                     let places = crate::bot::map_board(&server, &token, &name, chat, beatmap, false).map(|board| {
                         board.rows.iter().take(3).map(|row| dossier_hud::Place {
                             place: row.place,
@@ -1502,7 +1523,7 @@ impl Main {
                         }).collect()
                     }).unwrap_or_default();
                     Message::OverlayPlaces(hash, places)
-                })
+                }))
             }
             Event::SendAsked => {
                 self.overlay_send = self.last_kept.as_ref().and_then(crate::witness::replay_hash);
@@ -1545,7 +1566,20 @@ impl Main {
             return Task::none();
         }
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-        ui::in_thread(move || Message::PinRead(crate::bot::pinned(&server, &token, &name).map_err(|e| e.to_string())))
+        self.for_group(ui::in_thread(move || Message::PinRead(crate::bot::pinned(&server, &token, &name).map_err(|e| e.to_string()))))
+    }
+
+    fn change_update_channel(&mut self, preview: bool) -> Task<Message> {
+        if self.settings.preview_updates == preview { return Task::none(); }
+        self.settings.preview_updates = preview;
+        self.update_wanted = false;
+        self.update_told = None;
+        self.update_epoch = self.update_epoch.wrapping_add(1);
+        if let Some(handle) = self.update_handle.take() { handle.abort(); }
+        if matches!(self.update, UpdateState::Source) { return Task::none(); }
+        self.update = UpdateState::Unknown;
+        if self.gallery { return Task::none(); }
+        self.check_update()
     }
 
     fn check_update(&mut self) -> Task<Message> {
@@ -1554,7 +1588,11 @@ impl Main {
         }
         self.update = UpdateState::Checking;
         let preview = self.settings.preview_updates;
-        ui::in_thread(move || crate::updates::check_channel(preview)).map(Message::UpdateChecked)
+        self.update_epoch = self.update_epoch.wrapping_add(1);
+        let epoch = self.update_epoch;
+        let (task, handle) = ui::in_thread(move || Message::UpdateChecked(epoch, crate::updates::check_channel(preview))).abortable();
+        self.update_handle = Some(handle);
+        task
     }
 
     fn get_update(&mut self, wanted: bool) -> Task<Message> {
@@ -1564,7 +1602,11 @@ impl Main {
             UpdateState::Found(release) | UpdateState::Failed { release: Some(release), .. } => {
                 self.update = UpdateState::Getting { total: Some(release.size).filter(|size| *size > 0), release: release.clone(), done: 0 };
                 let place = crate::updates::place();
-                ui::streamed(move |push| crate::updates::fetch(&release, &place, push)).map(Message::UpdateGot)
+                let epoch = self.update_epoch;
+                let (task, handle) = ui::streamed(move |push| crate::updates::fetch(&release, &place, push))
+                    .map(move |step| Message::UpdateGot(epoch, step)).abortable();
+                self.update_handle = Some(handle);
+                task
             }
             _ => Task::none(),
         }
@@ -1591,8 +1633,13 @@ impl Main {
         let UpdateState::Ready { release, staged } = self.update.clone() else {
             return Task::none();
         };
+        if staged.version != release.version || release.pre && !self.settings.preview_updates {
+            self.update_wanted = false;
+            self.update = UpdateState::Unknown;
+            return Task::none();
+        }
         let place = crate::updates::place();
-        match crate::updates::apply(&staged, &place).and_then(|what| crate::updates::launch(&what, quiet)) {
+        match crate::updates::apply_and_launch(&staged, &place, quiet) {
             Ok(()) => {
                 crate::worker::stop();
                 if let Some(control) = &self.witness_control {
@@ -2339,7 +2386,7 @@ impl Main {
                 }).map(wrap),
             });
         }
-        Task::batch(tasks)
+        self.for_account(Task::batch(tasks))
     }
 
     fn sync_duel_watch(&mut self) {
@@ -2633,7 +2680,7 @@ impl Main {
                 }
             });
         }
-        Task::batch(tasks)
+        self.for_account(Task::batch(tasks))
     }
 
     fn pools_work(&mut self, effects: Vec<crate::pools_screen::Effect>) -> Task<Message> {
@@ -3825,6 +3872,7 @@ impl Main {
             | Message::LaterSignIn
             | Message::SignOut
             | Message::Known(..)
+            | Message::LinkedOsuName(..)
             | Message::Avatar(..)
             | Message::Chats(..)
             | Message::ChatFace(..) => self.handle_account(message),
@@ -3835,21 +3883,41 @@ impl Main {
                 if !self.has_telegram() {
                     return self.update(Message::LinkTelegram);
                 }
-                if self.sending.as_ref().is_some_and(|s| s.over.is_none()) {
+                if self.sending.as_ref().is_some_and(|s| s.over.is_none())
+                    || self.sharing.picker.as_ref().is_some_and(|picker| picker.busy)
+                {
                     return Task::none();
                 }
                 let Some(video) = self.open_video.and_then(|at| self.store.videos.get(at).cloned()) else {
                     return Task::none();
                 };
-                self.sending = Some(Sending { path: video.path.clone(), done: 0, total: video.size.max(1), over: None });
+                let total = if video.size > crate::telegram_video::MAX_BYTES { 0 } else { video.size.max(1) };
+                self.sending = Some(Sending { path: video.path.clone(), done: 0, total, over: None });
                 let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
                 let meta = self.send_meta(&video, self.settings.chat_id);
                 let path = video.path.clone();
-                ui::streamed(move |push| {
+                let ffmpeg = self.ffmpeg.clone();
+                self.for_account(ui::streamed(move |push| {
+                    let prepared = match crate::telegram_video::prepare(&path, ffmpeg.as_deref(), 0) {
+                        Ok(video) => video,
+                        Err(why) => {
+                            push(Message::Sent(Err(why)));
+                            return;
+                        }
+                    };
+                    if !push(Message::TelegramReady(prepared.bytes)) {
+                        return;
+                    }
                     let (tx, rx) = std::sync::mpsc::channel::<u64>();
-                    let worker = std::thread::spawn(move || bot::send(&server, &token, &name, &path, &meta, move |done| {
-                        let _ = tx.send(done);
-                    }));
+                    let worker = std::thread::spawn(move || {
+                        let video = prepared;
+                        bot::send(&server, &token, &name, &video.path, &meta, move |done| {
+                            let _ = tx.send(done);
+                        }).map(|mut sent| {
+                            sent.video = video.original_id(sent.video);
+                            sent
+                        })
+                    });
                     let mut last = Instant::now();
                     for done in rx {
                         if last.elapsed() > Duration::from_millis(80) {
@@ -3865,7 +3933,13 @@ impl Main {
                         Err(_) => Err("sending stopped".to_owned()),
                     };
                     push(Message::Sent(outcome));
-                })
+                }))
+            }
+            Message::TelegramReady(bytes) => {
+                if let Some(sending) = &mut self.sending {
+                    sending.total = bytes;
+                }
+                Task::none()
             }
             Message::Sending(done) => {
                 if let Some(sending) = &mut self.sending {
@@ -3894,7 +3968,7 @@ impl Main {
                 match (outcome, video) {
                     (Ok(_), Some(video)) => {
                         let detail = format!("{} — {}", video.player, video.map_line());
-                        let note = format!("{}  {}", who, self.words.mb(video.size));
+                        let note = format!("{}  {}", who, self.words.mb(bytes));
                         self.announce(notices::Mark::Done, self.words.t("sent-notice"), detail, note, video.map_hash.clone(), notices::Link::None);
                     }
                     (Err(why), video) => {
@@ -4249,7 +4323,7 @@ impl Main {
                     self.turn_to(overlay, now);
                     self.overlay = overlay;
                     self.rest_live(true);
-                    return Task::batch([sizes, stored, version, chats, skins, self.farm_task(), self.billing_asks(false)]);
+                    return Task::batch([sizes, stored, version, chats, skins, self.farm_task(), self.billing_asks(false), self.linked_osu_task()]);
                 }
                 let news = match overlay == Overlay::Community {
                     true => {
@@ -4262,7 +4336,7 @@ impl Main {
                             self.news_loaded = true;
                         }
                         if self.osu_card.is_none() {
-                            self.osu_card = crate::osu_profile::load();
+                            self.osu_card = self.profile_files().and_then(|files| files.osu());
                             self.desk.supporter = self.osu_card.as_ref().is_some_and(|card| card.is_supporter);
                             self.remerge();
                             self.dress_staged_you();
@@ -4430,7 +4504,7 @@ impl Main {
                             let account = crate::duels::Account { server: self.settings.server.clone(), token: self.settings.token.clone(), device: self.settings.device.clone() };
                             let presence = ui::in_thread(move || crate::desk_screen::Message::Presence(crate::desk::presence(&account, Some(&context.0), context.1).map_err(|why| why.to_string())))
                                 .map(|message| Message::Community(C::Desk(message)));
-                            return Task::batch([work, presence]);
+                            return Task::batch([work, self.for_account(presence)]);
                         }
                         return work;
                     }
@@ -4826,7 +4900,7 @@ impl Main {
             Message::CommunityTick => self.community_task(false),
             Message::CommunityCache(epoch, chat, cache) => {
                 // A late disk read must never replace a newer feed or another account.
-                if epoch != self.billing_epoch || self.settings.token.is_empty() || chat != self.community_chat() {
+                if epoch != self.group_epoch || self.settings.token.is_empty() || chat != self.community_chat() {
                     return Task::none();
                 }
                 if !self.news_loaded {
@@ -4913,6 +4987,7 @@ impl Main {
                 Task::none()
             }
             Message::OverlayPlaces(hash, places) => {
+                if !hash.eq_ignore_ascii_case(&self.overlay_map) { return Task::none(); }
                 if let Some(control) = &self.witness_control {
                     control.dress(|extras| extras.places = Some((hash, places)));
                 }
@@ -4949,7 +5024,7 @@ impl Main {
             }
             Message::NewsTick => self.refresh_news(false),
             Message::OsuProfile(Ok(card)) => {
-                crate::osu_profile::save(&card);
+                if let Some(files) = self.profile_files() { files.save_osu(&card); }
                 self.desk.supporter = card.is_supporter;
                 self.osu_card = Some(card);
                 self.overlay_dressed();
@@ -5059,14 +5134,24 @@ impl Main {
                     }
                 }
             }
-            Message::FeedReceived(epoch, result) => {
-                if epoch != self.billing_epoch { return Task::none(); }
+            Message::AccountReply(epoch, reply) => {
+                if epoch != self.account_epoch { return Task::none(); }
+                self.handle(*reply)
+            }
+            Message::GroupReply(epoch, reply) => {
+                if epoch != self.group_epoch { return Task::none(); }
+                self.handle(*reply)
+            }
+            Message::FeedReceived(request, result) => {
+                if request != self.feed_request { return Task::none(); }
                 self.handle(Message::CommunityArrived(result))
             }
             Message::CommunityArrived(Ok(said)) => {
                 let before = self.feed_before();
-                let saved = said.clone();
-                let save = if self.signed_in() { ui::in_thread(move || { crate::community::wire::save(&saved); Message::Nudged }) } else { Task::none() };
+                let save = self.profile_files().map_or_else(Task::none, |files| {
+                    let saved = said.clone();
+                    ui::in_thread(move || { files.save_feed(&saved); Message::Nudged })
+                });
                 self.now_unix = unix_now();
                 let mut fresh = crate::community::Catalog::from_wire(said);
                 if self.settings.people_everyone {
@@ -5137,35 +5222,38 @@ impl Main {
                     return Task::none();
                 }
                 self.everyone_tries += 1;
-                ui::in_thread(|| {
+                self.for_account(ui::in_thread(|| {
                     std::thread::sleep(EVERYONE_AGAIN);
                     Message::EveryoneAgain
-                })
+                }))
             }
             Message::EveryoneAgain => self.everyone_task(),
             Message::PinRead(Ok(pin)) => {
+                if self.pinning { return Task::none(); }
                 let before = self.community_chat();
                 self.pin = Some(pin);
-                if self.community.is_some() && self.community_chat() != before {
-                    return self.community_task(true);
-                }
-                Task::none()
+                self.group_changed(before)
             }
             Message::PinRead(Err(_)) => Task::none(),
             Message::Pinned(Ok(pin)) => {
+                self.pinning = false;
+                let before = self.community_chat();
                 if pin.error.is_empty() {
                     let words = self.words.t("pin-done");
                     self.say(words);
                     self.pin = Some(pin);
-                    return self.community_task(true);
+                    return self.group_changed(before);
                 }
                 let day = pin.free_at.map(|at| self.words.day(at, unix_now())).unwrap_or_default();
                 let words = if pin.error == "too soon" { self.words.with("pin-too-soon", &[("day", day)]) } else { self.words.t("pin-failed") };
                 self.say(words);
-                self.pin = Some(crate::community::wire::Pin { error: String::new(), ..pin });
-                Task::none()
+                if pin.chat.is_some() {
+                    self.pin = Some(crate::community::wire::Pin { error: String::new(), ..pin });
+                }
+                self.group_changed(before)
             }
             Message::Pinned(Err(_)) => {
+                self.pinning = false;
                 let words = self.words.t("pin-failed");
                 self.say(words);
                 Task::none()
@@ -5186,7 +5274,7 @@ impl Main {
             }
             Message::CardArrived(Ok(mut card)) => {
                 card.remember_country_rank(self.community_card.as_ref(), unix_now());
-                crate::community::wire::save_card(&card);
+                if let Some(files) = self.profile_files() { files.save_card(&card); }
                 self.community_card = Some(card);
                 self.overlay_dressed();
                 self.remerge();
@@ -5736,8 +5824,12 @@ impl Main {
                 Task::none()
             }
             Message::UpdateTick => self.check_update(),
-            Message::UpdateChecked(Ok(Some(release))) => {
-                if matches!(&self.update, UpdateState::Getting { release: known, .. } | UpdateState::Ready { release: known, .. } if known.version == release.version) {
+            Message::UpdateChecked(epoch, _) if epoch != self.update_epoch || !matches!(self.update, UpdateState::Checking) => Task::none(),
+            Message::UpdateGot(epoch, _) if epoch != self.update_epoch || !matches!(self.update, UpdateState::Getting { .. }) => Task::none(),
+            Message::UpdateChecked(_, Ok(Some(release))) => {
+                if release.pre && !self.settings.preview_updates {
+                    self.update = UpdateState::Unknown;
+                    self.update_wanted = false;
                     return Task::none();
                 }
                 self.update = UpdateState::Found(release.clone());
@@ -5751,15 +5843,17 @@ impl Main {
                 }
                 Task::none()
             }
-            Message::UpdateChecked(Ok(None)) => {
+            Message::UpdateChecked(_, Ok(None)) => {
+                self.update_wanted = false;
                 self.update = UpdateState::Latest { at: crate::clock::now() };
                 Task::none()
             }
-            Message::UpdateChecked(Err(why)) => {
+            Message::UpdateChecked(_, Err(why)) => {
+                self.update_wanted = false;
                 self.update = UpdateState::Failed { release: None, why };
                 Task::none()
             }
-            Message::UpdateGot(step) => match step {
+            Message::UpdateGot(_, step) => match step {
                 crate::updates::Step::Downloading { done, total } => {
                     if let UpdateState::Getting { done: was, total: all, .. } = &mut self.update {
                         *was = done;
@@ -5771,9 +5865,10 @@ impl Main {
                 }
                 crate::updates::Step::Unpacking => Task::none(),
                 crate::updates::Step::Ready(staged) => {
-                    if let Some(release) = self.update.release().cloned() {
-                        self.update = UpdateState::Ready { release, staged };
-                    }
+                    let Some(release) = self.update.release().cloned().filter(|release| release.version == staged.version) else {
+                        return Task::none();
+                    };
+                    self.update = UpdateState::Ready { release, staged };
                     if self.update_wanted {
                         self.put_in_when_calm()
                     } else {
@@ -6523,6 +6618,7 @@ impl Main {
             size: self.settings.render_size(),
             fps: self.settings.render_fps,
             crf: self.settings.render_crf,
+            max_bytes: None,
             skin: self.settings.skin.clone().filter(|_| self.settings.skin_export),
             music_level: self.settings.music_level,
             duck_music: true,
@@ -7046,7 +7142,7 @@ impl Main {
             return Task::none();
         }
         self.osu_asked = Some(now);
-        ui::in_thread(move || Message::OsuProfile(crate::osu_profile::fetch(&name)))
+        self.for_account(ui::in_thread(move || Message::OsuProfile(crate::osu_profile::fetch(&name))))
     }
 
     fn dress_staged_you(&mut self) {
@@ -7093,9 +7189,10 @@ impl Main {
             self.community_fetch = crate::community_screen::Fetch::Loading;
             return crate::community::Catalog::from_wire(Default::default());
         }
-        match crate::community::wire::load() {
+        let files = self.profile_files();
+        match files.as_ref().and_then(|files| files.feed()) {
             Some(kept) => {
-                self.community_card = crate::community::wire::load_card();
+                self.community_card = files.and_then(|files| files.card());
                 self.remerge();
                 self.community_fetch = crate::community_screen::Fetch::Fresh(kept.at.unwrap_or(self.now_unix));
                 let catalog = crate::community::Catalog::from_wire(kept);
@@ -7126,8 +7223,8 @@ impl Main {
         self.map_boards_waiting.insert(beatmap);
         self.map_boards_failed.remove(&beatmap);
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-        let chat = self.community_chat().or_else(|| self.community.as_ref().and_then(|catalog| catalog.chat));
-        ui::in_thread(move || Message::MapBoard(beatmap, fresh, crate::bot::map_board(&server, &token, &name, chat, beatmap, fresh).map_err(|e| e.to_string())))
+        let chat = self.board_chat();
+        self.for_group(ui::in_thread(move || Message::MapBoard(beatmap, fresh, crate::bot::map_board(&server, &token, &name, chat, beatmap, fresh).map_err(|e| e.to_string()))))
     }
 
     pub(super) fn community_task_live(&mut self) -> Task<Message> {
@@ -7142,7 +7239,7 @@ impl Main {
     }
 
     fn community_task(&mut self, force: bool) -> Task<Message> {
-        if self.gallery { return Task::none(); }
+        if self.gallery || !self.signed_in() { return Task::none(); }
         let now = Instant::now();
         if !force && self.community_asked.is_some_and(|at| now.saturating_duration_since(at) < COMMUNITY_EVERY - Duration::from_secs(2)) {
             return Task::none();
@@ -7153,8 +7250,9 @@ impl Main {
         }
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
         let chat = self.community_chat();
-        let epoch = self.billing_epoch;
-        ui::in_thread(move || Message::FeedReceived(epoch, crate::bot::community_scoped(&server, &token, &name, chat, true)))
+        self.feed_request = self.feed_request.wrapping_add(1);
+        let request = self.feed_request;
+        ui::in_thread(move || Message::FeedReceived(request, crate::bot::community_scoped(&server, &token, &name, chat, true)))
     }
 
     fn friends_task(&mut self, force: bool) -> Task<Message> {
@@ -7172,7 +7270,7 @@ impl Main {
             }
         }
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-        ui::in_thread(move || Message::FriendsArrived(crate::bot::friends(&server, &token, &name).map_err(|e| e.to_string())))
+        self.for_group(ui::in_thread(move || Message::FriendsArrived(crate::bot::friends(&server, &token, &name).map_err(|e| e.to_string()))))
     }
 
     fn card_task(&mut self, force: bool) -> Task<Message> {
@@ -7186,7 +7284,7 @@ impl Main {
         self.card_asked = Some(now);
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
         let chat = self.community_chat();
-        ui::in_thread(move || Message::CardArrived(crate::bot::card(&server, &token, &name, chat).map_err(|e| e.to_string())))
+        self.for_group(ui::in_thread(move || Message::CardArrived(crate::bot::card(&server, &token, &name, chat).map_err(|e| e.to_string()))))
     }
 
     fn flag_task(&mut self) -> Task<Message> {
@@ -7297,14 +7395,14 @@ impl Main {
             return Task::none();
         }
         let cold = !self.people_cards.contains_key(&name);
-        ui::streamed(move |push| {
+        self.for_group(ui::streamed(move |push| {
             if cold {
                 if let Some(card) = crate::osu_profile::load_player(&name) {
                     if !push(Message::CachedPersonCard(name.clone(), card)) { return; }
                 }
             }
             let _ = push(Message::PersonCard(name, crate::osu_profile::fetch(&person.name)));
-        })
+        }))
     }
 
 
@@ -7603,6 +7701,7 @@ impl Main {
             ffmpeg: self.ffmpeg_version.clone(),
             ffmpeg_found: self.ffmpeg.is_some(),
             account: self.account.as_ref(),
+            osu_name: self.linked_osu_username(),
             badge: self.billing.badge(),
             avatar: self.avatar.as_ref(),
             chats: &self.chats,
@@ -7665,11 +7764,11 @@ impl Main {
                         self.settings.start_page = d.start_page;
                         self.settings.close_to_tray = d.close_to_tray;
                         self.settings.pause_unfocused = d.pause_unfocused;
-                        self.settings.preview_updates = d.preview_updates;
+                        let channel = self.change_update_channel(d.preview_updates);
                         self.settings.quiet_updates = d.quiet_updates;
                         self.scale_draft = None;
                         let scale = self.prefs(P::AutoScale(true));
-                        return Task::batch([scale, self.prefs(P::PickLang(d.lang))]);
+                        return Task::batch([scale, channel, self.prefs(P::PickLang(d.lang))]);
                     }
                     prefs::Page::Skins => {
                         for id in ["skin-replays", "skin-watch", "skin-export", "skin-cursor"] {
@@ -7793,9 +7892,9 @@ impl Main {
                 Task::none()
             }
             P::PreviewUpdates(on) => {
-                self.settings.preview_updates = on;
+                let check = self.change_update_channel(on);
                 keep(&self.settings);
-                self.check_update()
+                check
             }
             P::SkinReplays(on) => {
                 self.remember_mark("skin-replays", on);
@@ -7985,11 +8084,12 @@ impl Main {
             }
             P::Accept(accept) => self.sharing_update(sharing::Message::Accept(accept)),
             P::Pin(chat) => {
-                if self.pin.as_ref().and_then(|pin| pin.chat) == Some(chat) || self.settings.token.is_empty() {
+                if self.pinning || chat >= 0 || self.pin.as_ref().and_then(|pin| pin.chat) == Some(chat) || self.settings.token.is_empty() {
                     return Task::none();
                 }
                 let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-                ui::in_thread(move || Message::Pinned(crate::bot::pin(&server, &token, &name, chat).map_err(|e| e.to_string())))
+                self.pinning = true;
+                self.for_account(ui::in_thread(move || Message::Pinned(crate::bot::pin(&server, &token, &name, chat).map_err(|e| e.to_string()))))
             }
             P::AutoFetchMaps(on) => {
                 self.remember_mark("auto-fetch-maps", on);
@@ -8287,11 +8387,16 @@ impl Main {
                     self.remember_mark(&format!("chat-{was}"), false);
                 }
                 self.remember_mark(&format!("chat-{id}"), true);
+                let before = self.community_chat();
                 self.settings.chat_id = Some(id);
-                self.sync_dossiers();
                 self.settings.chat_title = self.chats.iter().find(|chat| chat.id == id).map(|chat| chat.title.clone()).unwrap_or_default();
                 keep(&self.settings);
-                Task::none()
+                let changed = self.group_changed(before);
+                if self.pin.is_none() && before != self.community_chat() {
+                    Task::batch([changed, self.pin_task()])
+                } else {
+                    changed
+                }
             }
             P::Worker(on) => {
                 self.remember_mark("worker", on);
@@ -8701,7 +8806,7 @@ impl Main {
             return Task::none();
         }
         let (server, token, name) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-        ui::in_thread(move || Message::EveryoneArrived(crate::bot::players(&server, &token, &name).map_err(|e| e.to_string())))
+        self.for_account(ui::in_thread(move || Message::EveryoneArrived(crate::bot::players(&server, &token, &name).map_err(|e| e.to_string()))))
     }
 
     fn welcome_everyone(&mut self) {
@@ -8785,17 +8890,17 @@ pub struct CommunityCache {
     osu: Option<crate::community::wire::Card>,
 }
 
-fn load_community_cache(epoch: u64, chat: Option<i64>) -> Task<Message> {
+fn load_community_cache(epoch: u64, chat: Option<i64>, files: crate::dossier_cache::CommunityFiles) -> Task<Message> {
     ui::in_thread(move || {
-        let catalog = crate::community::wire::load().map(|saved| (saved.at, crate::community::Catalog::from_wire(saved)));
+        let catalog = files.feed().map(|saved| (saved.at, crate::community::Catalog::from_wire(saved)));
         if catalog.as_ref().is_some_and(|(_, c)| c.people.iter().any(|p| crate::community::creator(p.osu_id))) {
             crate::community_screen::prepare_creator_badge();
         }
         Message::CommunityCache(epoch, chat, Box::new(CommunityCache {
             catalog,
             news: crate::news::News::load(),
-            card: crate::community::wire::load_card(),
-            osu: crate::osu_profile::load(),
+            card: files.card(),
+            osu: files.osu(),
         }))
     })
 }

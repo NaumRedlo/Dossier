@@ -357,6 +357,7 @@ pub struct Scene<'a> {
     combo_changes: Vec<(f64, u32)>,
 
     score_roll: Vec<f64>,
+    recorded_score: Option<u64>,
 
     accuracy_roll: Vec<(f64, f64, f64)>,
 
@@ -524,13 +525,16 @@ impl<'a> Scene<'a> {
         let mut tally_changes: [Vec<(f64, u32)>; 4] = Default::default();
         if let Some(judge) = state.judge() {
             let mut before = [0u32; 4];
-            let mut shown = 0.0f64;
-            for event in judge.events() {
+            let mut shown = 100.0f64;
+            for event in judge.events().iter().filter(|e| e.object_index < state.objects_played()) {
                 let reached = judge.state_at(event.scored_ms);
                 if let Some(&(at, target, was)) = accuracy_roll.last() {
                     shown = target - (target - was) * (-(event.scored_ms - at) / SCORE_ROLL_MS).exp();
                 }
-                accuracy_roll.push((event.scored_ms, reached.accuracy(), shown));
+                let accuracy = state.score_track()
+                    .and_then(|track| track.lazer_accuracy_at(event.scored_ms))
+                    .map_or_else(|| reached.accuracy(), |value| value * 100.0);
+                accuracy_roll.push((event.scored_ms, accuracy, shown));
 
                 let counts = reached.counts;
                 let now = [
@@ -555,6 +559,7 @@ impl<'a> Scene<'a> {
             longest_life_ms,
             combo_changes,
             score_roll,
+            recorded_score: None,
             accuracy_roll,
             tally_changes,
             hidden: state.mods().contains(dossier_replay::bits::HIDDEN),
@@ -581,6 +586,19 @@ impl<'a> Scene<'a> {
     }
 
     pub fn signed_by(mut self, replay: &dossier_replay::Replay) -> Self {
+        // The replay stores the actual finish. Keep the simulation (including
+        // diagnostic comparisons) intact and only settle the rendered HUD on it.
+        let original = self.state.matches_recording(replay);
+        self.recorded_score = (original && replay.score > 0).then_some(replay.score as u64);
+        if original {
+            if let Some((_, target, _)) = self.accuracy_roll.last_mut() {
+                if !self.state.is_lazer() {
+                    *target = replay.hits.accuracy_std();
+                } else if let Some(value) = replay.score_info.as_ref().and_then(|info| info.standard_accuracy(replay.hits)) {
+                    *target = value * 100.0;
+                }
+            }
+        }
         let lazer = replay.lazer_mods();
         let mods = if lazer.is_empty() {
             match replay.mods.to_string() {
@@ -646,7 +664,8 @@ impl<'a> Scene<'a> {
         self
     }
 
-    pub fn with_leaderboard(mut self, board: crate::leaderboard::Leaderboard) -> Self {
+    pub fn with_leaderboard(mut self, mut board: crate::leaderboard::Leaderboard) -> Self {
+        board.prepare();
         let mut wanted: Vec<std::path::PathBuf> = Vec::new();
         for entry in &board.rivals {
             wanted.extend(entry.avatar.clone());
@@ -692,23 +711,41 @@ impl<'a> Scene<'a> {
 
     fn score_shown(&self, time_ms: f64) -> Option<u64> {
         let steps = self.state.score_track()?.steps();
+        if self.state.ending().is_some_and(|end| time_ms >= end.time_ms) {
+            return self.recorded_score.or_else(|| steps.last().map(|point| point.1)).or(Some(0));
+        }
         let index = steps.partition_point(|(at, _)| *at <= time_ms);
         let Some(index) = index.checked_sub(1) else {
             return Some(0);
         };
         let (at, reached) = steps[index];
-        let reached = reached as f64;
-        let left = (reached - self.score_roll[index]) * (-(time_ms - at) / SCORE_ROLL_MS).exp();
-        Some((reached - left).round().max(0.0) as u64)
+        let last = index + 1 == steps.len();
+        let reached = if last { self.recorded_score.unwrap_or(reached) } else { reached } as f64;
+        let shown = self.rolled_value(time_ms - at, self.score_roll[index], reached, last);
+        Some(shown.round().max(0.0) as u64)
+    }
+
+    fn rolled_value(&self, delta: f64, start: f64, target: f64, last: bool) -> f64 {
+        let mut left = (target - start) * (-delta / SCORE_ROLL_MS).exp();
+        if last {
+            // Finish before the outro fades, including at a custom clock rate.
+            let elapsed = delta / self.state.playback_rate().max(0.25);
+            left *= ((320.0 - elapsed) / 160.0).clamp(0.0, 1.0);
+        }
+        target - left
     }
 
     fn accuracy_shown(&self, time_ms: f64) -> f64 {
+        if self.state.ending().is_some_and(|end| time_ms >= end.time_ms) {
+            return self.accuracy_roll.last().map_or(100.0, |&(_, target, _)| target);
+        }
         let index = self.accuracy_roll.partition_point(|(at, _, _)| *at <= time_ms);
         let Some(index) = index.checked_sub(1) else {
             return 100.0;
         };
         let (at, target, was) = self.accuracy_roll[index];
-        target - (target - was) * (-(time_ms - at) / SCORE_ROLL_MS).exp()
+        let last = index + 1 == self.accuracy_roll.len();
+        self.rolled_value(time_ms - at, was, target, last)
     }
 
     fn tally_tick(&self, which: usize, time_ms: f64) -> Option<(u32, f32)> {
@@ -1085,6 +1122,71 @@ fn spin_place(x: f64, y: f64) -> dossier_beatmap::Point {
     dossier_beatmap::Point {
         x: dossier_beatmap::Point::CENTRE.x + x,
         y: dossier_beatmap::Point::CENTRE.y - SPIN_BOX.1 / 2.0 - SPIN_LIFT + y,
+    }
+}
+
+#[cfg(test)]
+mod recorded_finish {
+    use super::{GameState, Scene, Skin};
+    use dossier_beatmap::Beatmap;
+    use dossier_replay::{bits, GameMode, HitCounts, Keys, Mods, Replay, ReplayFrame};
+
+    fn attempt(played: u16) -> (Beatmap, Replay) {
+        let map = Beatmap::parse("osu file format v14\n\n[HitObjects]\n256,192,1000,1,0\n256,192,2000,1,0").unwrap();
+        let frames = [(990, 0), (1000, Keys::K1), (1020, 0), (2000, Keys::K1), (2100, 0)]
+            .into_iter()
+            .take(if played == 1 { 3 } else { 5 })
+            .map(|(time_ms, key)| ReplayFrame { time_ms, x: 256.0, y: 192.0, keys: Keys(key) })
+            .collect();
+        let replay = Replay {
+            mode: GameMode::Standard,
+            game_version: 20_260_101,
+            beatmap_hash: String::new(),
+            player: "tester".into(),
+            replay_hash: String::new(),
+            hits: HitCounts { count_300: played, ..HitCounts::default() },
+            score: 777,
+            max_combo: played,
+            perfect_combo: false,
+            mods: Mods::default(),
+            life_bar: String::new(),
+            timestamp_ticks: 0,
+            online_score_id: 0,
+            target_practice_accuracy: None,
+            frames,
+            rng_seed: None,
+            score_info: None,
+        };
+        (map, replay)
+    }
+
+    #[test]
+    fn the_recorded_score_only_settles_at_the_finish_of_the_original_play() {
+        let (map, replay) = attempt(2);
+        let state = GameState::new(&map, &replay);
+        let scene = Scene::new(&state, Skin::default()).signed_by(&replay);
+        assert_eq!(scene.score_shown(900.0), Some(0));
+        assert_eq!(scene.accuracy_shown(999.0), 100.0);
+        assert_eq!(scene.accuracy_shown(1000.0), 100.0);
+        assert_eq!(scene.accuracy_shown(1001.0), 100.0);
+        assert_eq!(scene.score_shown(1900.0), Some(300));
+        assert_eq!(scene.score_shown(2350.0), Some(777));
+        assert_eq!(state.score_track().unwrap().total(), 600);
+
+        let other = GameState::with_mods(&map, &replay, Mods::new(bits::HIDDEN));
+        let scene = Scene::new(&other, Skin::default()).signed_by(&replay);
+        assert_eq!(scene.score_shown(2350.0), Some(other.score_track().unwrap().total()));
+        assert_ne!(scene.score_shown(2350.0), Some(777));
+    }
+
+    #[test]
+    fn a_failed_play_settles_on_the_recorded_total_at_the_cut() {
+        let (map, replay) = attempt(1);
+        let state = GameState::new(&map, &replay);
+        let end = state.ending().unwrap().time_ms;
+        let scene = Scene::new(&state, Skin::default()).signed_by(&replay);
+        assert_eq!(scene.score_shown(end), Some(777));
+        assert_eq!(scene.score_shown(end + 1_000.0), Some(777));
     }
 }
 

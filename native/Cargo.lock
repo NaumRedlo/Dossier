@@ -1219,6 +1219,7 @@ dependencies = [
  "dossier-replay",
  "dossier-sim",
  "md-5",
+ "tempfile",
  "tiny-skia",
  "zip",
 ]

@@ -85,6 +85,7 @@ jobs:
           out="dossier-${version}-${{ matrix.name }}"
           mkdir -p "$out/licenses"
           cp LICENSE "$out/licenses/LICENSE-Dossier.txt"
+          cp crates/dossier-sim/LICENSE-osu "$out/licenses/LICENSE-osu.txt"
           cp assets/fonts/OFL-*.txt "$out/licenses/"
           bin="native/target/${{ matrix.target }}/release/dossier"
           case "${{ runner.os }}" in

@@ -89,6 +89,7 @@ pub fn render(job: Job<'_>, hitsounds: &Hitsounds<'_>) -> Result<PathBuf, String
         state.playback_rate(),
         &settings,
         state.ending().map(|end| end.time_ms),
+        crate::nightcore::for_replay(replay, beatmap),
     )?;
     let size = std::fs::metadata(&settings.out)
         .map(|written| written.len())
@@ -149,7 +150,7 @@ pub fn render_mania(job: ManiaJob<'_>) -> Result<PathBuf, String> {
     if let Some(font) = font {
         scene = scene.with_font(font);
     }
-    video::encode(&scene, scene.span_ms(), playback.clock_rate(), &settings, None)?;
+    video::encode(&scene, scene.span_ms(), playback.clock_rate(), &settings, None, crate::nightcore::for_replay(replay, beatmap))?;
     let size = std::fs::metadata(&settings.out).map(|written| written.len()).unwrap_or(0);
     settings.events.wrote(&settings.out, size);
     Ok(settings.out)

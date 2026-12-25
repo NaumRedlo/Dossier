@@ -67,6 +67,7 @@ pub mod pools_screen;
 pub mod rating;
 pub mod removal;
 pub mod render;
+mod telegram_video;
 pub mod scan;
 pub mod history;
 pub mod scores;

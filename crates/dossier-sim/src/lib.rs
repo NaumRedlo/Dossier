@@ -3,6 +3,7 @@ pub mod mania;
 pub mod health;
 pub mod judge;
 pub mod multiplier;
+mod random;
 mod ruleset;
 pub mod score;
 mod stacking;
@@ -22,4 +23,4 @@ pub use state::{
     ActiveObject, ComboChain, GameState, MissContext, NearMiss, PlayEnd, PressDetail, PressSummary,
     Snapshot, Suspect, Verification,
 };
-pub use timeline::{TimedKind, TimedObject, Timeline, Tuning};
+pub use timeline::{RandomSettings, TimedKind, TimedObject, Timeline, Tuning};

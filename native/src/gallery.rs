@@ -627,6 +627,7 @@ pub fn main_states(lang: Lang) -> Vec<(String, crate::main_screen::Main)> {
                 size: crate::render::SIZE,
                 fps: 60,
                 crf: 20,
+                max_bytes: None,
                 skin: None,
                 music_level: 1.0,
                 duck_music: true,

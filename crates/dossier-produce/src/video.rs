@@ -95,6 +95,33 @@ impl Encoder {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bitrates {
+    pub video: u64,
+    pub audio: u64,
+}
+
+impl Bitrates {
+    /// Leave space for MP4 tables and the encoder's initial two-second buffer.
+    /// The caller still checks the final file size before uploading it.
+    pub fn for_size(bytes: u64, seconds: f64, audio: bool) -> Result<Self, String> {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return Err("cannot calculate a bitrate without a video duration".into());
+        }
+        let total = (bytes as f64 * 8.0 * 0.95 / (seconds + 2.0)) as u64;
+        let audio = if audio { (total / 5).clamp(48_000, 192_000) } else { 0 };
+        let video = total.saturating_sub(audio).min(100_000_000);
+        if video < 32_000 {
+            return Err("video duration exceeds the available upload budget".into());
+        }
+        Ok(Self { video, audio })
+    }
+
+    pub fn limits(self) -> [String; 4] {
+        ["-maxrate".into(), self.video.to_string(), "-bufsize".into(), (self.video * 2).to_string()]
+    }
+}
+
 pub struct Settings {
     pub encoder: Encoder,
     pub out: std::path::PathBuf,
@@ -105,6 +132,7 @@ pub struct Settings {
     pub to_ms: Option<f64>,
     pub ffmpeg: String,
     pub crf: u32,
+    pub max_bytes: Option<u64>,
 
     pub preset: String,
 
@@ -145,6 +173,7 @@ const SLOW_SPAN_MS: f64 = 700.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioSync {
+    nightcore_input: Option<usize>,
     pub seek_seconds: f64,
 
     pub delay_seconds: f64,
@@ -155,6 +184,7 @@ impl AudioSync {
     pub fn new(from_ms: f64, rate: f64) -> Self {
         Self {
             seek_seconds: (from_ms / 1000.0).max(0.0),
+            nightcore_input: None,
 
             delay_seconds: (-from_ms / 1000.0 / rate).max(0.0),
             tempo: rate,
@@ -166,13 +196,16 @@ impl AudioSync {
         let tempo = ((self.tempo - 1.0).abs() > 1e-9 && (0.5..=2.0).contains(&self.tempo))
             .then_some(self.tempo);
         if self.delay_seconds > 0.0005 {
-            let in_the_musics_own_time = self.delay_seconds * tempo.unwrap_or(1.0);
+            let rate = if self.nightcore_input.is_some() { self.tempo } else { tempo.unwrap_or(1.0) };
+            let in_the_musics_own_time = self.delay_seconds * rate;
             chain.push(format!(
                 "adelay={:.0}:all=1",
                 in_the_musics_own_time * 1000.0
             ));
         }
-        if let Some(tempo) = tempo {
+        if self.nightcore_input.is_some() {
+            chain.push(nightcore_filter(self.tempo));
+        } else if let Some(tempo) = tempo {
             chain.push(format!("atempo={tempo:.6}"));
         }
         (!chain.is_empty()).then(|| chain.join(","))
@@ -335,6 +368,16 @@ struct MusicSlice {
     tempo: f64,
 }
 
+fn nightcore_filter(tempo: f64) -> String {
+    // NC keeps the same pitch even at custom lazer speeds and during slow motion.
+    let mut filter = String::from("aresample=44100,asetrate=66150,aresample=44100");
+    if (tempo - 1.5).abs() > 1e-9 {
+        filter.push(',');
+        filter.push_str(&atempo_chain(tempo / 1.5));
+    }
+    filter
+}
+
 fn atempo_chain(mut tempo: f64) -> String {
     let mut factors = Vec::new();
     while tempo < 0.5 - 1e-9 {
@@ -390,6 +433,7 @@ pub fn encode(
     rate: f64,
     settings: &Settings,
     fail_at_ms: Option<f64>,
+    nightcore: Option<crate::nightcore::Nightcore<'_>>,
 ) -> Result<(), String> {
     let plan = Plan::new(span, rate, settings, fail_at_ms)?;
     let (width, height) = settings.size;
@@ -401,6 +445,11 @@ pub fn encode(
         .fail_at_ms
         .map(|at| (at - plan.from_ms) / 1000.0 / rate);
     let warp = plan.music_warp();
+    let drums = nightcore
+        .filter(|_| settings.audio.is_some() && settings.music_level > 0.0)
+        .map(|nc| nc.render(&plan))
+        .transpose()
+        .map_err(|e| format!("Nightcore percussion: {e}"))?;
     let mut child = spawn(
         settings,
         sync,
@@ -408,6 +457,7 @@ pub fn encode(
         warp.as_deref(),
         plan.video_seconds,
         plan.from_ms,
+        drums.as_ref().map(|file| file.path()),
     )?;
     let drained = drain_stderr(&mut child);
     let mut stdin = child
@@ -642,11 +692,12 @@ fn backdrop_filter(
 
 fn spawn(
     settings: &Settings,
-    sync: AudioSync,
+    mut sync: AudioSync,
     stall_at_seconds: Option<f64>,
     music_warp: Option<&[MusicSlice]>,
     video_seconds: f64,
     from_ms: f64,
+    drums: Option<&Path>,
 ) -> Result<Child, String> {
     let (width, height) = settings.size;
     let mut command = crate::quiet(&settings.ffmpeg);
@@ -682,6 +733,10 @@ fn spawn(
         music = Some(command_input_index(&mut inputs));
     }
 
+    if let Some(path) = drums {
+        command.args(["-f", "s16le", "-ar", "44100", "-ac", "1", "-i"]).arg(path);
+        sync.nightcore_input = Some(command_input_index(&mut inputs));
+    }
     let mut hits = None;
     if let Some(pcm) = &settings.hitsounds {
         command
@@ -735,8 +790,12 @@ fn spawn(
         }
         (None, None) => {}
     }
+    let rates = settings.max_bytes
+        .map(|bytes| Bitrates::for_size(bytes, video_seconds, audio.is_some()))
+        .transpose()?;
     if audio.is_some() {
-        command.args(["-c:a", "aac", "-b:a", "192k"]);
+        let bitrate = rates.map_or(192_000, |rate| rate.audio);
+        command.args(["-c:a", "aac", "-b:a", &bitrate.to_string()]);
 
         command.arg("-shortest");
     }
@@ -750,10 +809,17 @@ fn spawn(
         }
     }
 
-    command
-        .args(["-c:v", settings.encoder.codec()])
-        .args(settings.encoder.quality(settings.crf, &settings.preset))
-        .args([
+    command.args(["-c:v", settings.encoder.codec()])
+        .args(settings.encoder.quality(settings.crf, &settings.preset));
+    if let Some(rate) = rates {
+        // Constrain the first x264 encode. Keep hardware quality modes intact
+        // and let the upload path handle any oversized hardware output.
+        if settings.encoder == Encoder::Software {
+            command.args(rate.limits());
+        }
+        command.args(["-movflags", "+faststart"]);
+    }
+    command.args([
             "-pix_fmt",
             settings.encoder.pixels(),
             "-colorspace",
@@ -844,6 +910,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bitrate_budget_includes_sound_and_buffer_even_for_long_replays() {
+        let bytes = 128_000_000;
+        for seconds in [1.0, 60.0, 245.0, 1800.0, 7200.0] {
+            let rates = Bitrates::for_size(bytes, seconds, true).unwrap();
+            assert!((48_000..=192_000).contains(&rates.audio));
+            assert!((rates.video + rates.audio) as f64 * (seconds + 2.0) <= bytes as f64 * 8.0 * 0.95);
+            let silent = Bitrates::for_size(bytes, seconds, false).unwrap();
+            assert_eq!(silent.audio, 0);
+            assert!(silent.video >= rates.video);
+        }
+        assert!(Bitrates::for_size(bytes, 245.0, true).unwrap().video < 4_000_000);
+    }
+
+    #[test]
+    fn invalid_or_impossible_budgets_are_refused() {
+        for duration in [0.0, -0.5, f64::INFINITY, f64::NAN] {
+            assert!(Bitrates::for_size(128_000_000, duration, true).is_err());
+        }
+        assert!(Bitrates::for_size(0, 1.0, false).is_err());
+        assert!(Bitrates::for_size(100, 1000.0, true).is_err());
+    }
+
+    #[test]
     fn translucent_white_on_white_does_not_turn_grey() {
         let film = Backdrop {
             path: Default::default(),
@@ -913,7 +1002,7 @@ mod tests {
         assert!(!Encoder::Nvenc.works("ffmpeg"));
     }
 
-    fn settings() -> Settings {
+    pub(super) fn settings() -> Settings {
         Settings {
             encoder: Encoder::Software,
             out: std::path::PathBuf::from("out.mp4"),
@@ -923,6 +1012,7 @@ mod tests {
             to_ms: None,
             ffmpeg: "ffmpeg".to_owned(),
             crf: 20,
+            max_bytes: None,
             preset: "veryfast".to_owned(),
             music_level: 1.0,
             duck_music: true,
@@ -1277,6 +1367,9 @@ fn audio_filter(
             String::new()
         };
 
+        let percussion = sync.nightcore_input.map_or_else(String::new, |input| {
+            format!("[song];[song][{input}:a]amix=inputs=2:duration=longest:normalize=0")
+        });
         if let Some(slices) = music_warp {
             let reach = slices.last().map_or(0.0, |s| s.end_s);
             let mut graph = format!(
@@ -1292,12 +1385,12 @@ fn audio_filter(
                     "[w{k}]atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{}[p{k}];",
                     slice.start_s,
                     slice.end_s,
-                    atempo_chain(slice.tempo)
+                    if sync.nightcore_input.is_some() { nightcore_filter(slice.tempo) } else { atempo_chain(slice.tempo) }
                 ));
             }
             let joins: String = (0..slices.len()).map(|k| format!("[p{k}]")).collect();
             graph.push_str(&format!(
-                "{joins}concat=n={}:v=0:a=1{ducked},{}[m]",
+                "{joins}concat=n={}:v=0:a=1{percussion}{ducked},{}[m]",
                 slices.len(),
                 pad_to(video_seconds)
             ));
@@ -1305,7 +1398,7 @@ fn audio_filter(
         }
         let mut chain = Vec::new();
         if let Some(tempo) = sync.filter() {
-            chain.push(tempo);
+            chain.push(format!("{tempo}{percussion}"));
         }
         if (level - 1.0).abs() > f32::EPSILON {
             chain.push(format!("volume={level}"));
@@ -1385,6 +1478,46 @@ mod filter_tests {
 
     fn sync(rate: f64) -> AudioSync {
         AudioSync::new(0.0, rate)
+    }
+
+    #[test]
+    fn nightcore_pitches_only_music_and_keeps_custom_tempo() {
+        let mut nc = AudioSync::new(-1500.0, 1.2);
+        nc.nightcore_input = Some(2);
+        let graph = audio_filter(Some(1), Some(3), &nc, None, None, 10.0, (0.8, 0.3), false).unwrap();
+        assert!(graph.contains("adelay=1500:all=1,aresample=44100,asetrate=66150,aresample=44100,atempo=0.800000"));
+        assert!(graph.contains("[song][2:a]amix=inputs=2:duration=longest:normalize=0,volume=0.8"));
+        assert!(graph.contains("[3:a]volume=0.3[h]"));
+        let slices = [MusicSlice { start_s: 0.0, end_s: 1.0, tempo: 1.5 },
+                      MusicSlice { start_s: 1.0, end_s: 2.0, tempo: 0.75 }];
+        let warp = audio_filter(Some(1), None, &nc, None, Some(&slices), 2.0, (1.0, 1.0), false).unwrap();
+        assert_eq!(warp.matches("asetrate=66150").count(), 2);
+        assert!(warp.contains("atempo=0.500000"));
+        assert_eq!(warp.matches("[song][2:a]").count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires ffmpeg with lavfi"]
+    fn nightcore_ffmpeg_pitch_and_percussion() {
+        let map = dossier_beatmap::Beatmap::parse("osu file format v14\n[TimingPoints]\n1500,500,4,1,1,100,1,0\n").unwrap();
+        let plan = Plan::new((0.0, 3000.0), 1.5, &super::tests::settings(), None).unwrap();
+        let drums = crate::nightcore::for_test(&map).render(&plan).unwrap();
+        for (nc, expected) in [(false, 440), (true, 660)] {
+            let mut s = sync(1.5);
+            let mut cmd = crate::quiet("ffmpeg");
+            cmd.args(["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5:sample_rate=48000"]);
+            if nc {
+                s.nightcore_input = Some(1);
+                cmd.args(["-f", "s16le", "-ar", "44100", "-ac", "1", "-i"]).arg(drums.path());
+            }
+            let graph = audio_filter(Some(0), None, &s, None, None, 2.0, (1.0, 1.0), false).unwrap();
+            let out = cmd.args(["-filter_complex", &graph, "-map", "[a]", "-t", "2", "-ar", "44100", "-ac", "1", "-f", "s16le", "-"]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let pcm: Vec<_> = out.stdout.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]])).collect();
+            let hz = pcm[4410..26460].windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count() as i32 * 2;
+            assert!((hz - expected).abs() <= 2, "{hz} Hz");
+            assert_eq!(pcm[46000..49000].iter().any(|x| x.unsigned_abs() > 200), nc);
+        }
     }
 
     #[test]
@@ -1589,6 +1722,7 @@ mod fail_timing {
             to_ms: None,
             ffmpeg: "ffmpeg".into(),
             crf: 20,
+            max_bytes: None,
             preset: "veryfast".into(),
             music_level: 1.0,
             duck_music: true,

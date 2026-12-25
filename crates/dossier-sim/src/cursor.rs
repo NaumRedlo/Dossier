@@ -55,13 +55,18 @@ impl Clone for CursorTrack {
 }
 
 impl CursorTrack {
-    pub fn new(mut frames: Vec<ReplayFrame>) -> Self {
+    pub(crate) fn gameplay_frames(frames: &[ReplayFrame]) -> &[ReplayFrame] {
         // Some stable exports append empty frames at time zero after gameplay ends.
         if let Some(last) = frames.iter().rposition(|f| f.time_ms != 0 || f.x != 0.0 || f.y != 0.0 || f.keys.0 != 0) {
             if frames[last].time_ms > 0 {
-                frames.truncate(last + 1);
+                return &frames[..=last];
             }
         }
+        frames
+    }
+
+    pub fn new(mut frames: Vec<ReplayFrame>) -> Self {
+        frames.truncate(Self::gameplay_frames(&frames).len());
         let buttons = Self::button_states(&frames);
         let mut travelled = Vec::with_capacity(frames.len());
         let mut walked = 0.0f64;

@@ -433,7 +433,8 @@ pub fn performance(
     let mut effective = effective(score, attributes, mods);
     let hits = score.total_hits();
 
-    let windows = crate::hit_windows(attributes.overall_difficulty_raw, mods.speed_multiplier());
+    let clock = attributes.clock_rate.unwrap_or_else(|| mods.speed_multiplier());
+    let windows = crate::hit_windows(attributes.overall_difficulty_raw, clock);
     let difficulty = overall_difficulty(2.0 * windows.0);
 
     let mut multiplier = crate::PERFORMANCE_BASE_MULTIPLIER;

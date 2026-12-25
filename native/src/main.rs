@@ -5,6 +5,21 @@ use dossier_native::gallery;
 use dossier_native::{settings, App, WINDOW};
 use iced::{window, Size};
 
+fn requested_replay(arg: Option<&String>) -> dossier_native::library::Entry {
+    let path = std::path::Path::new(arg.map(String::as_str).unwrap_or_default());
+    dossier_native::library::open_replay(path).unwrap_or_else(|| {
+        eprintln!("could not read replay {}", path.display());
+        std::process::exit(1)
+    })
+}
+
+fn or_exit<T>(result: Result<T, String>) -> T {
+    result.unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(1)
+    })
+}
+
 fn main() -> iced::Result {
     dossier_native::crash::install();
     let args: Vec<String> = std::env::args().collect();
@@ -47,17 +62,7 @@ fn main() -> iced::Result {
         return Ok(());
     }
     if let Some(at) = args.iter().position(|a| a == "--render") {
-        let replay = std::path::PathBuf::from(args.get(at + 1).cloned().unwrap_or_default());
-        let folder = replay.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-        let Some(source) = dossier_native::sources::folder_at(&folder) else {
-            eprintln!("no replays beside {}", replay.display());
-            std::process::exit(1);
-        };
-        let library = dossier_native::library::read(&[source]);
-        let Some(entry) = library.entries.iter().find(|e| e.path == replay) else {
-            eprintln!("{} is not in the library", replay.display());
-            std::process::exit(1);
-        };
+        let entry = requested_replay(args.get(at + 1));
         let (Some(map), Some(ffmpeg)) = (&entry.map, dossier_native::checks::ffmpeg_on_path()) else {
             eprintln!("no map on disk or no ffmpeg");
             std::process::exit(1);
@@ -75,6 +80,7 @@ fn main() -> iced::Result {
             size: ((height * 16 / 9 + 1) & !1, height),
             fps: std::env::var("DOSSIER_RENDER_FPS").ok().and_then(|f| f.parse().ok()).unwrap_or(60),
             crf: 20,
+            max_bytes: None,
             skin: said.skin.clone(),
             music_level: said.music_level,
             duck_music: true,
@@ -86,44 +92,38 @@ fn main() -> iced::Result {
         };
         println!("skin {:?} · {:?}", ask.skin, ask.play);
         let started = std::time::Instant::now();
+        let mut saved = false;
         dossier_native::render::perform(ask, &mut |step| {
             println!("{:>7.2?} {step:?}", started.elapsed());
+            if let dossier_native::render::Step::Failed(why) = &step {
+                eprintln!("{why}");
+            }
+            saved |= matches!(step, dossier_native::render::Step::Saved(..));
             true
         });
+        if !saved {
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if let Some(at) = args.iter().position(|a| a == "--frame") {
-        let replay = std::path::PathBuf::from(args.get(at + 1).cloned().unwrap_or_default());
+        let entry = requested_replay(args.get(at + 1));
         let when: f64 = args.get(at + 2).and_then(|t| t.parse().ok()).unwrap_or(10_000.0);
         let out = std::path::PathBuf::from(args.get(at + 3).cloned().unwrap_or_else(|| "frame.png".to_owned()));
-        let folder = replay.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-        let Some(source) = dossier_native::sources::folder_at(&folder) else {
-            eprintln!("no replays beside {}", replay.display());
-            std::process::exit(1);
-        };
-        let library = dossier_native::library::read(&[source]);
-        let Some(entry) = library.entries.iter().find(|e| e.path == replay) else {
-            eprintln!("{} is not in the library", replay.display());
-            std::process::exit(1);
-        };
         let Some(map) = &entry.map else {
             eprintln!("no map on disk");
             std::process::exit(1);
         };
         let said = dossier_native::settings::Settings::load();
         if args.get(at + 2).map(String::as_str) == Some("list") {
-            for (when, what) in dossier_native::render::verdicts(&entry.path, &map.file, &entry.map_hash).unwrap_or_default() {
+            for (when, what) in or_exit(dossier_native::render::verdicts(&entry.path, &map.file, &entry.map_hash)) {
                 println!("{when:>9.0} ms  {what}");
             }
             return Ok(());
         }
-        match dossier_native::render::still(&entry.path, &map.file, &entry.map_hash, said.skin.as_deref(), said.hud, when, (1280, 720)) {
-            Ok(png) => {
-                let _ = std::fs::write(&out, png);
-                println!("{} at {when} ms", out.display());
-            }
-            Err(why) => eprintln!("{why}"),
-        }
+        let png = or_exit(dossier_native::render::still(&entry.path, &map.file, &entry.map_hash, said.skin.as_deref(), said.hud, when, (1280, 720)));
+        or_exit(std::fs::write(&out, png).map_err(|why| format!("{}: {why}", out.display())));
+        println!("{} at {when} ms", out.display());
         return Ok(());
     }
 
@@ -164,7 +164,7 @@ fn main() -> iced::Result {
                 "  {} · {} · {} · {:.2}% · {} · {} · {}",
                 entry.played_at,
                 entry.player,
-                entry.map_line().unwrap_or_else(|| format!("? {}", &entry.map_hash[..8])),
+                entry.map_line().unwrap_or_else(|| format!("? {}", entry.map_hash.chars().take(8).collect::<String>())),
                 entry.accuracy,
                 entry.grade.letter(),
                 entry.outcome.mark(),
@@ -174,7 +174,7 @@ fn main() -> iced::Result {
         return Ok(());
     }
     dossier_native::checks::lend_ffmpeg_to_path();
-    if dossier_native::REHEARSAL.get().is_none() && !settings::first_run() && dossier_native::updates::on_launch(settings::Settings::load().quiet_updates) {
+    if dossier_native::REHEARSAL.get().is_none() && !settings::first_run() && dossier_native::updates::on_launch(&settings::Settings::load()) {
         return Ok(());
     }
     let _alone = match (dossier_native::REHEARSAL.get().is_none() && std::env::var_os("DOSSIER_BESIDE").is_none()).then(dossier_native::instance::claim) {

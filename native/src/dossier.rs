@@ -910,10 +910,9 @@ fn places<'a>(ground: &Ground<'a>, whose: &Whose<'a>, t: f32) -> Element<'a, Mes
     let w = ground.words;
     let catalog = ground.catalog;
     let you = whose.at;
-    let many = catalog.people.len();
     let mut tiles: Vec<Element<'a, Message>> = Vec::new();
     for board in Board::ALL {
-        let place = catalog.position_on(board, you).unwrap_or(0);
+        let (place, many) = catalog.group_position_on(board, you).unwrap_or((0, 0));
         let moved = catalog.people[you].moved[board.index()];
         let colour = match place {
             1 => theme::GRADE_S,
@@ -1616,7 +1615,7 @@ fn profile_scale(progress: f32) -> f32 {
 }
 
 pub fn columns<'a>(ground: &Ground<'a>, whose: &Whose<'a>, room: f32, t: f32, progress: f32) -> Element<'a, Message> {
-    let shape: fn(f32) -> Vec<Lane<Block>> = if whose.person.outside { plan_outside } else { plan };
+    let shape: fn(f32) -> Vec<Lane<Block>> = if ground.catalog.in_group(whose.person) { plan } else { plan_outside };
     let planned = shape(room);
     let mut pieces = Vec::new();
     for lane in &planned {

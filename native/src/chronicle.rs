@@ -1255,7 +1255,7 @@ fn me_card<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
         (value.abs() > 0.004).then(|| (format!("{}{}", if value > 0.0 { "+" } else { "−" }, screen::decimal(w, value.abs() as f32, places)), value > 0.0))
     };
     let at = ground.catalog.people.iter().position(|person| person.you);
-    let in_group = at.and_then(|at| ground.catalog.ranked(Board::Pp).iter().position(|x| *x == at)).map(|x| x + 1);
+    let in_group = at.and_then(|at| ground.catalog.group_position_on(Board::Pp, at)).map(|(place, _)| place);
     let f = ui::tally(ground.section_t, 0.1);
     let coral = theme::ACCENT_LIGHT;
     let place_w = match in_group {

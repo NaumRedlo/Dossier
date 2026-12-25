@@ -517,14 +517,40 @@ impl Catalog {
         order
     }
 
+    pub fn in_group(&self, person: &Person) -> bool {
+        !person.outside && (self.chat.is_some() || self.staged)
+    }
+
     /// One player's position without allocating or sorting an entire leaderboard.
     /// Equal values keep their input order, exactly like the stable sort in ranked.
+    #[cfg(test)]
     pub(crate) fn position_on(&self, board: Board, at: usize) -> Option<usize> {
         let value = board.value(self.people.get(at)?);
         let ahead = self.people.iter().enumerate().filter(|(index, person)| {
             value.total_cmp(&board.value(person)).then_with(|| index.cmp(&at)).is_lt()
         }).count();
         Some(ahead + 1)
+    }
+
+    /// One group member's standing and group size, excluding server-only outsiders.
+    pub(crate) fn group_position_on(&self, board: Board, at: usize) -> Option<(usize, usize)> {
+        let target = self.people.get(at)?;
+        if !self.in_group(target) {
+            return None;
+        }
+        let value = board.value(target);
+        let mut ahead = 0usize;
+        let mut total = 0usize;
+        for (index, person) in self.people.iter().enumerate() {
+            if person.outside {
+                continue;
+            }
+            total += 1;
+            if value.total_cmp(&board.value(person)).then_with(|| index.cmp(&at)).is_lt() {
+                ahead += 1;
+            }
+        }
+        Some((ahead + 1, total))
     }
 
     pub fn marked(&mut self, everyone: &[wire::Person]) {
@@ -1855,6 +1881,19 @@ mod tests {
             }
             assert_eq!(catalog.position_on(board, catalog.people.len()), None);
         }
+    }
+
+    #[test]
+    fn group_standing_is_hidden_without_a_bot_group_and_ignores_outsiders() {
+        let said: wire::Community = serde_json::from_str(ANSWER).expect("the answer reads");
+        let mut catalog = Catalog::from_wire(said);
+        assert_eq!(catalog.group_position_on(Board::Pp, 0), Some((1, 2)));
+        assert_eq!(catalog.group_position_on(Board::Pp, 1), Some((2, 2)));
+        catalog.people.push(Person { name: "Outsider".into(), pp: 99_999, outside: true, ..Person::default() });
+        assert_eq!(catalog.group_position_on(Board::Pp, 0), Some((1, 2)), "outsiders never shift group places");
+        assert_eq!(catalog.group_position_on(Board::Pp, 2), None, "outsiders have no group place");
+        catalog.chat = None;
+        assert_eq!(catalog.group_position_on(Board::Pp, 0), None, "unlinked accounts without a group have no group place");
     }
 
     #[test]

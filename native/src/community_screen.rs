@@ -1418,6 +1418,8 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         container(empty(w.t("people-no-results"))).height(160.0).width(Length::Fill).into()
     } else {
         let across = columns_for(ground, 520.0).clamp(1, 2);
+        let body_wide = (ground.width - 80.0).max(320.0);
+        let card_wide = (body_wide - across.saturating_sub(1) as f32 * PEOPLE_GAP) / across as f32;
         let total_rows = shown.len().div_ceil(across);
         let (first_row, last_row) = people_window(total_rows, ground.people_offset, ground.feed_view);
         let start = (first_row * across).min(shown.len());
@@ -1427,7 +1429,7 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
                 Someone::Member(at, person) => (if person.outside { None } else { place_of(*at) }, is_friend(person)),
                 Someone::Friend(_) => (None, true),
             };
-            someone_card(ground, one, place, friend)
+            someone_card(ground, one, place, friend, card_wide)
         }).collect();
         if first_row == 0 && last_row == total_rows {
             grid(cards, across, PEOPLE_GAP)
@@ -1456,7 +1458,7 @@ fn people<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     page.into()
 }
 
-fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>, friend: bool) -> Element<'a, Message> {
+fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>, friend: bool, card_wide: f32) -> Element<'a, Message> {
     let w = ground.words;
     let side = PERSON_FACE;
     let ring = online_ring(one.online());
@@ -1497,11 +1499,28 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
         Someone::Friend(_) if crate::community::creator(osu_id) => crate::badge::name_colour(Some(CREATOR_TIER), CREATOR_STAGE),
         Someone::Friend(_) => INK,
     };
-    // Let badges and the PP column claim their space before sizing the name.
-    // Short names keep their badge next to the last letter.
-    let said = container(ui::moving_text(one.name().to_owned(), theme::SANS_SEMI, 19.0, ink))
-        .max_width(ui::text_width(one.name(), theme::SANS_SEMI, 19.0).ceil())
-        .width(Length::Fill);
+    let main = w.lang().group(u64::from(one.pp()));
+    let side_fact = rank_of(w, one.rank());
+    let numbers_w = ui::text_width(&main, theme::SANS_SEMI, 26.0)
+        .max(ui::text_width(&side_fact, theme::SANS, 13.0))
+        .ceil();
+    let mark_w = match one {
+        Someone::Member(_, person) if mark_of(ground, person).is_some() => 17.0 + 5.0,
+        Someone::Friend(_) if crate::community::creator(osu_id) => 18.0 + 5.0,
+        _ => 0.0,
+    };
+    let hearts_w = if supporter {
+        let count = level.clamp(1, 3) as f32;
+        7.0 + 12.0 + count * 13.0 + (count - 1.0) * 2.0
+    } else {
+        0.0
+    };
+    let name_max = (card_wide - 44.0 - PERSON_PLACE - (side + 6.0) - 48.0 - numbers_w - mark_w - hearts_w - 4.0).max(60.0);
+    // Shrink to the name so badges stay next to the last letter, while long names scroll inside name_max.
+    let said = container(
+        ui::marquee(vec![ui::piece(one.name().to_owned(), theme::SANS_SEMI, 19.0, ink)]).width(Length::Shrink)
+    )
+    .max_width(name_max);
     let mut name = row![match one {
         Someone::Member(_, person) => with_mark(ground, person, said, 17.0),
         Someone::Friend(_) if crate::community::creator(osu_id) => row![said, crate::badge::mark(Some(CREATOR_TIER), CREATOR_STAGE, 18.0)].spacing(5).align_y(iced::Center).into(),
@@ -1555,8 +1574,6 @@ fn someone_card<'a>(ground: &Ground<'a>, one: &Someone<'a>, place: Option<usize>
     if has_marks {
         words = words.push(marks);
     }
-    let main = w.lang().group(u64::from(one.pp()));
-    let side_fact = rank_of(w, one.rank());
     let main_colour = PEOPLE_RED;
     let numbers = column![
         text(main).font(theme::SANS_SEMI).size(26.0).wrapping(text::Wrapping::None).color(ui::faded(main_colour)),

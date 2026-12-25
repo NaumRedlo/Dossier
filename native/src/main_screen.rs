@@ -1832,7 +1832,9 @@ impl Main {
         };
             if active { Some(Message::UserInput(action.map(Box::new))) } else { action }
         })];
-        parts.push(self.input_pointer.wakeups().map(|_| Message::UserInput(None)));
+        if !self.hidden && !self.minimized {
+            parts.push(self.input_pointer.wakeups().map(|_| Message::UserInput(None)));
+        }
         if !self.settings.token.is_empty() && !self.gallery {
             if self.billing.waiting() {
                 parts.push(iced::time::every(crate::billing::EVERY).map(|_| Message::Billing(crate::billing::Message::Poll)));

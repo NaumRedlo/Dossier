@@ -5,6 +5,7 @@ mod pictures;
 mod billing;
 mod video_control;
 mod settings_preview;
+mod thumbnail;
 use crate::ui::media::{cover_pixels, picture_limits, read_picture};
 
 mod video_view;
@@ -9287,12 +9288,21 @@ fn scene_pixels(picture: ::image::DynamicImage) -> Option<image::Handle> {
 }
 
 pub fn decoded(path: &Path, max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
-    let picture = read_picture(std::io::BufReader::new(std::fs::File::open(path).ok()?))?;
-    shaped(picture, max_width, cover)
+    decode_picture(std::io::BufReader::new(std::fs::File::open(path).ok()?), max_width, cover)
 }
 
 pub fn decoded_from(bytes: &[u8], max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
-    shaped(read_picture(std::io::Cursor::new(bytes))?, max_width, cover)
+    decode_picture(std::io::Cursor::new(bytes), max_width, cover)
+}
+
+fn decode_picture(input: impl std::io::BufRead + std::io::Seek, max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
+    if cover.is_none() {
+        return shaped(read_picture(input)?, max_width, None);
+    }
+    // Keep only one full-resolution cover in this decode path at a time.
+    static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = DECODING.lock().unwrap_or_else(|e| e.into_inner());
+    shaped(thumbnail::decode(input)?, max_width, cover)
 }
 
 pub fn decoded_bounded(bytes: &[u8], max_width: u32, max_pixels: u32) -> Option<image::Handle> {
@@ -9317,7 +9327,7 @@ pub fn decoded_bounded(bytes: &[u8], max_width: u32, max_pixels: u32) -> Option<
 
 fn shaped(picture: ::image::DynamicImage, max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
     let picture = match cover {
-        Some((w, h)) => cover_pixels(picture, w, h, ::image::imageops::FilterType::Triangle)?,
+        Some((w, h)) => return Some(image::Handle::from_rgba(w, h, thumbnail::resize(&picture, w, h)?.into_raw())),
         None if max_width == 0 => return None,
         None if picture.width() > max_width || picture.height() > 4096 => {
             picture.resize(max_width, 4096, ::image::imageops::FilterType::Triangle)

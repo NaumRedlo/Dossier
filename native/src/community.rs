@@ -521,6 +521,10 @@ impl Catalog {
         !person.outside && (self.chat.is_some() || self.staged)
     }
 
+    pub fn member_in_group(&self, at: usize) -> bool {
+        self.people.get(at).is_some_and(|person| self.in_group(person))
+    }
+
     /// One player's position without allocating or sorting an entire leaderboard.
     /// Equal values keep their input order, exactly like the stable sort in ranked.
     #[cfg(test)]
@@ -534,10 +538,10 @@ impl Catalog {
 
     /// One group member's standing and group size, excluding server-only outsiders.
     pub(crate) fn group_position_on(&self, board: Board, at: usize) -> Option<(usize, usize)> {
-        let target = self.people.get(at)?;
-        if !self.in_group(target) {
+        if !self.member_in_group(at) {
             return None;
         }
+        let target = self.people.get(at)?;
         let value = board.value(target);
         let mut ahead = 0usize;
         let mut total = 0usize;

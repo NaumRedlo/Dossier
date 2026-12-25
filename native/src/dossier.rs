@@ -1615,7 +1615,8 @@ fn profile_scale(progress: f32) -> f32 {
 }
 
 pub fn columns<'a>(ground: &Ground<'a>, whose: &Whose<'a>, room: f32, t: f32, progress: f32) -> Element<'a, Message> {
-    let shape: fn(f32) -> Vec<Lane<Block>> = if ground.catalog.in_group(whose.person) { plan } else { plan_outside };
+    let in_group = ground.catalog.member_in_group(whose.at) && ground.catalog.in_group(whose.person);
+    let shape: fn(f32) -> Vec<Lane<Block>> = if in_group { plan } else { plan_outside };
     let planned = shape(room);
     let mut pieces = Vec::new();
     for lane in &planned {

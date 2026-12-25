@@ -5,8 +5,7 @@ mod pictures;
 mod billing;
 mod video_control;
 mod settings_preview;
-mod thumbnail;
-use crate::ui::media::{cover_pixels, picture_limits, read_picture};
+use crate::ui::media::{cover_pixels, picture_limits, read_picture, thumbnail};
 
 mod video_view;
 const VIDEO_THUMB: (u32, u32) = (96, 54);
@@ -111,7 +110,7 @@ pub enum Message {
     NewsPosts(String, Result<Vec<crate::news::Post>, String>),
     NewsPicture(String, Option<image::Handle>),
     NewsMoving(String, Moving),
-    NewsFrost(String, crate::community_screen::Frost),
+    NewsCover(String, image::Handle, Option<crate::community_screen::Frost>),
     LiveArrive,
     CommunityArrived(Result<crate::community::wire::Community, crate::bot::Refused>),
     AccountReply(u64, Box<Message>),
@@ -4959,8 +4958,8 @@ impl Main {
                 }
                 Task::batch(tasks)
             }
-            Message::NewsFrost(url, frost) => {
-                self.news_frosts.insert(url, frost);
+            Message::NewsCover(url, handle, frost) => {
+                self.cover_arrived(url, handle, frost);
                 Task::none()
             }
             Message::ReadFirst => match self.news.stories.first().cloned() {
@@ -8989,30 +8988,31 @@ impl Main {
 }
 
 pub fn fitted_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
+    let _guard = thumbnail::decode_guard();
     let picture = read_picture(std::io::Cursor::new(bytes))?;
-    let picture = if picture.width() > widest || picture.height() > 4096 { picture.resize(widest, 4096, ::image::imageops::FilterType::Lanczos3) } else { picture };
-    let (width, height) = (picture.width(), picture.height());
-    Some(image::Handle::from_rgba(width, height, picture.into_rgba8().into_raw()))
+    fitted_handle(&picture, widest)
+}
+
+fn fitted_handle(picture: &::image::DynamicImage, widest: u32) -> Option<image::Handle> {
+    let rgba = thumbnail::fit(picture, widest, 4096)?;
+    Some(image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
 pub fn poster_bytes(bytes: &[u8]) -> Option<image::Handle> {
+    let _guard = thumbnail::decode_guard();
     let picture = read_picture(std::io::Cursor::new(bytes))?;
-    let high = picture.height().min(300).max(1);
-    let picture = picture.resize(u32::MAX, high, ::image::imageops::FilterType::Lanczos3);
-    let (width, height) = (picture.width(), picture.height());
-    let want = ((height as f32) * crate::community::POSTER_SHAPE).round() as u32;
-    let picture = if width > want { picture.crop_imm((width - want) / 2, 0, want, height) } else {
-        let tall = ((width as f32) / crate::community::POSTER_SHAPE).round().max(1.0) as u32;
-        picture.crop_imm(0, height.saturating_sub(tall) / 2, width, tall.min(height))
-    };
-    let (width, height) = (picture.width(), picture.height());
-    Some(image::Handle::from_rgba(width, height, picture.into_rgba8().into_raw()))
+    let ratio = crate::community::POSTER_SHAPE;
+    let high = picture.height().min(300);
+    let width = ((high as f32 * ratio).round() as u32).min(picture.width()).max(1);
+    let height = ((width as f32 / ratio).round() as u32).min(high).max(1);
+    let poster = thumbnail::resize(&picture, width, height)?;
+    Some(image::Handle::from_rgba(width, height, poster.into_raw()))
 }
 
 pub fn backdrop_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
+    let _guard = thumbnail::decode_guard();
     let picture = read_picture(std::io::Cursor::new(bytes))?;
-    let picture = if picture.width() > widest || picture.height() > 4096 { picture.resize(widest, 4096, ::image::imageops::FilterType::Triangle) } else { picture };
-    let mut soft = picture.into_rgba8();
+    let mut soft = thumbnail::fit(&picture, widest, 4096)?;
     for pixel in soft.pixels_mut() {
         for channel in 0..3 {
             pixel.0[channel] = (f32::from(pixel.0[channel]) * 0.62) as u8;
@@ -9022,7 +9022,7 @@ pub fn backdrop_bytes(bytes: &[u8], widest: u32) -> Option<image::Handle> {
     Some(image::Handle::from_rgba(width, height, soft.into_raw()))
 }
 
-const PICTURE_LANES: usize = 6;
+const PICTURE_LANES: usize = 2;
 
 #[derive(Debug, Clone)]
 pub struct CommunityCache {
@@ -9068,9 +9068,7 @@ pub fn flag_shape(bytes: Vec<u8>) -> Vec<u8> {
 }
 
 pub fn covered_bytes(bytes: &[u8], width: u32, height: u32) -> Option<image::Handle> {
-    let picture = read_picture(std::io::Cursor::new(bytes))?;
-    let picture = cover_pixels(picture, width, height, ::image::imageops::FilterType::Lanczos3)?.into_rgba8();
-    Some(image::Handle::from_rgba(width, height, picture.into_raw()))
+    decoded_from(bytes, width, Some((width, height)))
 }
 
 pub const MOVING_FRAMES: usize = 24;
@@ -9089,6 +9087,7 @@ pub fn moving_bytes(bytes: &[u8], side: u32) -> Option<Moving> {
     if !bytes.starts_with(b"GIF8") {
         return None;
     }
+    let _guard = thumbnail::decode_guard();
     use ::image::ImageDecoder;
     let mut decoder = ::image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
     decoder.set_limits(picture_limits()).ok()?;
@@ -9280,9 +9279,8 @@ pub(crate) fn scene_picture(path: &Path) -> Option<image::Handle> {
 }
 
 fn scene_pixels(picture: ::image::DynamicImage) -> Option<image::Handle> {
-    let scaled = if picture.width() > SCENE_WIDTH || picture.height() > SCENE_WIDTH * 2 {
-        picture.resize(SCENE_WIDTH, SCENE_WIDTH * 2, ::image::imageops::FilterType::Triangle)
-    } else { picture };
+    let scaled = ::image::DynamicImage::ImageRgba8(thumbnail::fit(&picture, SCENE_WIDTH, SCENE_WIDTH * 2)?);
+    drop(picture);
     let rgba = scaled.fast_blur(3.0).into_rgba8();
     Some(image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
@@ -9296,46 +9294,33 @@ pub fn decoded_from(bytes: &[u8], max_width: u32, cover: Option<(u32, u32)>) -> 
 }
 
 fn decode_picture(input: impl std::io::BufRead + std::io::Seek, max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
-    if cover.is_none() {
-        return shaped(read_picture(input)?, max_width, None);
-    }
-    // Keep only one full-resolution cover in this decode path at a time.
-    static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = DECODING.lock().unwrap_or_else(|e| e.into_inner());
-    shaped(thumbnail::decode(input)?, max_width, cover)
+    let _guard = thumbnail::decode_guard();
+    shaped(read_picture(input)?, max_width, cover)
 }
 
 pub fn decoded_bounded(bytes: &[u8], max_width: u32, max_pixels: u32) -> Option<image::Handle> {
-    let mut picture = read_picture(std::io::Cursor::new(bytes))?;
     if max_width == 0 || max_pixels == 0 {
         return None;
     }
+    let _guard = thumbnail::decode_guard();
+    let picture = read_picture(std::io::Cursor::new(bytes))?;
     let (w, h) = (picture.width().max(1), picture.height().max(1));
     let mut scale = if w > max_width { max_width as f64 / w as f64 } else { 1.0 };
     let scaled_pixels = (w as f64 * scale) * (h as f64 * scale);
     if scaled_pixels > f64::from(max_pixels) {
         scale *= (f64::from(max_pixels) / scaled_pixels).sqrt();
     }
-    if scale < 0.999 {
-        let nw = ((w as f64 * scale).floor() as u32).max(1);
-        let nh = ((h as f64 * scale).floor() as u32).max(1);
-        picture = picture.resize_exact(nw, nh, ::image::imageops::FilterType::Triangle);
-    }
-    let rgba = picture.into_rgba8();
+    let nw = ((w as f64 * scale).floor() as u32).clamp(1, max_pixels);
+    let nh = ((h as f64 * scale).floor() as u32).clamp(1, max_pixels / nw);
+    let rgba = thumbnail::fit(&picture, nw, nh)?;
     Some(image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
 fn shaped(picture: ::image::DynamicImage, max_width: u32, cover: Option<(u32, u32)>) -> Option<image::Handle> {
-    let picture = match cover {
-        Some((w, h)) => return Some(image::Handle::from_rgba(w, h, thumbnail::resize(&picture, w, h)?.into_raw())),
-        None if max_width == 0 => return None,
-        None if picture.width() > max_width || picture.height() > 4096 => {
-            picture.resize(max_width, 4096, ::image::imageops::FilterType::Triangle)
-        }
-        None => picture,
-    };
-    let rgba = picture.into_rgba8();
-    Some(image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
+    match cover {
+        Some((w, h)) => Some(image::Handle::from_rgba(w, h, thumbnail::resize(&picture, w, h)?.into_raw())),
+        None => fitted_handle(&picture, max_width),
+    }
 }
 
 const DIM: [(f32, f32); 5] = [(0.0, 0.98), (0.3, 0.66), (0.5, 0.66), (0.72, 0.96), (1.0, 0.99)];

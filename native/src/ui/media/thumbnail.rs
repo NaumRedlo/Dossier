@@ -2,11 +2,17 @@
 //! floating-point intermediate can be much larger than the requested thumbnail.
 use ::image::{DynamicImage, GenericImageView, RgbaImage};
 
-fn buffer<T: Default + Clone>(len: usize) -> Option<Vec<T>> {
+pub(crate) fn buffer<T: Default + Clone>(len: usize) -> Option<Vec<T>> {
     let mut values = Vec::new();
     values.try_reserve_exact(len).ok()?;
     values.resize(len, T::default());
     Some(values)
+}
+
+// Hold this only during CPU work, never while fetching data or sending a message.
+pub(crate) fn decode_guard() -> std::sync::MutexGuard<'static, ()> {
+    static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DECODING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(super) fn decode(input: impl std::io::BufRead + std::io::Seek) -> Option<DynamicImage> {
@@ -48,16 +54,56 @@ fn weights(index: u32, length: u32, target: u32) -> impl Iterator<Item = (u32, f
     (first..end).map(move |i| (i, (1.0 - (i as f32 - centre).abs() / radius).max(0.0)))
 }
 
-pub(super) fn resize(src: &DynamicImage, w: u32, h: u32) -> Option<RgbaImage> {
+pub(crate) fn fit(src: &DynamicImage, max_w: u32, max_h: u32) -> Option<RgbaImage> {
     let (sw, sh) = src.dimensions();
-    if sw.min(sh).min(w).min(h) == 0 || w.max(h) > 16_384 || w * h > 32 * 1024 * 1024 {
+    if sw.min(sh).min(max_w).min(max_h) == 0 {
         return None;
     }
-    let scale = (sw as f64 / w as f64).min(sh as f64 / h as f64);
-    let cw = ((w as f64 * scale).round() as u32).clamp(1, sw);
-    let ch = ((h as f64 * scale).round() as u32).clamp(1, sh);
+    let scale = (max_w as f64 / sw as f64)
+        .min(max_h as f64 / sh as f64)
+        .min(1.0);
+    let w = ((sw as f64 * scale).round() as u32).max(1);
+    let h = ((sh as f64 * scale).round() as u32).max(1);
+    sample(src, w, h, sw, sh)
+}
+
+pub(crate) fn resize(
+    src: &impl GenericImageView<Pixel = ::image::Rgba<u8>>,
+    w: u32,
+    h: u32,
+) -> Option<RgbaImage> {
+    let (sw, sh) = src.dimensions();
+    let (cw, ch) = super::cover_size(sw, sh, w, h)?;
+    sample(src, w, h, cw, ch)
+}
+
+pub(crate) fn empty(w: u32, h: u32) -> Option<RgbaImage> {
+    if w.min(h) == 0 || w.max(h) > 16_384 || w * h > 32 * 1024 * 1024 {
+        return None;
+    }
+    RgbaImage::from_raw(w, h, buffer((w * h * 4) as usize)?)
+}
+
+fn sample(
+    src: &impl GenericImageView<Pixel = ::image::Rgba<u8>>,
+    w: u32,
+    h: u32,
+    cw: u32,
+    ch: u32,
+) -> Option<RgbaImage> {
+    let (sw, sh) = src.dimensions();
+    if sw.max(sh) > 16_384 {
+        return None;
+    }
     let (left, top) = ((sw - cw) / 2, (sh - ch) / 2);
-    let mut pixels = buffer::<u8>((w * h * 4) as usize)?;
+    let mut output = empty(w, h)?;
+    let pixels = output.as_mut();
+    if (cw, ch) == (w, h) {
+        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            pixel.copy_from_slice(&src.get_pixel(left + i as u32 % w, top + i as u32 / w).0);
+        }
+        return Some(output);
+    }
     let mut row = buffer::<[f32; 4]>(cw as usize)?;
     for y in 0..h {
         row.fill([0.0; 4]);
@@ -91,7 +137,7 @@ pub(super) fn resize(src: &DynamicImage, w: u32, h: u32) -> Option<RgbaImage> {
             }
         }
     }
-    RgbaImage::from_raw(w, h, pixels)
+    Some(output)
 }
 
 #[cfg(test)]
@@ -135,10 +181,19 @@ mod tests {
     }
 
     #[test]
+    fn fitted_frost_keeps_the_aspect_ratio_and_limits_both_axes() {
+        let portrait = DynamicImage::new_rgb8(640, 4096);
+        assert_eq!(fit(&portrait, 640, 1280).unwrap().dimensions(), (200, 1280));
+        let small = DynamicImage::new_rgb8(20, 10);
+        assert_eq!(fit(&small, 640, 1280).unwrap().dimensions(), (20, 10));
+        assert!(fit(&small, 0, 1280).is_none());
+    }
+
+    #[test]
     fn transparent_pixels_do_not_tint_the_cover() {
         let mut src = RgbaImage::from_pixel(2, 2, ::image::Rgba([255, 0, 0, 0]));
         src.put_pixel(0, 0, ::image::Rgba([0, 0, 255, 255]));
-        let result = resize(&src.into(), 1, 1).unwrap();
+        let result = resize(&src, 1, 1).unwrap();
         assert_eq!(result.get_pixel(0, 0).0, [0, 0, 255, 64]);
     }
 }

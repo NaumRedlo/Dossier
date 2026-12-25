@@ -471,7 +471,11 @@ pub(crate) fn avatar_of(url: &str) -> Option<PathBuf> {
         return Some(face);
     }
     let bytes = crate::news::picture(url)?;
-    let picture = image::load_from_memory(&bytes).ok()?.resize_to_fill(128, 128, image::imageops::FilterType::Triangle).to_rgba8();
+    let picture = {
+        let _guard = crate::ui::media::thumbnail::decode_guard();
+        let source = crate::ui::media::read_picture(std::io::Cursor::new(bytes))?;
+        crate::ui::media::thumbnail::resize(&source, 128, 128)?
+    };
     picture.save_with_format(&face, image::ImageFormat::Png).ok()?;
     Some(face)
 }

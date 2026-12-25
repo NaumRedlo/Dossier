@@ -1628,12 +1628,13 @@ pub struct Frost {
 
 impl Frost {
     pub fn of(bytes: &[u8]) -> Option<Frost> {
-        let picture = ::image::load_from_memory(bytes).ok()?;
-        let soft = if picture.width() > FROST_WIDE {
-            picture.resize(FROST_WIDE, u32::MAX, ::image::imageops::FilterType::Triangle)
-        } else {
-            picture
-        }.into_rgba8();
+        let _guard = crate::ui::media::thumbnail::decode_guard();
+        let picture = crate::ui::media::read_picture(std::io::Cursor::new(bytes))?;
+        Self::from_picture(&picture)
+    }
+
+    pub(crate) fn from_picture(picture: &::image::DynamicImage) -> Option<Frost> {
+        let soft = crate::ui::media::thumbnail::fit(picture, FROST_WIDE, 1280)?;
         let (width, height) = soft.dimensions();
         Some(Frost { width, height, pixels: std::sync::Arc::new(soft.into_raw()) })
     }

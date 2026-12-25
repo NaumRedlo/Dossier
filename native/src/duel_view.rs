@@ -1135,16 +1135,8 @@ fn meeting_half_banner(handle: &iced::widget::image::Handle, left: bool, wide: f
         if let Some((_, cached)) = cache.iter().find(|(old, _)| *old == key) {
             return Some(cached.clone());
         }
-        let source = match handle {
-            Handle::Rgba { width, height, pixels, .. } => ::image::RgbaImage::from_raw(*width, *height, pixels.to_vec()),
-            Handle::Bytes(_, bytes) => ::image::load_from_memory(bytes).ok().map(|img| img.to_rgba8()),
-            Handle::Path(_, path) => ::image::open(path).ok().map(|img| img.to_rgba8()),
-        }
-        .filter(|img| img.width() > 0 && img.height() > 0)?;
         let half_w = ((w as f32) * 0.58).ceil().max(2.0) as u32;
-        let filled = ::image::DynamicImage::ImageRgba8(source)
-            .resize_to_fill(half_w, h, ::image::imageops::FilterType::Triangle)
-            .to_rgba8();
+        let filled = crate::ui::media::cover_rgba(handle, half_w, h)?;
         let count = (filled.width() * filled.height()).max(1) as f32;
         let bright = filled
             .pixels()
@@ -1157,7 +1149,7 @@ fn meeting_half_banner(handle: &iced::widget::image::Handle, left: bool, wide: f
         let radius = (18.0_f32.min(high / 2.0) / 2.0).max(1.0);
         let (top_x, bot_x) = (0.57 * w as f32, 0.43 * w as f32);
         let x_start = if left { 0 } else { w.saturating_sub(half_w) };
-        let mut out = ::image::RgbaImage::new(w, h);
+        let mut out = crate::ui::media::thumbnail::empty(w, h)?;
         for (px, py, pixel) in out.enumerate_pixels_mut() {
             let x = px as f32 + 0.5;
             let y = py as f32 + 0.5;

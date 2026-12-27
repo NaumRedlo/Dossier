@@ -1906,7 +1906,7 @@ pub fn view<'a>(state: &'a State, roles: &[String], w: &Words, now: i64, wide: f
         Tab::People => people::people_view(w, state, roles, k),
     };
     let status: Element<'a, Message> = if let Some(why) = &state.failed {
-        strong(w.with("desk-failed", &[("why", why.clone())]), 13.0, BAD)
+        ui::states::Notice::Error.line(w.with("desk-failed", &[("why", why.clone())]), k)
     } else if state.inspecting.is_some() {
         ui::loading(18.0)
     } else if let Some(notice) = &state.notice {

@@ -2902,17 +2902,17 @@ impl Main {
                         )));
                     }
                 }
-                Effect::Withdraw(pool) => {
+                Effect::Withdraw { id, kind, key } => {
                     let (server, token, device) = (
                         self.settings.server.clone(),
                         self.settings.token.clone(),
                         self.settings.device.clone(),
                     );
                     tasks.push(self.for_account(ui::in_thread(move || {
-                        let result = crate::bot::withdraw(&server, &token, &device, &pool)
+                        let result = crate::bot::withdraw_publication(&server, &token, &device, &kind, &key)
                             .map_err(|e| e.to_string());
                         Message::Community(crate::community_screen::Message::Pools(P::Withdrawn(
-                            pool.id, result,
+                            id, result,
                         )))
                     })));
                 }

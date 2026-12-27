@@ -83,7 +83,7 @@ pub(super) fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a,
             container(if state.loading {
                 ui::loading_centered(26.0 * k)
             } else {
-                words(w.t("desk-label-empty"), 16.0 * k, MUTED)
+                ui::states::Notice::Empty(Icon::Pool).line(w.t("desk-label-empty"), k)
             }).center_x(Length::Fill),
             container(line_button_k(w.t("desk-add-tournament"), Some(Message::Adding(true)), k)).width(280.0 * k)]
             .spacing(24).align_x(Alignment::Center);
@@ -320,7 +320,7 @@ pub(super) fn label_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a,
             ));
         }
         if !shown_any {
-            items = items.push(words(w.t("desk-label-list-empty"), 13.0 * k, FAINT));
+            items = items.push(ui::states::Notice::Empty(Icon::File).line(w.t("desk-label-list-empty"), k));
         }
         aside = aside.push(scrollable(items).direction(ui::hidden_bar()).height(Length::Fill));
     }

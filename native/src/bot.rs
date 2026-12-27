@@ -150,7 +150,7 @@ pub fn kamerton_suggest(
     device: &str,
     req: &KamertonRequest,
 ) -> Result<KamertonReply, Refused> {
-    let reply = authorized(server)?
+    let reply = long(server, Duration::from_secs(25))?
         .post(format!("{server}/render/pools/kamerton"))
         .header("X-Render-Worker", crate::bot::worker(device))
         .bearer_auth(token)
@@ -233,10 +233,23 @@ pub fn publish_with(
     crate::net::json(status(reply)?).map_err(Refused::Network)
 }
 
+pub fn withdraw_publication(server: &str, token: &str, device: &str, kind: &str, key: &str) -> Result<(), Refused> {
+    let reply = authorized(server)?
+        .delete(format!(
+            "{server}/render/catalog/{}/{}",
+            crate::net::segment(kind).map_err(Refused::Said)?,
+            crate::net::segment(key).map_err(Refused::Said)?,
+        ))
+        .header("X-Render-Worker", crate::bot::worker(device))
+        .bearer_auth(token)
+        .send()
+        .map_err(|e| Refused::Network(e.to_string()))?;
+    status(reply).map(|_| ())
+}
+
 pub fn withdraw(server: &str, token: &str, device: &str, pool: &crate::pools::Pool) -> Result<(), Refused> {
     let kind = if pool.collection { "collection" } else { "pool" };
-    let reply = authorized(server)?.delete(format!("{server}/render/catalog/{kind}/{}", crate::net::segment(&pool.id).map_err(Refused::Said)?)).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
-    status(reply).map(|_| ())
+    withdraw_publication(server, token, device, kind, &pool.id)
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]

@@ -417,14 +417,19 @@ pub fn overlay<'a>(draft: &'a Draft, publishing: bool, words: &'a Words) -> Elem
     if draft.already_published {
         footer = footer.push(
             button(
-                text(words.t("pools-withdraw"))
-                    .font(SANS_SEMI)
-                    .size(12.5)
-                    .color(Color { a: k, ..theme::DANGER }),
+                row![
+                    glyph(Icon::Trash, 13.0, theme::DANGER),
+                    text(words.t("pools-delete-server"))
+                        .font(SANS_SEMI)
+                        .size(12.5)
+                        .color(Color { a: k, ..theme::DANGER }),
+                ]
+                .spacing(6.0)
+                .align_y(Alignment::Center),
             )
             .padding(Padding::from([8, 12]))
             .on_press_maybe((!publishing).then(|| Message::WithdrawPool(draft.pool_id.clone())))
-            .style(style::pill_quiet(k, 9.0)),
+            .style(style::pill_danger(k, 9.0)),
         );
     }
     footer = footer

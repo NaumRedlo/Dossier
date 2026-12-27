@@ -354,7 +354,10 @@ impl Main {
             Message::Tab(tab) => {
                 self.sharing.tab = tab;
                 match tab {
-                    Tab::Received => self.inbox_task(true),
+                    Tab::Received => {
+                        self.sharing.failed = false;
+                        self.inbox_task(true)
+                    }
                     Tab::Mine => Task::none(),
                 }
             }
@@ -934,14 +937,20 @@ impl Main {
 
     pub(super) fn received_empty(&self) -> Element<'_, Outer> {
         let w = &self.words;
-        let (title, under) = match (self.sharing.loaded, self.sharing.registered) {
-            (false, _) if self.sharing.failed => (w.t("received-unavailable"), String::new()),
-            (false, _) => (w.t("asking-bot"), String::new()),
-            (true, false) => (w.t("no-received"), w.t("share-not-registered")),
-            (true, true) => (w.t("no-received"), w.t("no-received-how")),
+        use ui::states::Notice;
+        let empty = match (self.sharing.loaded, self.sharing.failed) {
+            (false, true) => Notice::Error.view(
+                w.t("received-unavailable"), None,
+                Some(ui::states::action(w.t("community-retry"), Outer::Sharing(Message::Tab(Tab::Received)))),
+            ),
+            (false, false) => Notice::Loading.view(w.t("asking-bot"), None, None),
+            (true, _) => Notice::Empty(crate::glyphs::Icon::Film).view(
+                w.t("no-received"),
+                Some(w.t(if self.sharing.registered { "no-received-how" } else { "share-not-registered" })),
+                None,
+            ),
         };
-        let empty = column![text(title).font(theme::SANS_SEMI).size(theme::TITLE).color(ui::faded(INK)), ui::cap(under)].spacing(6).align_x(iced::Center);
-        container(empty).width(Length::Fill).height(Length::Fill).center(Length::Fill).into()
+        container(empty).center(Length::Fill).into()
     }
 
     pub(super) fn received_head(&self) -> Element<'_, Outer> {
@@ -1137,13 +1146,16 @@ impl Main {
         match (&self.sharing.receivers, &self.sharing.receivers_failed) {
             (_, Some(why)) => {
                 let said = if why == "not there" { w.t("share-not-registered") } else { w.t("share-failed-list") };
-                top = top.push(container(ui::cap(said)).padding(Padding::ZERO.top(12.0)));
+                let retry = (why != "not there").then(|| ui::states::action(w.t("community-retry"), Outer::Sharing(Message::Pick)));
+                top = top.push(ui::states::Notice::Error.view(said, None, retry));
             }
             (None, None) => {
-                top = top.push(container(ui::mono_small(w.t("asking-bot"), MUTED)).padding(Padding::ZERO.top(12.0)));
+                top = top.push(ui::states::Notice::Loading.view(w.t("asking-bot"), None, None));
             }
             (Some(people), None) if people.is_empty() => {
-                top = top.push(container(column![ui::body(w.t("share-nobody"), INK), ui::cap(w.t("share-nobody-how"))].spacing(4)).padding(Padding::ZERO.top(12.0)));
+                top = top.push(ui::states::Notice::Empty(crate::glyphs::Icon::People).view(
+                    w.t("share-nobody"), Some(w.t("share-nobody-how")), None,
+                ));
             }
             (Some(people), None) => {
                 let mut rows = column![].spacing(2).width(Length::Fill);

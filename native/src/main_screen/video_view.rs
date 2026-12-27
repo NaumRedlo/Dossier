@@ -76,14 +76,12 @@ impl Main {
             (true, true, _) => self.videos_lone(self.received_empty()),
             (true, false, _) => self.videos_listed(self.received_head(), self.sharing.videos.iter().map(|got| self.received_row(got)).collect()),
             (false, _, true) => {
-                let empty = column![
-                    text(w.t("no-videos")).font(theme::SANS_SEMI).size(theme::TITLE).color(ui::faded(INK)),
-                    ui::cap(w.t("render-one")),
-                    container(ui::primary(w.t("back-to-replays"), Some(Message::Show(Overlay::None)))).padding(Padding::ZERO.top(12.0)),
-                ]
-                .spacing(6)
-                .align_x(iced::Center);
-                self.videos_lone(container(empty).width(Length::Fill).height(Length::Fill).center(Length::Fill).into())
+                let empty = ui::states::Notice::Empty(crate::glyphs::Icon::Film).view(
+                    w.t("no-videos"),
+                    Some(w.t("render-one")),
+                    Some(ui::primary(w.t("back-to-replays"), Some(Message::Show(Overlay::None)))),
+                );
+                self.videos_lone(container(empty).center(Length::Fill).into())
             }
             (false, _, false) => self.videos_listed(self.video_head(), self.store.videos.iter().enumerate().map(|(at, video)| self.video_row(at, video)).collect()),
         };
@@ -462,32 +460,18 @@ impl Main {
                 true => format!("{}  {}", video.player, w.mb(video.size)),
                 false => format!("{} — {}  {}", video.player, ui::shortened(video.map_line(), 44), w.mb(video.size)),
             };
-            let middle = column![
-                picture,
-                container(text(w.t("delete-video")).font(theme::SANS_SEMI).size(20.0).color(ui::faded(INK))).padding(Padding::ZERO.top(16.0)),
-                text(who).font(theme::SANS).size(theme::CAPTION).align_x(iced::Center).color(ui::faded(MUTED)),
-                text(w.t("to-the-bin")).font(theme::SANS).size(11.0).align_x(iced::Center).color(ui::faded(FAINT)),
-                container(
-                    row![ui::quiet(w.t("keep"), Some(Message::KeepVideo)), ui::primary(w.t("delete"), Some(Message::DeleteVideo))]
-                        .spacing(8)
-                        .align_y(iced::Center)
-                )
-                .padding(Padding::ZERO.top(18.0)),
-            ]
-            .spacing(6)
-            .align_x(iced::Center)
-            .width(ASK_WIDE);
-            let risen = ui::grown(iced::widget::opaque(middle), iced::Point::new(0.5, 0.5), 0.0, 0.97 + 0.03 * k);
-            stack![
-                iced::widget::opaque(mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::KeepVideo)),
-                container(risen).width(Length::Fill).height(Length::Fill).center(Length::Fill),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+            let mut dialog = crate::confirm::Dialog::new(
+                crate::confirm::Tone::Danger,
+                w.t("delete-video"),
+                format!("{who}\n{}", w.t("to-the-bin")),
+                (w.t("delete"), Message::DeleteVideo),
+                (w.t("keep"), Message::KeepVideo),
+            );
+            dialog.preview = Some(picture);
+            dialog.scale = 0.97 + 0.03 * k;
+            crate::confirm::overlay(dialog)
         })
     }
 }
 
 const ASK_THUMB: (f32, f32) = (176.0, 99.0);
-const ASK_WIDE: f32 = 400.0;

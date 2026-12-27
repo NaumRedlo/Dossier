@@ -199,9 +199,9 @@ pub(super) fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         }
     } else if shown.is_empty() {
         let action = if ground.people_query.is_empty() {
-            ui::small_button(w.t("feed-filter-action"), Message::PeopleFilter(PeopleFilter::All))
+            ui::states::action(w.t("feed-filter-action"), Message::PeopleFilter(PeopleFilter::All))
         } else {
-            ui::small_button(w.t("feed-search-action"), Message::PeopleSearch(String::new()))
+            ui::states::action(w.t("feed-search-action"), Message::PeopleSearch(String::new()))
         };
         collection::Notice::Empty(Icon::Search).view(w.t("people-no-results"), None, Some(action))
     } else {

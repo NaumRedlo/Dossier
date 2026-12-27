@@ -113,7 +113,7 @@ pub(super) fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide
         list = list.push(if state.loading {
             ui::loading_centered(24.0 * k)
         } else {
-            words(w.t("desk-queue-empty"), 14.0, FAINT)
+            ui::states::Notice::Empty(Icon::File).line(w.t("desk-queue-empty"), k)
         });
     }
     let (low, high) = state.stars.unwrap_or((0.0, crate::carousel::STARS_TOP));
@@ -156,7 +156,7 @@ pub(super) fn queue_view<'a>(w: &Words, state: &'a State, now: i64, k: f32, wide
         None => container(if state.loading {
             ui::loading_centered(28.0 * k)
         } else {
-            words(w.t("desk-queue-empty"), 14.0, FAINT)
+            ui::states::Notice::Empty(Icon::File).line(w.t("desk-queue-empty"), k)
         }).padding(20).width(Length::Fill).into(),
     };
     row![aside, container(detail).max_width(1040.0)].spacing(14).height(Length::Fill).into()

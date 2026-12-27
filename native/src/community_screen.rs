@@ -452,7 +452,6 @@ impl Ground<'_> {
 
 const READ_WIDE: f32 = 760.0;
 const TURNING: f32 = 16.0;
-const TURNING_LARGE: f32 = 26.0;
 const GRID_GAP: f32 = 10.0;
 const STAGE_ROOM: Padding = Padding { top: 6.0, right: 40.0, bottom: 28.0, left: 40.0 };
 
@@ -942,13 +941,16 @@ pub(crate) fn grid<'a>(cells: Vec<Element<'a, Message>>, columns: usize, gap: f3
 
 pub(crate) fn source_state<'a>(ground: &Ground<'a>, source: &str) -> Element<'a, Message> {
     let w = ground.words;
-    let quiet = |words: String, colour: Color| -> Element<'a, Message> {
-        button(ui::mono_small(words, colour)).padding(0).style(ui::button_faded(theme::bare)).on_press(Message::Refresh).into()
-    };
-    if ground.failed.contains(source) && !ground.loading.contains(source) {
-        return quiet(w.t("news-failed"), ACCENT);
+    if ground.loading.contains(source) {
+        return ui::loading(TURNING);
     }
-    ui::turning_if(ground.loading.contains(source), TURNING)
+    if ground.failed.contains(source) {
+        return row![
+            collection::Notice::Error.line(w.t("refresh-failed"), 1.0),
+            ui::states::action(w.t("community-retry"), Message::Refresh),
+        ].spacing(8).align_y(iced::Center).into();
+    }
+    Space::new().into()
 }
 
 pub(crate) fn empty_panel<'a>(icon: Icon, title: String, note: Option<String>) -> Element<'a, Message> {
@@ -958,18 +960,7 @@ pub(crate) fn empty_panel<'a>(icon: Icon, title: String, note: Option<String>) -
 }
 
 pub(crate) fn empty<'a>(words: String) -> Element<'a, Message> {
-    let k = ui::fade();
-    let panel = container(
-        text(words).font(theme::SANS).size(13.0).color(ui::faded(MUTED)).align_x(iced::alignment::Horizontal::Center),
-    )
-    .padding([16, 22])
-    .max_width(360.0)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.025 * k))),
-        border: Border { radius: theme::CARD_RADIUS.into(), ..Border::default() },
-        ..container::Style::default()
-    });
-    container(panel).width(Length::Fill).height(Length::Fill).center(Length::Fill).into()
+    empty_panel(Icon::People, words, None)
 }
 
 pub(crate) fn ago(words: &Words, minutes: u32) -> String {
@@ -1011,15 +1002,11 @@ pub(crate) fn friends_said<'a>(ground: &Ground<'a>) -> Option<Element<'a, Messag
             Some(empty_panel(Icon::People, w.t("friends-empty-title"), Some(w.t("friends-empty-note"))))
         }
         Friends::Staged | Friends::Ready => None,
-        Friends::Waiting => Some(container(ui::turning(TURNING_LARGE)).width(Length::Fill).height(Length::Fill).center(Length::Fill).into()),
+        Friends::Waiting => Some(container(collection::Notice::Loading.view(w.t("asking-bot"), None, None)).center(Length::Fill).into()),
         Friends::Need(need) => Some(empty(w.t(if need == "friends" { "friends-relink" } else { "friends-link" }))),
-        Friends::Failed => Some(
-            container(button(ui::mono_small(w.t("news-failed"), ACCENT)).padding(0).style(ui::button_faded(theme::bare)).on_press(Message::Again))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center(Length::Fill)
-                .into(),
-        ),
+        Friends::Failed => Some(container(collection::Notice::Error.view(
+            w.t("news-failed"), None, Some(ui::states::action(w.t("community-retry"), Message::Again)),
+        )).center(Length::Fill).into()),
     }
 }
 
@@ -1589,7 +1576,7 @@ fn boards<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     .max_width(920.0);
     if adaptive && catalog.collecting {
         let date = crate::clock::format_utc(catalog.week_began + 7 * 86_400 + 3 * 3600, "%d.%m");
-        page = page.push(container(empty(w.with("board-collecting", &[("date", date)]))).height(200.0));
+        page = page.push(container(collection::Notice::Loading.view(w.with("board-collecting", &[("date", date)]), None, None)).height(200.0));
         return rolled(page.into());
     }
     if list.order.is_empty() {
@@ -1662,7 +1649,7 @@ fn comparing<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
         if let Some(person) = people.first() {
             alone = alone.push(ringed(ground, person, 64.0, Color::from_rgba(1.0, 1.0, 1.0, 0.22))).push(text(person.name.clone()).font(theme::SANS_SEMI).size(17.0).color(ui::faded(name_colour(ground, person, INK))));
         }
-        alone = alone.push(empty(w.t(hint)));
+        alone = alone.push(empty_panel(Icon::Compare, w.t(hint), None));
         return rolled(page.push(container(alone).center_x(Length::Fill).padding(Padding::ZERO.top(24.0))).into());
     }
     let label_part = 3;
@@ -1977,7 +1964,7 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             }));
         }
         if shown == 0 {
-            list = list.push(empty(w.t("titles-empty-filter")));
+            list = list.push(empty_panel(Icon::Medal, w.t("titles-empty-filter"), None));
         }
     } else {
         match ground.title_sort {
@@ -1996,7 +1983,7 @@ fn titles<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             }
         }
         if tiles.is_empty() {
-            list = list.push(empty(w.t("titles-empty-filter")));
+            list = list.push(empty_panel(Icon::Medal, w.t("titles-empty-filter"), None));
         } else {
             let cards = tiles.iter().map(card).collect();
             list = list.push(ui::appearing(ui::appear(t, 0), || grid(cards, cols, GRID_GAP)));

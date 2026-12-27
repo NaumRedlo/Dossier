@@ -131,10 +131,18 @@ pub enum PendingConfirm {
     DeletePool {
         id: String,
         also_osu: bool,
+        also_server: bool,
     },
     DeleteCollection {
         id: String,
         also_osu: bool,
+        also_server: bool,
+    },
+    WithdrawServer {
+        id: String,
+        kind: String,
+        key: String,
+        is_collection: bool,
     },
 }
 
@@ -224,7 +232,14 @@ pub enum Message {
     RequestRemoveGame(String),
     AskDeletePool(String),
     AskDeleteCollection(String),
+    AskWithdrawServer {
+        id: String,
+        kind: String,
+        key: String,
+        is_collection: bool,
+    },
     ConfirmToggleAlsoOsu(bool),
+    ConfirmToggleAlsoServer(bool),
     ConfirmAccept,
     ConfirmCancel,
     CollectResult(String, Result<usize, String>),
@@ -251,7 +266,11 @@ pub enum Effect {
     DeletePoolFile(String),
     Publish(Pool),
     PublishWith(Pool, bot::PublishOptions),
-    Withdraw(Pool),
+    Withdraw {
+        id: String,
+        kind: String,
+        key: String,
+    },
     LookupCode(String),
     Collect {
         id: String,
@@ -1009,6 +1028,36 @@ impl State {
             || self.game_collections.iter().any(|c| c.name == pool.name)
     }
 
+    pub fn server_withdraw_target(&self, pool: &Pool) -> Option<(String, String)> {
+        let kind = if pool.collection { "collection" } else { "pool" }.to_owned();
+        if let Some(pub_id) = pool.id.strip_prefix("pub-") {
+            let found = self.publications.iter().find(|p| p.id == pub_id && p.mine)?;
+            let key = if found.local_id.is_empty() {
+                found.id.clone()
+            } else {
+                found.local_id.clone()
+            };
+            return Some((kind, key));
+        }
+        if let Some(found) = self.publications.iter().find(|p| {
+            p.mine
+                && p.kind == kind
+                && (p.local_id == pool.id
+                    || pool.saved.as_ref().is_some_and(|s| s.id == p.id))
+        }) {
+            let key = if found.local_id.is_empty() {
+                found.id.clone()
+            } else {
+                found.local_id.clone()
+            };
+            return Some((kind, key));
+        }
+        if pool.published_revision > 0 {
+            return Some((kind, pool.id.clone()));
+        }
+        None
+    }
+
     fn push_undo(&mut self, id: &str) {
         if let Some(pool) = self.pool(id) {
             self.undo.push(pool.slots.clone());
@@ -1617,7 +1666,20 @@ impl State {
                     return Vec::new();
                 };
                 self.publish_modal = None;
-                vec![Effect::Withdraw(pool)]
+                self.menu_open = None;
+                let (kind, key) = self.server_withdraw_target(&pool).unwrap_or_else(|| {
+                    (
+                        if pool.collection { "collection" } else { "pool" }.to_owned(),
+                        pool.id.clone(),
+                    )
+                });
+                self.confirm = Some(PendingConfirm::WithdrawServer {
+                    id: pool.id,
+                    kind,
+                    key,
+                    is_collection: pool.collection,
+                });
+                Vec::new()
             }
             Message::Rename(name) => {
                 let Some(id) = self.active_id().map(str::to_owned) else {
@@ -2481,6 +2543,7 @@ impl State {
                 self.confirm = Some(PendingConfirm::DeletePool {
                     id,
                     also_osu: false,
+                    also_server: false,
                 });
                 Vec::new()
             }
@@ -2489,6 +2552,23 @@ impl State {
                 self.confirm = Some(PendingConfirm::DeleteCollection {
                     id,
                     also_osu: false,
+                    also_server: false,
+                });
+                Vec::new()
+            }
+            Message::AskWithdrawServer {
+                id,
+                kind,
+                key,
+                is_collection,
+            } => {
+                self.menu_open = None;
+                self.publish_modal = None;
+                self.confirm = Some(PendingConfirm::WithdrawServer {
+                    id,
+                    kind,
+                    key,
+                    is_collection,
                 });
                 Vec::new()
             }
@@ -2497,6 +2577,16 @@ impl State {
                     Some(PendingConfirm::DeletePool { also_osu, .. })
                     | Some(PendingConfirm::DeleteCollection { also_osu, .. }) => {
                         *also_osu = on;
+                    }
+                    _ => {}
+                }
+                Vec::new()
+            }
+            Message::ConfirmToggleAlsoServer(on) => {
+                match &mut self.confirm {
+                    Some(PendingConfirm::DeletePool { also_server, .. })
+                    | Some(PendingConfirm::DeleteCollection { also_server, .. }) => {
+                        *also_server = on;
                     }
                     _ => {}
                 }
@@ -2532,9 +2622,31 @@ impl State {
                             force: true,
                         }]
                     }
-                    PendingConfirm::DeletePool { id, also_osu }
-                    | PendingConfirm::DeleteCollection { id, also_osu } => {
+                    PendingConfirm::WithdrawServer { id, kind, key, .. } => {
+                        vec![Effect::Withdraw { id, kind, key }]
+                    }
+                    PendingConfirm::DeletePool {
+                        id,
+                        also_osu,
+                        also_server,
+                    }
+                    | PendingConfirm::DeleteCollection {
+                        id,
+                        also_osu,
+                        also_server,
+                    } => {
                         let mut effects = Vec::new();
+                        if also_server {
+                            if let Some(pool) = self.pool(&id) {
+                                if let Some((kind, key)) = self.server_withdraw_target(pool) {
+                                    effects.push(Effect::Withdraw {
+                                        id: id.clone(),
+                                        kind,
+                                        key,
+                                    });
+                                }
+                            }
+                        }
                         if also_osu {
                             if let Some(name) = self.pool(&id).map(|p| p.name.clone()) {
                                 if let Some(col) = self
@@ -2778,16 +2890,43 @@ impl State {
             }
             Message::Withdrawn(id, result) => {
                 if result.is_ok() {
-                    self.publications.retain(|p| p.local_id != id && p.id != id);
+                    let pub_id = id.strip_prefix("pub-").unwrap_or(&id).to_owned();
+                    let saved_pub_id = self
+                        .pool(&id)
+                        .and_then(|p| p.saved.as_ref().map(|s| s.id.clone()));
+                    self.publications.retain(|p| {
+                        p.local_id != id
+                            && p.id != id
+                            && p.id != pub_id
+                            && p.local_id != pub_id
+                            && saved_pub_id.as_deref() != Some(p.id.as_str())
+                    });
                     self.rebuild_pub_previews();
-                    if let Some(pool) = self.pool_mut(&id) {
+                    let mut effects = Vec::new();
+                    if id.starts_with("pub-") {
+                        self.list.retain(|p| p.id != id);
+                        if self.active_id() == Some(id.as_str()) {
+                            self.screen = Screen::Shelf;
+                        }
+                    }
+                    let local_target = self
+                        .list
+                        .iter()
+                        .position(|p| {
+                            !p.id.starts_with("pub-")
+                                && (p.id == id
+                                    || p.saved.as_ref().is_some_and(|s| s.id == pub_id))
+                        });
+                    if let Some(pos) = local_target {
+                        let pool = &mut self.list[pos];
                         pool.published_revision = 0;
                         pool.saved = None;
-                        let saved_pool = pool.clone();
-                        return vec![Effect::SavePool(saved_pool), Effect::Say("pools-toast-withdrawn")];
+                        effects.push(Effect::SavePool(pool.clone()));
                     }
+                    effects.push(Effect::Say("pools-toast-withdrawn"));
+                    return effects;
                 }
-                Vec::new()
+                vec![Effect::Say("pools-toast-withdraw-failed")]
             }
             Message::Measured(hash, mods, result) => {
                 self.measures.put(&hash, mods, result.clone());
@@ -2938,7 +3077,7 @@ fn confirm_view<'a>(
                 "pools-confirm-add"
             }),
             cancel_label: words.t("pools-confirm-cancel"),
-            checkbox: None,
+            checkboxes: Vec::new(),
             on_confirm: Message::ConfirmAccept,
             on_cancel: Message::ConfirmCancel,
         },
@@ -2948,44 +3087,94 @@ fn confirm_view<'a>(
             body: words.t("pools-confirm-running-body"),
             confirm_label: words.t("pools-confirm-delete"),
             cancel_label: words.t("pools-confirm-cancel"),
-            checkbox: None,
+            checkboxes: Vec::new(),
             on_confirm: Message::ConfirmAccept,
             on_cancel: Message::ConfirmCancel,
         },
-        PendingConfirm::DeletePool { id, also_osu } => {
+        PendingConfirm::WithdrawServer { is_collection, .. } => confirm::Spec {
+            tone: Tone::Danger,
+            title: words.t(if *is_collection {
+                "pools-confirm-withdraw-col"
+            } else {
+                "pools-confirm-withdraw-pool"
+            }),
+            body: words.t(if *is_collection {
+                "pools-confirm-withdraw-col-body"
+            } else {
+                "pools-confirm-withdraw-pool-body"
+            }),
+            confirm_label: words.t("pools-delete-server"),
+            cancel_label: words.t("pools-confirm-cancel"),
+            checkboxes: Vec::new(),
+            on_confirm: Message::ConfirmAccept,
+            on_cancel: Message::ConfirmCancel,
+        },
+        PendingConfirm::DeletePool {
+            id,
+            also_osu,
+            also_server,
+        } => {
             let in_game = state.pool(id).is_some_and(|p| state.is_in_game(p));
+            let on_server = state
+                .pool(id)
+                .is_some_and(|p| state.server_withdraw_target(p).is_some());
+            let mut checkboxes: Vec<(String, bool, Box<dyn Fn(bool) -> Message + 'a>)> = Vec::new();
+            if on_server {
+                checkboxes.push((
+                    words.t("pools-confirm-also-server"),
+                    *also_server,
+                    Box::new(Message::ConfirmToggleAlsoServer),
+                ));
+            }
+            if in_game {
+                checkboxes.push((
+                    words.t("pools-confirm-also-osu"),
+                    *also_osu,
+                    Box::new(Message::ConfirmToggleAlsoOsu),
+                ));
+            }
             confirm::Spec {
                 tone: Tone::Danger,
                 title: words.t("pools-confirm-delete-pool"),
                 body: words.t("pools-confirm-delete-pool-body"),
                 confirm_label: words.t("pools-confirm-delete"),
                 cancel_label: words.t("pools-confirm-cancel"),
-                checkbox: in_game.then(|| {
-                    (
-                        words.t("pools-confirm-also-osu"),
-                        *also_osu,
-                        Box::new(Message::ConfirmToggleAlsoOsu) as Box<dyn Fn(bool) -> Message + 'a>,
-                    )
-                }),
+                checkboxes,
                 on_confirm: Message::ConfirmAccept,
                 on_cancel: Message::ConfirmCancel,
             }
         }
-        PendingConfirm::DeleteCollection { id, also_osu } => {
+        PendingConfirm::DeleteCollection {
+            id,
+            also_osu,
+            also_server,
+        } => {
             let in_game = state.pool(id).is_some_and(|p| state.is_in_game(p));
+            let on_server = state
+                .pool(id)
+                .is_some_and(|p| state.server_withdraw_target(p).is_some());
+            let mut checkboxes: Vec<(String, bool, Box<dyn Fn(bool) -> Message + 'a>)> = Vec::new();
+            if on_server {
+                checkboxes.push((
+                    words.t("pools-confirm-also-server"),
+                    *also_server,
+                    Box::new(Message::ConfirmToggleAlsoServer),
+                ));
+            }
+            if in_game {
+                checkboxes.push((
+                    words.t("pools-confirm-also-osu"),
+                    *also_osu,
+                    Box::new(Message::ConfirmToggleAlsoOsu),
+                ));
+            }
             confirm::Spec {
                 tone: Tone::Danger,
                 title: words.t("pools-confirm-delete-col"),
                 body: words.t("pools-confirm-delete-col-body"),
                 confirm_label: words.t("pools-confirm-delete"),
                 cancel_label: words.t("pools-confirm-cancel"),
-                checkbox: in_game.then(|| {
-                    (
-                        words.t("pools-confirm-also-osu"),
-                        *also_osu,
-                        Box::new(Message::ConfirmToggleAlsoOsu) as Box<dyn Fn(bool) -> Message + 'a>,
-                    )
-                }),
+                checkboxes,
                 on_confirm: Message::ConfirmAccept,
                 on_cancel: Message::ConfirmCancel,
             }
@@ -3139,6 +3328,15 @@ mod tests {
             "pools-kamerton-empty",
             "pools-kamerton-offline",
             "pools-kamerton-failed",
+            "pools-delete-server",
+            "pools-confirm-withdraw-pool",
+            "pools-confirm-withdraw-col",
+            "pools-confirm-withdraw-pool-body",
+            "pools-confirm-withdraw-col-body",
+            "pools-confirm-also-server",
+            "pools-toast-withdraw-failed",
+            "pools-kamerton-src-mirror",
+            "pools-kamerton-src-osu",
         ];
         for lang in Lang::ALL {
             let words = Words::new(lang);
@@ -3196,6 +3394,7 @@ mod tests {
         state.confirm = Some(PendingConfirm::DeletePool {
             id: id.clone(),
             also_osu: false,
+            also_server: false,
         });
         assert!(state.handle_escape());
         assert!(state.confirm.is_none());
@@ -3309,5 +3508,73 @@ mod tests {
         assert_eq!(req.target_stars, Some(6.1));
         assert_eq!(req.existing_slots, vec!["NM1", "NM2", "TB"]);
         assert_eq!(req.exclude_sets, vec![501, 502, 503]);
+    }
+
+    #[test]
+    fn withdraw_from_server_confirms_and_cleans_local_and_remote_entries() {
+        let mut state = State::new(std::env::temp_dir().join("dossier-pools-withdraw-test"));
+        let mut pool = Pool::new(Frame::Free, "Cup", 1);
+        let mut s = Slot::empty(Mod::Nm);
+        s.hash = Some("e".repeat(32));
+        pool.slots.push(s);
+        pool.published_revision = 2;
+        pool.saved = Some(pools::Saved {
+            id: "srv99".into(),
+            code: "ZXCV5678".into(),
+            revision: 2,
+            ..Default::default()
+        });
+        let local_id = pool.id.clone();
+        let content: serde_json::Value =
+            serde_json::from_slice(&pool_share::to_file(&pool)).unwrap();
+        state.list.push(pool);
+        state.publications.push(bot::Publication {
+            id: "srv99".into(),
+            code: "ZXCV5678".into(),
+            kind: "pool".into(),
+            name: "Cup".into(),
+            local_id: local_id.clone(),
+            revision: 2,
+            mine: true,
+            content,
+            visibility: "public".into(),
+            publish_at: None,
+            scheduled: false,
+            category: String::new(),
+            tags: Vec::new(),
+            avg_stars: Some(6.1),
+        });
+        state.rebuild_pub_previews();
+
+        // Target resolves to ("pool", local_id)
+        let target = state.server_withdraw_target(state.pool(&local_id).unwrap());
+        assert_eq!(target, Some(("pool".to_owned(), local_id.clone())));
+
+        // Asking to withdraw opens confirmation; accepting emits Effect::Withdraw
+        let _ = state.update(
+            Message::AskWithdrawServer {
+                id: local_id.clone(),
+                kind: "pool".into(),
+                key: local_id.clone(),
+                is_collection: false,
+            },
+            2,
+        );
+        assert!(matches!(state.confirm, Some(PendingConfirm::WithdrawServer { .. })));
+        let effects = state.update(Message::ConfirmAccept, 3);
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::Withdraw { id, kind, key } if id == &local_id && kind == "pool" && key == &local_id
+        )));
+
+        // Withdrawn Ok clears publication, preview, and local saved/published state
+        let after = state.update(Message::Withdrawn(local_id.clone(), Ok(())), 4);
+        assert!(state.publications.is_empty());
+        assert!(state.pub_previews.is_empty());
+        let p = state.pool(&local_id).unwrap();
+        assert_eq!(p.published_revision, 0);
+        assert!(p.saved.is_none());
+        assert!(after.iter().any(|e| matches!(e, Effect::SavePool(_))));
+        assert!(after.iter().any(|e| matches!(e, Effect::Say("pools-toast-withdrawn"))));
     }
 }

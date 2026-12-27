@@ -988,7 +988,7 @@ fn empty_rows<'a>(ground: &Ground<'a>, everything: bool, table: Table) -> Elemen
                 screen::Fault::Denied => (w.t("community-denied"), (w.t("community-connect"), Message::Reconnect, true)),
             };
             let (label, press, primary) = action;
-            let button = if primary { ui::primary(label, Some(press)) } else { ui::small_button(label, press) };
+            let button = if primary { ui::primary(label, Some(press)) } else { ui::states::action(label, press) };
             return collection::Notice::Error.view(w.t("feed-failed-title"), Some(said), Some(button));
         }
         if matches!(ground.fetch, screen::Fetch::Loading) {
@@ -999,20 +999,20 @@ fn empty_rows<'a>(ground: &Ground<'a>, everything: bool, table: Table) -> Elemen
         return collection::Notice::Empty(Icon::Search).view(
             w.t("feed-search-title"),
             Some(w.with("feed-search-text", &[("query", query.to_owned())])),
-            Some(ui::small_button(w.t("feed-search-action"), Message::Search(String::new()))),
+            Some(ui::states::action(w.t("feed-search-action"), Message::Search(String::new()))),
         );
     }
     if ground.filter != Filter::All && !everything {
         return collection::Notice::Empty(Icon::Chart).view(
             w.t("feed-filter-title"),
             Some(w.t("feed-filter-text")),
-            Some(ui::small_button(w.t("feed-filter-action"), Message::Filter(Filter::All))),
+            Some(ui::states::action(w.t("feed-filter-action"), Message::Filter(Filter::All))),
         );
     }
     collection::Notice::Empty(Icon::News).view(
         w.t("feed-quiet-title"),
         Some(w.t("feed-quiet-text")),
-        Some(ui::small_button(w.t("refresh-idle"), Message::Again)),
+        Some(ui::states::action(w.t("refresh-idle"), Message::Again)),
     )
 }
 

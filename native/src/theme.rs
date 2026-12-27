@@ -471,15 +471,17 @@ pub const SANS_SEMI: Font = Font {
     weight: font::Weight::Semibold,
     ..Font::with_name("Commissioner")
 };
-pub const MONO: Font = SANS;
-pub const MONO_BOLD: Font = SANS_SEMI;
+pub const MONO: Font = Font::with_name("IBM Plex Mono");
+pub const MONO_BOLD: Font = Font { weight: font::Weight::Bold, ..MONO };
 
 // Commissioner has U+00D7. U+2715 triggers cold font fallback on the first miss badge.
 pub const CROSS: &str = "×";
 
 pub const STAR_RATING: Font = Font { weight: font::Weight::ExtraBold, ..Font::with_name("Nunito") };
 
-pub const FONTS: [&[u8]; 4] = [
+pub const FONTS: [&[u8]; 6] = [
+    include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../../assets/fonts/IBMPlexMono-Bold.ttf"),
     include_bytes!("../../assets/fonts/Nunito-ExtraBold.ttf"),
     include_bytes!("../../assets/fonts/Commissioner-Regular.ttf"),
     include_bytes!("../../assets/fonts/Commissioner-SemiBold.ttf"),

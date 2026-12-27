@@ -1472,7 +1472,7 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
 
     if s.token.is_empty() {
         blocks.push(
-            container(note(w.t("pref-community-empty")))
+            container(ui::states::Notice::Empty(Icon::People).line(w.t("pref-community-empty"), 1.))
                 .padding([4, 6])
                 .into(),
         );
@@ -1480,7 +1480,7 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
         let here = s.chat_id.or(g.account.map(|me| me.telegram_id));
         let mut send_rows = Vec::new();
         if g.account.is_some_and(|me| !me.telegram) {
-            send_rows.push(container(note(w.t("no-telegram-chats"))).padding([8, 0]).into());
+            send_rows.push(container(ui::states::Notice::Empty(Icon::Chat).line(w.t("no-telegram-chats"), 1.)).padding([8, 0]).into());
         } else if g.chats.is_empty() {
             let k = mark_at(g, "chat-own", true);
             send_rows.push(
@@ -1933,10 +1933,10 @@ fn worker_history<'a>(g: &Ground<'a>) -> El<'a> {
         note(w.t("worker-history-local")),
     ].spacing(12);
     if log.storage_error {
-        body = body.push(note(w.t("worker-history-error")));
+        body = body.push(ui::states::Notice::Error.line(w.t("worker-history-error"), 1.));
     }
     if count == 0 {
-        body = body.push(note(w.t(if only { "worker-history-none" } else { "worker-history-empty" })));
+        body = body.push(ui::states::Notice::Empty(Icon::Clock).line(w.t(if only { "worker-history-none" } else { "worker-history-empty" }), 1.));
     }
     for (index, entry) in log.entries.iter().enumerate().filter(|(_, entry)| !only || entry.reason.is_some()).skip(page * PER_PAGE).take(PER_PAGE) {
         let (status, colour) = if entry.reason.is_some() {
@@ -2422,15 +2422,17 @@ fn preview<'a>(g: &Ground<'a>) -> El<'a> {
         .unwrap_or_else(|| "Dossier".into());
     let picture = match g.preview_frame {
         Some(f) => crate::film::show_rounded(f, crate::film::Fit::Contain, ui::fade(), 8.),
-        None => container(note(g.words.t(if g.preview_failed {
-            "prefs-unavailable"
-        } else if g.preview_title.is_none() {
-            "prefs-no-replay"
-        } else {
-            "prefs-loading"
-        })))
-        .center(Length::Fill)
-        .into(),
+        None => {
+            use ui::states::Notice;
+            let (kind, key) = if g.preview_failed {
+                (Notice::Error, "prefs-unavailable")
+            } else if g.preview_title.is_none() {
+                (Notice::Empty(Icon::Play), "prefs-no-replay")
+            } else {
+                (Notice::Loading, "prefs-loading")
+            };
+            container(kind.line(g.words.t(key), 1.)).center(Length::Fill).into()
+        }
     };
     let (x, y) = s.render_size();
     let title = if g.page == Page::Render {
@@ -2941,12 +2943,10 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
         ));
     }
     if !query.is_empty() && matches == 0 {
-        nav = nav.push(
-            text(w.t("prefs-empty"))
-                .font(theme::SANS)
-                .size(14)
-                .color(ui::faded(MUTED)),
-        );
+        nav = nav.push(ui::states::Notice::Empty(Icon::Search).view(
+            w.t("prefs-empty"), None,
+            Some(ui::states::action(w.t("clear"), Message::Search(String::new()))),
+        ));
     }
     let links = iced::widget::scrollable(nav.width(Length::Fill))
         .id(iced::widget::Id::new("prefs-nav-scroll"))

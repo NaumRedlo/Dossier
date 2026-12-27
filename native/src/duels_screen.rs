@@ -1390,7 +1390,7 @@ fn finished_panel<'a>(w: &Words, state: &State) -> Element<'a, Message> {
     .align_y(Alignment::Center);
     let mut list = column![header].spacing(12);
     if live.finished.is_empty() {
-        list = list.push(words(w.t("duels-finished-none"), 14.0, FAINT));
+        list = list.push(ui::states::Notice::Empty(Icon::Swords).line(w.t("duels-finished-none"), 1.));
     } else {
         let mut rows = column![].spacing(6);
         for duel in live.finished.iter().take(6) {
@@ -1499,7 +1499,11 @@ pub fn view<'a>(state: &State, w: &Words, now: i64, wide: f32) -> Element<'a, Me
         left = left.push(recent);
     }
     if let Some(why) = state.failed.as_ref().or(state.roles_failed.as_ref()) {
-        left = left.push(row![glyph(Icon::Warn, 16.0, LOST), words(w.with("duels-failed", &[("reason", why.clone())]), 14.0, MUTED)].spacing(8).align_y(Alignment::Center));
+        let retry = (state.failed.is_some() && !state.loading)
+            .then(|| ui::states::action(w.t("community-retry"), Message::Again));
+        left = left.push(ui::states::Notice::Error.view(
+            w.with("duels-failed", &[("reason", why.clone())]), None, retry,
+        ));
     }
     let content_width = (wide - 80.0).clamp(1.0, PAGE_WIDTH);
     let stacked = content_width < 820.0;

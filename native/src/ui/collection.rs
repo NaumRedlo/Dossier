@@ -207,52 +207,7 @@ pub(crate) fn window(total: usize, first: usize, visible: usize, buffer: usize) 
     first.saturating_sub(buffer)..total.min(first.saturating_add(visible).saturating_add(buffer))
 }
 
-pub(crate) enum Notice {
-    Loading,
-    Empty(Icon),
-    Error,
-}
-
-impl Notice {
-    pub(crate) fn view<'a, M: Clone + 'a>(
-        self,
-        title: String,
-        note: Option<String>,
-        action: Option<Element<'a, M>>,
-    ) -> Element<'a, M> {
-        let mark = match self {
-            Self::Loading => ui::loading(24.),
-            Self::Empty(icon) => glyph(icon, 22., MUTED),
-            Self::Error => glyph(Icon::Warn, 22., theme::GRADE_S),
-        };
-        let mut body = column![
-            container(mark).center(32),
-            text(title)
-                .font(theme::SANS_SEMI)
-                .size(16)
-                .color(ui::faded(INK))
-                .align_x(iced::Center),
-        ]
-        .spacing(GAP)
-        .align_x(iced::Center);
-        if let Some(note) = note {
-            body = body.push(
-                text(note)
-                    .font(theme::SANS)
-                    .size(14)
-                    .color(ui::faded(MUTED))
-                    .align_x(iced::Center),
-            );
-        }
-        if let Some(action) = action {
-            body = body.push(container(action).padding(iced::Padding::ZERO.top(4)));
-        }
-        container(container(body).max_width(360))
-            .padding([20, 16])
-            .center_x(Length::Fill)
-            .into()
-    }
-}
+pub(crate) use super::states::Notice;
 
 #[cfg(test)]
 mod tests {

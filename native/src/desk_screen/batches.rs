@@ -36,7 +36,7 @@ pub(super) fn batches_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) ->
             container(if state.loading {
                 ui::loading_centered(26.0 * k)
             } else {
-                words(w.t("desk-batches-none"), 15.0 * k, MUTED)
+                ui::states::Notice::Empty(Icon::Pool).line(w.t("desk-batches-none"), k)
             }).center_x(Length::Fill),
             container(main_button_k(w.t("desk-add-tournament"), Some(Message::Adding(true)), k)).width(260.0 * k),
         ]

@@ -9,6 +9,7 @@ use super::{
     sharing, Main, Message, Pairing, HINT_SHOWN, NAME_WIDTH, PANEL, REST_BRAND_SCALE, ROOM_GAP,
     ROOM_SIDE, ROOM_TOP,
 };
+use crate::confirm::{self, Dialog, Tone};
 use crate::settings_screen as prefs;
 use crate::theme::{self, FAINT, INK, MUTED};
 use crate::ui;
@@ -118,135 +119,87 @@ impl Main {
             return Space::new().into();
         }
         let w = &self.words;
-        let note = |key: &str| {
-            text(w.t(key))
-                .font(theme::SANS)
-                .size(13.0)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .color(MUTED)
-        };
-        let body = column![
-            text(w.t("witness-ask-title"))
-                .font(theme::SANS_SEMI)
-                .size(20.0)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .color(INK),
-            note("witness-ask-what"),
-            note("witness-ask-support"),
-            note("witness-ask-yours"),
-            row![
-                ui::quiet(w.t("witness-ask-no"), Some(Message::Prefs(prefs::Message::WitnessDecline))),
-                container(ui::primary(w.t("witness-ask-yes"), Some(Message::Prefs(prefs::Message::WitnessAgree))))
-                    .id(iced::widget::Id::new("witness-ask-confirm"))
-            ]
-            .spacing(8),
-        ]
-        .spacing(14);
-        let card = container(body).padding(24).width(480).style(|theme| container::Style {
-            background: Some(iced::Background::Color(theme::palette().slab_solid)),
-            ..theme::stage(theme)
-        });
-        let card = mouse_area(card).on_press(Message::Prefs(prefs::Message::WitnessAskTap));
-        ui::patterns::modal_shell(card, theme::DEEP_SCRIM, Message::Prefs(prefs::Message::WitnessDecline))
+        let mut dialog = Dialog::new(
+            Tone::Warn,
+            w.t("witness-ask-title"),
+            [w.t("witness-ask-what"), w.t("witness-ask-support"), w.t("witness-ask-yours")].join("\n"),
+            (w.t("witness-ask-yes"), Message::Prefs(prefs::Message::WitnessAgree)),
+            (w.t("witness-ask-no"), Message::Prefs(prefs::Message::WitnessDecline)),
+        );
+        dialog.id = Some("witness-ask-confirm");
+        dialog.tap = Some(Message::Prefs(prefs::Message::WitnessAskTap));
+        confirm::overlay(dialog)
     }
 
     pub(super) fn removal_layer(&self) -> Element<'_, Message> {
         let w = &self.words;
-        let note = |said: String| {
-            text(said)
-                .font(theme::SANS)
-                .size(13.0)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .color(MUTED)
-        };
-        let title = |said: String| {
-            text(said)
-                .font(theme::SANS_SEMI)
-                .size(20.0)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .color(INK)
-        };
-        let body = if let Some(left) = &self.removal_left {
-            let mut body = column![
-                title(w.count("remove-stayed", left.stayed.len() as u64)),
-                note(w.t("remove-stayed-note"))
-            ]
-            .spacing(14);
+        let done = |title, body| Dialog::new(
+            Tone::Warn, title, body,
+            (w.t("remove-done"), Message::KeepReplays),
+            (String::new(), Message::KeepReplays),
+        );
+        let mut dialog = if let Some(left) = &self.removal_left {
+            let mut list = column![].spacing(8);
             for (path, why) in left.stayed.iter().take(6) {
                 let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                body = body.push(
-                    column![
-                        text(name).font(theme::MONO).size(12.0).wrapping(text::Wrapping::WordOrGlyph).color(INK),
-                        text(why.clone()).font(theme::SANS).size(12.0).wrapping(text::Wrapping::WordOrGlyph).color(MUTED),
-                    ]
-                    .spacing(2),
-                );
+                list = list.push(column![
+                    text(name).font(theme::MONO).size(theme::CAPTION).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(INK)),
+                    text(why.clone()).font(theme::SANS).size(theme::CAPTION).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(MUTED)),
+                ].spacing(2));
             }
-            body.push(row![ui::grow(), ui::primary(w.t("remove-done"), Some(Message::KeepReplays))])
+            let mut prompt = done(w.count("remove-stayed", left.stayed.len() as u64), w.t("remove-stayed-note"));
+            prompt.detail = Some(list.into());
+            prompt
         } else if let Some(plan) = &self.removal {
-            let mut body = column![].spacing(14);
-            if plan.files.is_empty() {
-                body = body.push(title(w.t("remove-nothing")));
-            } else {
-                body = body
-                    .push(title(w.count("remove-replays", plan.files.len() as u64)))
-                    .push(note(w.with("remove-size", &[("size", w.mb(plan.bytes))])));
+            let mut notes = Vec::new();
+            if !plan.files.is_empty() {
+                notes.push(w.with("remove-size", &[("size", w.mb(plan.bytes))]));
             }
             if plan.local > 0 {
-                body = body.push(note(w.n("remove-local", plan.local as u64)));
+                notes.push(w.n("remove-local", plan.local as u64));
             }
             if plan.stored > 0 && !plan.files.is_empty() {
-                body = body.push(note(w.n("remove-stored", plan.stored as u64)));
+                notes.push(w.n("remove-stored", plan.stored as u64));
             }
-            let keep = (!self.removing).then_some(Message::KeepReplays);
-            let go = (!self.removing && !plan.files.is_empty()).then_some(Message::RemoveReplays);
-            let buttons = if plan.files.is_empty() {
-                row![ui::grow(), ui::primary(w.t("remove-done"), keep)]
+            if plan.files.is_empty() {
+                done(w.t("remove-nothing"), notes.join("\n"))
             } else {
-                row![
-                    ui::grow(),
-                    ui::quiet(w.t("keep"), keep),
-                    container(ui::primary(w.t(if self.removing { "remove-moving" } else { "remove-bin" }), go))
-                        .id(iced::widget::Id::new("removal-confirm"))
-                ]
-            };
-            body.push(buttons.spacing(8))
+                let mut prompt = Dialog::new(
+                    Tone::Danger,
+                    w.count("remove-replays", plan.files.len() as u64),
+                    notes.join("\n"),
+                    (w.t(if self.removing { "remove-moving" } else { "remove-bin" }), Message::RemoveReplays),
+                    (w.t("keep"), Message::KeepReplays),
+                );
+                prompt.id = Some("removal-confirm");
+                prompt.busy = self.removing;
+                prompt
+            }
         } else {
             return Space::new().into();
         };
-        let card = mouse_area(container(body).padding(24).width(440).style(theme::stage))
-            .on_press(Message::RemovalTap);
-        ui::patterns::modal_shell(card, theme::DEEP_SCRIM, Message::KeepReplays)
+        dialog.tap = Some(Message::RemovalTap);
+        confirm::overlay(dialog)
     }
 
     pub(super) fn skin_delete_layer(&self) -> Element<'_, Message> {
         let Some(folder) = &self.skin_delete else { return Space::new().into(); };
         let w = &self.words;
-        let keep = (!self.skin_deleting).then_some(Message::Prefs(prefs::Message::KeepSkin));
-        let delete = (!self.skin_deleting).then_some(Message::Prefs(prefs::Message::DeleteSkin));
-        let body = column![
-            text(w.with("delete-skin", &[("name", crate::settings::skin_name(folder))]))
-                .font(theme::SANS_SEMI)
-                .size(20.0)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .color(INK),
-            text(folder.to_string_lossy().into_owned())
-                .font(theme::MONO)
-                .size(11.0)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .color(MUTED),
-            text(w.t("skin-delete-note")).font(theme::SANS).size(13.0).color(MUTED),
-            row![
-                ui::quiet(w.t("keep"), keep.clone()),
-                container(ui::primary(w.t(if self.skin_deleting { "skin-deleting" } else { "delete" }), delete))
-                    .id(iced::widget::Id::new("skin-delete-confirm"))
-            ]
-            .spacing(8),
-        ]
-        .spacing(16);
-        let card = mouse_area(container(body).padding(24).width(440).style(theme::stage))
-            .on_press(Message::Prefs(prefs::Message::SkinDeleteTap));
-        ui::patterns::modal_shell(card, theme::DEEP_SCRIM, Message::Prefs(prefs::Message::KeepSkin))
+        let mut dialog = Dialog::new(
+            Tone::Danger,
+            w.with("delete-skin", &[("name", crate::settings::skin_name(folder))]),
+            w.t("skin-delete-note"),
+            (w.t(if self.skin_deleting { "skin-deleting" } else { "delete" }), Message::Prefs(prefs::Message::DeleteSkin)),
+            (w.t("keep"), Message::Prefs(prefs::Message::KeepSkin)),
+        );
+        dialog.detail = Some(
+            text(folder.to_string_lossy().into_owned()).font(theme::MONO).size(theme::CAPTION)
+                .wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(MUTED)).into()
+        );
+        dialog.id = Some("skin-delete-confirm");
+        dialog.busy = self.skin_deleting;
+        dialog.tap = Some(Message::Prefs(prefs::Message::SkinDeleteTap));
+        confirm::overlay(dialog)
     }
 
     pub(super) fn skin_room_layer(&self) -> Element<'_, Message> {

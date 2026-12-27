@@ -211,7 +211,7 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
     let extra = coverage.secondary.get(slot).and_then(|counts| counts.get(band)).copied().unwrap_or_default();
     if state.held.is_empty() {
         list = list.push(if count + extra == 0 {
-            words(w.t("desk-cell-empty"), 13.0 * k, FAINT)
+            ui::states::Notice::Empty(Icon::Pool).line(w.t("desk-cell-empty"), k)
         } else {
             ui::loading_centered(22.0 * k)
         });

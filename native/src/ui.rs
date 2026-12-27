@@ -562,11 +562,7 @@ pub fn loading_colored<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, 
 }
 
 pub fn loading_centered<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
-    container(loading(size))
-        .width(Length::Fill)
-        .center_x(Length::Fill)
-        .padding([20, 0])
-        .into()
+    states::loading_notice(size, 20)
 }
 
 pub const QR_SIDE: f32 = 156.0;

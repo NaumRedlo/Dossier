@@ -239,16 +239,16 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for HeroPanel<'_,
                 let solid = self.card_solid;
                 let horiz = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
                     .add_stop(0.0, Color { a: 1.0 * k, ..solid })
-                    .add_stop(0.28, Color { a: 0.96 * k, ..solid })
-                    .add_stop(0.54, Color { a: 0.76 * k, ..solid })
-                    .add_stop(0.80, Color { a: 0.54 * k, ..solid })
-                    .add_stop(0.95, Color { a: 0.86 * k, ..solid })
+                    .add_stop(0.30, Color { a: 0.96 * k, ..solid })
+                    .add_stop(0.56, Color { a: 0.80 * k, ..solid })
+                    .add_stop(0.82, Color { a: 0.64 * k, ..solid })
+                    .add_stop(0.95, Color { a: 0.90 * k, ..solid })
                     .add_stop(1.0, Color { a: 1.0 * k, ..solid });
                 let vert = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
                     .add_stop(0.0, Color { a: 1.0 * k, ..solid })
-                    .add_stop(0.14, Color { a: 0.20 * k, ..solid })
-                    .add_stop(0.50, Color { a: 0.0, ..solid })
-                    .add_stop(0.86, Color { a: 0.24 * k, ..solid })
+                    .add_stop(0.14, Color { a: 0.24 * k, ..solid })
+                    .add_stop(0.50, Color { a: 0.06 * k, ..solid })
+                    .add_stop(0.86, Color { a: 0.28 * k, ..solid })
                     .add_stop(1.0, Color { a: 1.0 * k, ..solid });
 
                 let quad = iced::advanced::renderer::Quad {
@@ -256,9 +256,19 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for HeroPanel<'_,
                     border: Border { radius: self.radius.into(), ..Default::default() },
                     ..Default::default()
                 };
+                let rim = iced::advanced::renderer::Quad {
+                    bounds,
+                    border: Border {
+                        color: Color { a: k, ..solid },
+                        width: 2.0,
+                        radius: self.radius.into(),
+                    },
+                    ..Default::default()
+                };
                 renderer.with_layer(visible, |renderer| {
                     renderer.fill_quad(quad, Background::Gradient(iced::Gradient::Linear(horiz)));
                     renderer.fill_quad(quad, Background::Gradient(iced::Gradient::Linear(vert)));
+                    renderer.fill_quad(rim, Background::Color(Color::TRANSPARENT));
                 });
                 renderer.with_layer(visible, |renderer| {
                     self.content
@@ -434,53 +444,74 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for BackdropHero<
                 Background::Color(self.card_bg),
             );
 
-            // Cover-fit image rectangle inside rounded card bounds, clipped to viewport.
+            // Cover-fit image rectangle inset inside rounded card bounds so bright
+            // image pixels never bleed past the rounded anti-aliased edge.
+            let inset = 2.0_f32;
+            let inner = Rectangle::new(
+                Point::new(bounds.x + inset, bounds.y + inset),
+                Size::new((bounds.width - inset * 2.0).max(1.0), (bounds.height - inset * 2.0).max(1.0)),
+            );
+            let inner_r = (self.radius - inset).max(0.0);
             let img_size = renderer.measure_image(&self.handle).unwrap_or(Size::new(16, 9));
             let iw = (img_size.width as f32).max(1.0);
             let ih = (img_size.height as f32).max(1.0);
-            let scale = (bounds.width / iw).max(bounds.height / ih);
+            let scale = (inner.width / iw).max(inner.height / ih);
             let dw = iw * scale;
             let dh = ih * scale;
             let draw_bounds = Rectangle::new(
-                Point::new(bounds.x + (bounds.width - dw) * 0.5, bounds.y + (bounds.height - dh) * 0.5),
+                Point::new(inner.x + (inner.width - dw) * 0.5, inner.y + (inner.height - dh) * 0.5),
                 Size::new(dw, dh),
             );
 
-            renderer.with_layer(visible, |renderer| {
-                renderer.draw_image(
-                    iced::advanced::image::Image {
-                        handle: self.handle.clone(),
-                        filter_method: image::FilterMethod::Linear,
-                        rotation: Radians(0.0),
-                        border_radius: self.radius.into(),
-                        opacity: k,
-                        snap: false,
-                    },
-                    draw_bounds,
-                    visible,
-                );
-            });
+            if let Some(inner_vis) = inner.intersection(viewport) {
+                renderer.with_layer(inner_vis, |renderer| {
+                    renderer.draw_image(
+                        iced::advanced::image::Image {
+                            handle: self.handle.clone(),
+                            filter_method: image::FilterMethod::Linear,
+                            rotation: Radians(0.0),
+                            border_radius: inner_r.into(),
+                            opacity: k,
+                            snap: false,
+                        },
+                        draw_bounds,
+                        inner_vis,
+                    );
+                });
+            }
 
-            let dim_f = (self.dim as f32 / 100.0).clamp(0.30, 0.90);
+            let dim_f = ((self.dim as f32 / 100.0) * 0.65 + 0.30).clamp(0.62, 0.94);
             let solid = self.card_solid;
             let horiz = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-                .add_stop(0.0, Color { a: (dim_f + 0.30).min(0.96) * k, ..solid })
-                .add_stop(0.45, Color { a: (dim_f + 0.14).min(0.88) * k, ..solid })
-                .add_stop(0.82, Color { a: (dim_f - 0.12).max(0.28) * k, ..solid })
-                .add_stop(1.0, Color { a: (dim_f + 0.08).min(0.76) * k, ..solid });
+                .add_stop(0.0, Color { a: (dim_f + 0.28).min(0.98) * k, ..solid })
+                .add_stop(0.45, Color { a: (dim_f + 0.14).min(0.92) * k, ..solid })
+                .add_stop(0.80, Color { a: (dim_f - 0.04).max(0.56) * k, ..solid })
+                .add_stop(0.95, Color { a: (dim_f + 0.16).min(0.92) * k, ..solid })
+                .add_stop(1.0, Color { a: 0.98 * k, ..solid });
             let vert = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-                .add_stop(0.0, Color { a: 0.45 * k, ..solid })
-                .add_stop(0.35, Color { a: 0.08 * k, ..solid })
-                .add_stop(0.78, Color { a: 0.25 * k, ..solid })
-                .add_stop(1.0, Color { a: 0.72 * k, ..solid });
+                .add_stop(0.0, Color { a: 0.78 * k, ..solid })
+                .add_stop(0.22, Color { a: 0.24 * k, ..solid })
+                .add_stop(0.62, Color { a: 0.18 * k, ..solid })
+                .add_stop(0.86, Color { a: 0.58 * k, ..solid })
+                .add_stop(1.0, Color { a: 0.94 * k, ..solid });
             let quad = iced::advanced::renderer::Quad {
                 bounds,
                 border: Border { radius: self.radius.into(), ..Default::default() },
                 ..Default::default()
             };
+            let rim = iced::advanced::renderer::Quad {
+                bounds,
+                border: Border {
+                    color: Color { a: k, ..solid },
+                    width: 2.5,
+                    radius: self.radius.into(),
+                },
+                ..Default::default()
+            };
             renderer.with_layer(visible, |renderer| {
                 renderer.fill_quad(quad, Background::Gradient(iced::Gradient::Linear(horiz)));
                 renderer.fill_quad(quad, Background::Gradient(iced::Gradient::Linear(vert)));
+                renderer.fill_quad(rim, Background::Color(Color::TRANSPARENT));
             });
             renderer.with_layer(visible, |renderer| {
                 self.content

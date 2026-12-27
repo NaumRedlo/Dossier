@@ -34,7 +34,7 @@ impl Context<'_> {
     fn history_status<'a>(&self) -> Option<View<'a>> {
         let s = &self.state.archive;
         let w = self.w;
-        let more = |key| ui::small_button(w.t(key), Parent::Archive(Message::More));
+        let more = |key| ui::states::action(w.t(key), Parent::Archive(Message::More));
         Some(match &s.request {
             Request::Debouncing(_) | Request::Fetching(_) if s.count() == 0 => {
                 Notice::Loading.view(w.t("archive-loading"), None, None)
@@ -50,7 +50,7 @@ impl Context<'_> {
             Request::Idle if s.query.mode.is_some() || !s.query.name.trim().is_empty() => Notice::Empty(Icon::Search).view(
                 w.t("archive-no-matches"),
                 None,
-                Some(ui::small_button(w.t("archive-reset"), Parent::Archive(Message::Reset))),
+                Some(ui::states::action(w.t("archive-reset"), Parent::Archive(Message::Reset))),
             ),
             Request::Idle => Notice::Empty(Icon::Swords).view(w.t("archive-empty"), None, None),
         })

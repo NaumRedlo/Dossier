@@ -201,12 +201,12 @@ pub(super) fn journal_view<'a>(w: &Words, state: &'a State, roles: &[String], no
             log = log.push(ui::loading_centered(24.0 * k));
         } else {
             let said = if state.desk.journal.is_empty() { "desk-journal-empty" } else { "desk-journal-none-here" };
-            log = log.push(container(words(w.t(said), 14.0 * k, FAINT)).padding(12));
+            log = log.push(container(ui::states::Notice::Empty(Icon::File).line(w.t(said), k)).padding(12));
         }
     }
     if !state.desk.journal.is_empty() && !state.journal_end {
         let more: Element<'a, Message> = if state.journal_more {
-            container(ui::loading(18.0 * k)).center_x(Length::Fill).padding([8, 0]).into()
+            ui::states::loading_notice(18.0 * k, 8)
         } else {
             line_button_k(w.t("desk-journal-more"), Some(Message::JournalMore), k)
         };

@@ -1,76 +1,117 @@
-//! Shared empty, loading, and error state blocks.
-use iced::widget::{column, container, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+//! A single presentation for lists, detail panels and compact status rows.
+use iced::widget::{column, container, row, text};
+use iced::{Element, Length, Padding};
 
 use crate::glyphs::{glyph, Icon};
-use crate::theme::{self, INK, MUTED, SANS, SANS_SEMI};
+use crate::theme::{self, workspace, INK, MUTED};
 use crate::ui;
 
-/// Centered empty/placeholder notice with icon badge, heading, subtitle, and optional CTA.
-pub fn empty_notice<'a, M: 'a>(
+pub(crate) enum Notice {
+    Loading,
+    Empty(Icon),
+    Error,
+}
+
+impl Notice {
+    fn mark<'a, M: 'a>(self, size: f32) -> Element<'a, M> {
+        match self {
+            Self::Loading => ui::loading(size),
+            Self::Empty(icon) => glyph(icon, size, MUTED),
+            Self::Error => glyph(Icon::Warn, size, theme::palette().warn),
+        }
+    }
+
+    pub(crate) fn view<'a, M: 'a>(
+        self,
+        title: String,
+        note: Option<String>,
+        action: Option<Element<'a, M>>,
+    ) -> Element<'a, M> {
+        self.padded(title, note, action, workspace::INSET)
+    }
+
+    fn padded<'a, M: 'a>(
+        self,
+        title: String,
+        note: Option<String>,
+        action: Option<Element<'a, M>>,
+        pad: f32,
+    ) -> Element<'a, M> {
+        let mut body = column![
+            container(self.mark(22.)).center(32),
+            text(title)
+                .font(theme::SANS_SEMI)
+                .size(theme::LEAD)
+                .color(ui::faded(INK))
+                .align_x(iced::Center),
+        ]
+        .spacing(8)
+        .align_x(iced::Center);
+        if let Some(note) = note.filter(|note| !note.is_empty()) {
+            body = body.push(
+                text(note)
+                    .font(theme::SANS)
+                    .size(theme::BODY)
+                    .color(ui::faded(MUTED))
+                    .align_x(iced::Center),
+            );
+        }
+        if let Some(action) = action {
+            body = body.push(container(action).padding(Padding::ZERO.top(4)));
+        }
+        container(container(body).max_width(360))
+            .padding([pad, workspace::GAP])
+            .center_x(Length::Fill)
+            .into()
+    }
+
+    /// Keep a short message in an existing row, without a second panel.
+    pub(crate) fn line<'a, M: 'a>(self, title: String, scale: f32) -> Element<'a, M> {
+        row![
+            self.mark(theme::LEAD * scale),
+            text(title)
+                .font(theme::SANS)
+                .size(theme::BODY * scale)
+                .color(ui::faded(MUTED)),
+        ]
+        .spacing(8. * scale)
+        .align_y(iced::Center)
+        .into()
+    }
+}
+
+pub(crate) fn action<'a, M: Clone + 'a>(label: String, message: M) -> Element<'a, M> {
+    ui::quiet(label, Some(message))
+}
+
+pub(crate) fn empty_notice<'a, M: 'a>(
     icon: Icon,
     title: String,
     subtitle: String,
     action: Option<Element<'a, M>>,
     pad_v: u16,
 ) -> Element<'a, M> {
-    let k = ui::fade();
-    let p = theme::palette();
-    let badge_bg = Color { a: 0.78 * k, ..p.item };
-    let mut inner = column![
-        container(glyph(icon, 20.0, MUTED))
-            .width(46.0)
-            .height(46.0)
-            .center_x(46.0)
-            .center_y(46.0)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(badge_bg)),
-                border: Border { radius: 14.0.into(), ..Border::default() },
-                ..container::Style::default()
-            }),
-        text(title)
-            .font(SANS_SEMI)
-            .size(15.0)
-            .align_x(Alignment::Center)
-            .color(ui::faded(INK)),
-        container(
-            text(subtitle)
-                .font(SANS)
-                .size(12.5)
-                .align_x(Alignment::Center)
-                .color(ui::faded(MUTED)),
-        )
-        .max_width(360.0),
-    ]
-    .spacing(12.0)
-    .align_x(Alignment::Center);
-    if let Some(btn) = action {
-        inner = inner.push(container(btn).padding(Padding::ZERO.top(4.0)));
-    }
-    container(inner)
-        .width(Length::Fill)
-        .padding(Padding::from([pad_v, 16]))
+    Notice::Empty(icon).padded(title, Some(subtitle), action, pad_v.into())
+}
+
+pub(crate) fn loading_notice<'a, M: 'a>(size: f32, pad_v: u16) -> Element<'a, M> {
+    container(Notice::Loading.mark(size))
+        .padding([pad_v, 0])
         .center_x(Length::Fill)
         .into()
 }
 
-/// Centered loading indicator state.
-pub fn loading_notice<'a, M: 'a>(size: f32, pad_v: u16) -> Element<'a, M> {
-    container(ui::loading(size))
-        .width(Length::Fill)
-        .padding(Padding::from([pad_v, 16]))
-        .center_x(Length::Fill)
-        .into()
-}
-
-/// Centered error state with warning icon badge and retry action.
-pub fn error_notice<'a, M: Clone + 'a>(
+pub(crate) fn error_notice<'a, M: Clone + 'a>(
     title: String,
     subtitle: String,
     retry_label: String,
     on_retry: M,
     pad_v: u16,
 ) -> Element<'a, M> {
-    let retry = ui::quiet(retry_label, Some(on_retry));
-    empty_notice(Icon::Warn, title, subtitle, Some(retry), pad_v)
+    Notice::Error.padded(
+        title,
+        Some(subtitle),
+        Some(action(retry_label, on_retry)),
+        pad_v.into(),
+    )
 }

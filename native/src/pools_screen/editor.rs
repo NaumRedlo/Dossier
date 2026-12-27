@@ -195,6 +195,21 @@ fn editor_menu<'a>(
             k,
         ));
         items.push(style::popover_divider(k));
+        if let Some((kind, key)) = state.server_withdraw_target(pool) {
+            items.push(style::popover_action(
+                Icon::Trash,
+                words.t("pools-delete-server"),
+                None,
+                true,
+                Message::AskWithdrawServer {
+                    id: pool.id.clone(),
+                    kind,
+                    key,
+                    is_collection: true,
+                },
+                k,
+            ));
+        }
         items.push(style::popover_action(
             Icon::Trash,
             words.t("pools-menu-delete-col"),
@@ -221,6 +236,21 @@ fn editor_menu<'a>(
             k,
         ));
         items.push(style::popover_divider(k));
+        if let Some((kind, key)) = state.server_withdraw_target(pool) {
+            items.push(style::popover_action(
+                Icon::Trash,
+                words.t("pools-delete-server"),
+                None,
+                true,
+                Message::AskWithdrawServer {
+                    id: pool.id.clone(),
+                    kind,
+                    key,
+                    is_collection: false,
+                },
+                k,
+            ));
+        }
         items.push(style::popover_action(
             Icon::Trash,
             words.t("pools-menu-delete-pool"),
@@ -284,7 +314,8 @@ fn hero_bar<'a>(
         }
         sub_row = sub_row.push(Space::new().width(Length::Fill));
         if !is_collection {
-            sub_row = sub_row.push(container(shelf::mod_spectrum(pool, 6.0, k)).max_width(300.0));
+            let on_bg = pool.backdrop.is_some();
+            sub_row = sub_row.push(container(shelf::mod_spectrum(pool, 6.0, on_bg, k)).max_width(360.0));
         }
         content = content.push(sub_row);
     }
@@ -1017,17 +1048,44 @@ fn add_panel<'a>(
                     let mut text_col = column![container(title_row).width(Length::Fill).clip(true)]
                         .spacing(1.0)
                         .width(Length::Fill);
-                    if !sub_text.is_empty() {
-                        text_col = text_col.push(
-                            container(
+                    let source_tag = match pick.source.as_str() {
+                        "mirror" => Some(words.t("pools-kamerton-src-mirror")),
+                        "osu" => Some(words.t("pools-kamerton-src-osu")),
+                        _ => None,
+                    };
+                    if !sub_text.is_empty() || source_tag.is_some() {
+                        let mut sub_row = row![].spacing(6.0).align_y(Alignment::Center);
+                        if !sub_text.is_empty() {
+                            sub_row = sub_row.push(
                                 text(sub_text)
                                     .font(SANS)
                                     .size(11.5)
                                     .wrapping(text::Wrapping::None)
                                     .color(ui::faded(theme::live(theme::FAINT))),
-                            )
-                            .width(Length::Fill)
-                            .clip(true),
+                            );
+                        }
+                        if let Some(tag_label) = source_tag {
+                            let tag_bg = style::surface_2(k);
+                            sub_row = sub_row.push(
+                                container(
+                                    text(tag_label)
+                                        .font(SANS_SEMI)
+                                        .size(10.0)
+                                        .wrapping(text::Wrapping::None)
+                                        .color(ui::faded(theme::live(MUTED))),
+                                )
+                                .padding(Padding::from([1, 5]))
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(tag_bg)),
+                                    border: Border { radius: 5.0.into(), ..Default::default() },
+                                    ..Default::default()
+                                }),
+                            );
+                        }
+                        text_col = text_col.push(
+                            container(sub_row)
+                                .width(Length::Fill)
+                                .clip(true),
                         );
                     }
                     results = results.push(

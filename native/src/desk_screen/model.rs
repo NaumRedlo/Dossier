@@ -66,7 +66,7 @@ pub(super) fn model_view<'a>(w: &Words, state: &'a State, roles: &[String], now:
         list = list.push(if state.loading {
             ui::loading_centered(24.0 * k)
         } else {
-            words(w.t("desk-no-versions"), 14.0 * k, FAINT)
+            ui::states::Notice::Empty(crate::glyphs::Icon::Chart).line(w.t("desk-no-versions"), k)
         });
     }
     let may = desk::allows(roles, desk::PUBLISHER) && !state.posting;

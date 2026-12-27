@@ -18,6 +18,7 @@ pub enum Message {
     Close,
     SignIn,
     Plans(Result<Vec<Plan>, String>),
+    RetryPlans,
     Status(Result<Option<Subscription>, String>),
     Choose(String),
     Period(String),
@@ -221,6 +222,7 @@ impl State {
                 self.asking = false;
                 self.again = false;
                 if self.plans.is_none() {
+                    self.plans_failed = false;
                     effects.push(Effect::Plans);
                 }
                 effects.push(Effect::Status);
@@ -230,6 +232,12 @@ impl State {
             }
             Message::SignIn => {
                 self.fade = self.fade.clone().go(false, now);
+            }
+            Message::RetryPlans => {
+                if self.shown && self.plans_failed && self.plans.is_none() {
+                    self.plans_failed = false;
+                    effects.push(Effect::Plans);
+                }
             }
             Message::Plans(Ok(plans)) => {
                 self.plans_failed = false;
@@ -891,9 +899,19 @@ pub fn sheet<'a>(state: &'a State, words: &'a Words, signed_in: bool, now: i64, 
                         body = body.push(row![email, note(why), pay].spacing(18).align_y(iced::Bottom));
                     }
                 }
-                (Some(_), _) => body = body.push(row![title, ui::grow(), shut].align_y(iced::Center)).push(told(words.t("billing-no-plans"))),
-                (None, true) => body = body.push(row![title, ui::grow(), shut].align_y(iced::Center)).push(told(words.t("billing-plans-failed"))),
-                (None, false) => body = body.push(row![title, ui::grow(), shut].align_y(iced::Center)).push(told(words.t("billing-loading"))),
+                _ => {
+                    use ui::states::Notice;
+                    let notice = if state.plans.is_some() {
+                        Notice::Empty(crate::glyphs::Icon::File).view(words.t("billing-no-plans"), None, None)
+                    } else if state.plans_failed {
+                        Notice::Error.view(words.t("billing-plans-failed"), None, Some(
+                            ui::states::action(words.t("community-retry"), Message::RetryPlans),
+                        ))
+                    } else {
+                        Notice::Loading.view(words.t("billing-loading"), None, None)
+                    };
+                    body = body.push(row![title, ui::grow(), shut].align_y(iced::Center)).push(notice);
+                }
             }
         }
     }
@@ -972,6 +990,22 @@ mod tests {
         state.update(Message::Plans(Ok(catalogue())), Instant::now());
         state.update(Message::Close, Instant::now());
         assert_eq!(state.update(Message::Open, Instant::now()), vec![Effect::Status]);
+    }
+
+    #[test]
+    fn a_failed_plan_request_can_be_retried_once_without_resetting_checkout() {
+        let now = Instant::now();
+        let mut state = State::new("me@example.org".into(), "RUB");
+        state.update(Message::Open, now);
+        state.update(Message::Plans(Err("offline".into())), now);
+        assert!(state.plans_failed);
+        assert_eq!(state.update(Message::RetryPlans, now), vec![Effect::Plans]);
+        assert!(!state.plans_failed);
+        assert!(state.update(Message::RetryPlans, now).is_empty());
+        state.update(Message::Plans(Ok(catalogue())), now);
+        assert!(!state.listed().is_empty());
+        assert_eq!(state.email, "me@example.org");
+        assert!(state.update(Message::RetryPlans, now).is_empty());
     }
 
     #[test]

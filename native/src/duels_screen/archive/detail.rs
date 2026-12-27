@@ -13,7 +13,7 @@ impl Context<'_> {
             Some(Err(why)) => Notice::Error.view(
                 w.with("duels-failed", &[("reason", why.clone())]),
                 None,
-                Some(ui::small_button(
+                Some(ui::states::action(
                     w.t("once-more"),
                     Parent::Archive(Message::Select(d.clone())),
                 )),

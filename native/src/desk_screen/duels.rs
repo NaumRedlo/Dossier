@@ -109,7 +109,7 @@ pub(super) fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> E
         list = list.push(if state.loading {
             ui::loading_centered(22.0 * k)
         } else {
-            words(w.t("desk-running-none"), 14.0 * k, FAINT)
+            ui::states::Notice::Empty(Icon::Swords).line(w.t("desk-running-none"), k)
         });
     }
     let aside = container(scrollable(list).direction(ui::hidden_bar())).padding(18).width(300.0 * k).height(Length::Fill).style(ui::box_faded(theme::slab));
@@ -168,7 +168,7 @@ pub(super) fn duels_view<'a>(w: &Words, state: &'a State, now: i64, k: f32) -> E
         story = story.push(row![container(words(at, 13.0 * k, FAINT)).width(52.0 * k), words(happened(w, event), 14.0 * k, INK)].spacing(10).align_y(Alignment::Center));
     }
     if duel.events.is_empty() {
-        story = story.push(words(w.t("desk-happened-none"), 13.0 * k, FAINT));
+        story = story.push(ui::states::Notice::Empty(Icon::Clock).line(w.t("desk-happened-none"), k));
     }
     let ready = !state.posting;
     let mut body = column![head, warning, block(strong(w.t("desk-happened"), 16.0 * k, INK), story.into(), k),

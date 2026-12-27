@@ -244,6 +244,7 @@ fn hero_panel<'a>(
     .padding(0)
     .on_press(Message::ToggleMenu(menu_key.to_owned()))
     .style(style::pill_soft(k, 11.0));
+    let withdraw_target = state.server_withdraw_target(pool);
     let more_btn = ui::under_leaning(
         more_anchor,
         menu_open.then(|| {
@@ -255,6 +256,7 @@ fn hero_panel<'a>(
                 synced,
                 dirty,
                 state.detail_share_open,
+                withdraw_target,
                 k,
             )
         }),
@@ -414,7 +416,7 @@ fn hero_panel<'a>(
     }
 
     if !is_collection {
-        left = left.push(container(shelf::mod_spectrum(pool, 7.0, k)).max_width(480.0));
+        left = left.push(container(shelf::mod_spectrum(pool, 7.0, true, k)).max_width(520.0));
     }
 
     let _ = width;
@@ -449,6 +451,7 @@ fn detail_menu<'a>(
     synced: bool,
     dirty: bool,
     share_open: bool,
+    withdraw_target: Option<(String, String)>,
     k: f32,
 ) -> Element<'a, Message> {
     let mut items: Vec<Element<'a, Message>> = Vec::new();
@@ -574,21 +577,38 @@ fn detail_menu<'a>(
             k,
         ));
     }
-    if !is_remote {
+    if withdraw_target.is_some() || !is_remote {
         items.push(style::popover_divider(k));
-        let (del_key, del_msg) = if is_collection {
-            ("pools-menu-delete-col", Message::AskDeleteCollection(pool.id.clone()))
-        } else {
-            ("pools-menu-delete-pool", Message::AskDeletePool(pool.id.clone()))
-        };
-        items.push(style::popover_action(
-            Icon::Trash,
-            words.t(del_key),
-            None,
-            true,
-            del_msg,
-            k,
-        ));
+        if let Some((kind, key)) = withdraw_target {
+            items.push(style::popover_action(
+                Icon::Trash,
+                words.t("pools-delete-server"),
+                None,
+                true,
+                Message::AskWithdrawServer {
+                    id: pool.id.clone(),
+                    kind,
+                    key,
+                    is_collection,
+                },
+                k,
+            ));
+        }
+        if !is_remote {
+            let (del_key, del_msg) = if is_collection {
+                ("pools-menu-delete-col", Message::AskDeleteCollection(pool.id.clone()))
+            } else {
+                ("pools-menu-delete-pool", Message::AskDeletePool(pool.id.clone()))
+            };
+            items.push(style::popover_action(
+                Icon::Trash,
+                words.t(del_key),
+                None,
+                true,
+                del_msg,
+                k,
+            ));
+        }
     }
 
     style::popover_pane(items, 226.0, k)
@@ -612,7 +632,7 @@ fn pool_banner_card<'a>(
     let card_h = 78.0_f32;
     let pad = ui::PICTURE_SAFE / 2.0;
     let outer_r = 9.0_f32;
-    let img_pad = 1.5_f32;
+    let img_pad = 2.0_f32;
     let img_r = (outer_r - img_pad).max(0.0);
 
     let placeholder = style::surface_2(k);
@@ -646,15 +666,19 @@ fn pool_banner_card<'a>(
 
     let veil_base = theme::palette().ground_veil;
     let scrim_grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-        .add_stop(0.0, Color { a: 0.90 * k, ..veil_base })
-        .add_stop(0.58, Color { a: 0.72 * k, ..veil_base })
-        .add_stop(1.0, Color { a: 0.78 * k, ..veil_base });
+        .add_stop(0.0, Color { a: 0.94 * k, ..veil_base })
+        .add_stop(0.58, Color { a: 0.80 * k, ..veil_base })
+        .add_stop(1.0, Color { a: 0.86 * k, ..veil_base });
     let scrim = container(Space::new().width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
             background: Some(Background::Gradient(iced::Gradient::Linear(scrim_grad))),
-            border: Border { radius: outer_r.into(), ..Default::default() },
+            border: Border {
+                color: Color { a: k, ..veil_base },
+                width: 1.5,
+                radius: outer_r.into(),
+            },
             ..Default::default()
         });
 

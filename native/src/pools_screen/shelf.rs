@@ -197,6 +197,8 @@ fn pool_grid<'a>(
     } else {
         1
     };
+    let grid_avail = (width - 80.0).clamp(260.0, 1320.0);
+    let card_w = ((grid_avail - 16.0 * (cols as f32 - 1.0)) / cols as f32).floor();
 
     let mut cards: Vec<Element<'a, Message>> = Vec::new();
     if catalogue {
@@ -228,10 +230,12 @@ fn pool_grid<'a>(
                     true,
                     pub_item.mine,
                     &pub_item.id,
+                    &pub_item.local_id,
                     &pub_item.category,
                     &pub_item.tags,
                     false,
                     None,
+                    card_w,
                     words,
                     thumbs,
                     authors,
@@ -244,8 +248,10 @@ fn pool_grid<'a>(
                     pub_item.code.clone(),
                     pub_item.mine,
                     pub_item.id.clone(),
+                    pub_item.local_id.clone(),
                     &pub_item.category,
                     &pub_item.tags,
+                    card_w,
                     words,
                     thumbs,
                     authors,
@@ -277,10 +283,12 @@ fn pool_grid<'a>(
                 false,
                 true,
                 &pool.id,
+                &pool.id,
                 category,
                 tags,
                 private,
                 sched,
+                card_w,
                 words,
                 thumbs,
                 authors,
@@ -343,10 +351,12 @@ fn pool_card<'a>(
     catalogue: bool,
     mine: bool,
     open_id: &str,
+    server_key: &str,
     category: &str,
     tags: &'a [String],
     private: bool,
     scheduled_iso: Option<&str>,
+    card_w: f32,
     words: &'a Words,
     thumbs: &'a HashMap<String, image::Handle>,
     authors_ctx: Authors<'a>,
@@ -366,14 +376,15 @@ fn pool_card<'a>(
             crate::pools::BackdropFrom::File(_) => None,
         })
     });
+    let has_custom_bg = custom_bg.is_some();
     let visual: Element<'a, Message> = if let Some(handle) = custom_bg {
         image(handle)
             .content_fit(iced::ContentFit::Cover)
             .width(Length::Fill)
             .height(Length::Fill)
             .border_radius(iced::border::Radius {
-                top_left: 11.0,
-                top_right: 11.0,
+                top_left: 9.0,
+                top_right: 9.0,
                 bottom_right: 0.0,
                 bottom_left: 0.0,
             })
@@ -390,9 +401,9 @@ fn pool_card<'a>(
     let ground = theme::live(theme::GROUND);
     let card_solid = style::card_solid_rgb();
     let scrim = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color { a: 0.28 * k, ..ground })
-        .add_stop(0.40, Color { a: 0.10 * k, ..ground })
-        .add_stop(0.68, Color { a: 0.74 * k, ..card_solid })
+        .add_stop(0.0, Color { a: (if has_custom_bg { 0.56 } else { 0.42 }) * k, ..ground })
+        .add_stop(0.36, Color { a: (if has_custom_bg { 0.46 } else { 0.24 }) * k, ..ground })
+        .add_stop(0.66, Color { a: 0.84 * k, ..card_solid })
         .add_stop(0.86, Color { a: 1.0 * k, ..card_solid })
         .add_stop(1.0, Color { a: 1.0 * k, ..card_solid });
     let top_radius = iced::border::Radius {
@@ -400,6 +411,12 @@ fn pool_card<'a>(
         top_right: 11.0,
         bottom_right: 0.0,
         bottom_left: 0.0,
+    };
+    let sr_badge = style::avg_star_badge_in(pool, words, 12.5);
+    let title_cap = if sr_badge.is_some() {
+        (card_w - 36.0 - 82.0).max(80.0)
+    } else {
+        (card_w - 36.0).max(80.0)
     };
     let mut title_line = row![
         container(
@@ -409,14 +426,17 @@ fn pool_card<'a>(
                 .wrapping(text::Wrapping::None)
                 .color(ui::faded(theme::live(INK))),
         )
-        .width(Length::Fill)
+        .width(Length::Shrink)
+        .max_width(title_cap)
         .clip(true),
     ]
     .spacing(8.0)
-    .align_y(Alignment::Center);
-    if let Some(sr_badge) = style::avg_star_badge_in(pool, words, 12.5) {
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+    if let Some(sr_badge) = sr_badge {
         title_line = title_line.push(sr_badge);
     }
+    title_line = title_line.push(Space::new().width(Length::Fill));
 
     let head = container(
         iced::widget::stack![
@@ -436,7 +456,11 @@ fn pool_card<'a>(
             .padding(12.0)
             .style(move |_| container::Style {
                 background: Some(Background::Gradient(iced::Gradient::Linear(scrim))),
-                border: Border { radius: top_radius, ..Default::default() },
+                border: Border {
+                    color: Color { a: k, ..card_solid },
+                    width: 2.0,
+                    radius: top_radius,
+                },
                 ..Default::default()
             }),
         ],
@@ -452,14 +476,15 @@ fn pool_card<'a>(
                 .clip(true),
         );
     }
-    body = body.push(mod_spectrum(pool, 6.0, k));
+    body = body.push(mod_spectrum(pool, 6.0, false, k));
     if let Some(tags_strip) = card_tags_strip(category, tags, words, k) {
         body = body.push(tags_strip);
     }
 
     let has_left = !code.is_empty() || private || scheduled_iso.is_some();
     let show_delete = !catalogue;
-    let has_right = (catalogue && !mine) || show_delete;
+    let show_withdraw = catalogue && mine;
+    let has_right = (catalogue && !mine) || show_delete || show_withdraw;
     if has_left || has_right {
         let mut foot = row![].spacing(8.0).align_y(Alignment::Center).width(Length::Fill);
         if !code.is_empty() {
@@ -499,6 +524,26 @@ fn pool_card<'a>(
                 .on_press(Message::AskDeletePool(pool.id.clone()))
                 .style(style::pill_danger(k, 8.0)),
             );
+        } else if show_withdraw {
+            let key = if server_key.is_empty() { open_id.to_owned() } else { server_key.to_owned() };
+            foot = foot.push(
+                button(
+                    row![
+                        glyph(Icon::Trash, 12.5, theme::DANGER),
+                        text(words.t("pools-delete-server")).font(SANS_SEMI).size(12.0),
+                    ]
+                    .spacing(5.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([5, 10]))
+                .on_press(Message::AskWithdrawServer {
+                    id: pool.id.clone(),
+                    kind: "pool".to_owned(),
+                    key,
+                    is_collection: false,
+                })
+                .style(style::pill_danger(k, 8.0)),
+            );
         } else if catalogue && !mine {
             foot = foot.push(
                 row![
@@ -531,8 +576,10 @@ fn pub_pool_card<'a>(
     code: String,
     mine: bool,
     pub_id: String,
+    local_id: String,
     category: &str,
     tags: &'a [String],
+    card_w: f32,
     words: &'a Words,
     thumbs: &'a HashMap<String, image::Handle>,
     authors_ctx: Authors<'a>,
@@ -555,9 +602,9 @@ fn pub_pool_card<'a>(
     let ground = theme::live(theme::GROUND);
     let card_solid = style::card_solid_rgb();
     let scrim = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color { a: 0.28 * k, ..ground })
-        .add_stop(0.40, Color { a: 0.10 * k, ..ground })
-        .add_stop(0.68, Color { a: 0.74 * k, ..card_solid })
+        .add_stop(0.0, Color { a: 0.42 * k, ..ground })
+        .add_stop(0.36, Color { a: 0.24 * k, ..ground })
+        .add_stop(0.66, Color { a: 0.84 * k, ..card_solid })
         .add_stop(0.86, Color { a: 1.0 * k, ..card_solid })
         .add_stop(1.0, Color { a: 1.0 * k, ..card_solid });
     let top_radius = iced::border::Radius {
@@ -565,6 +612,11 @@ fn pub_pool_card<'a>(
         top_right: 11.0,
         bottom_right: 0.0,
         bottom_left: 0.0,
+    };
+    let title_cap = if avg_badge.is_some() {
+        (card_w - 36.0 - 82.0).max(80.0)
+    } else {
+        (card_w - 36.0).max(80.0)
     };
     let mut title_line = row![
         container(
@@ -574,14 +626,17 @@ fn pub_pool_card<'a>(
                 .wrapping(text::Wrapping::None)
                 .color(ui::faded(theme::live(INK))),
         )
-        .width(Length::Fill)
+        .width(Length::Shrink)
+        .max_width(title_cap)
         .clip(true),
     ]
     .spacing(8.0)
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
     if let Some(sr_badge) = avg_badge {
         title_line = title_line.push(sr_badge);
     }
+    title_line = title_line.push(Space::new().width(Length::Fill));
 
     let head = container(
         iced::widget::stack![
@@ -601,7 +656,11 @@ fn pub_pool_card<'a>(
             .padding(12.0)
             .style(move |_| container::Style {
                 background: Some(Background::Gradient(iced::Gradient::Linear(scrim))),
-                border: Border { radius: top_radius, ..Default::default() },
+                border: Border {
+                    color: Color { a: k, ..card_solid },
+                    width: 2.0,
+                    radius: top_radius,
+                },
                 ..Default::default()
             }),
         ],
@@ -617,39 +676,57 @@ fn pub_pool_card<'a>(
                 .clip(true),
         );
     }
-    body = body.push(mod_spectrum(pool, 6.0, k));
+    body = body.push(mod_spectrum(pool, 6.0, false, k));
     if let Some(tags_strip) = card_tags_strip(category, tags, words, k) {
         body = body.push(tags_strip);
     }
 
-    if !code.is_empty() || !mine {
-        let mut foot = row![].spacing(8.0).align_y(Alignment::Center).width(Length::Fill);
-        if !code.is_empty() {
-            foot = foot.push(
-                text(code)
-                    .font(theme::MONO_BOLD)
-                    .size(11.5)
-                    .color(ui::faded(theme::live(MUTED))),
-            );
-        }
-        foot = foot.push(Space::new().width(Length::Fill));
-        if !mine {
-            foot = foot.push(
-                button(
-                    row![
-                        glyph(Icon::Download, 12.5, theme::live(MUTED)),
-                        text(words.t("pools-save-btn")).font(SANS_SEMI).size(12.0),
-                    ]
-                    .spacing(5.0)
-                    .align_y(Alignment::Center),
-                )
-                .padding(Padding::from([5, 10]))
-                .on_press(Message::SavePublication(pub_id.clone()))
-                .style(style::pill_soft(k, 8.0)),
-            );
-        }
-        body = body.push(foot);
+    let mut foot = row![].spacing(8.0).align_y(Alignment::Center).width(Length::Fill);
+    if !code.is_empty() {
+        foot = foot.push(
+            text(code)
+                .font(theme::MONO_BOLD)
+                .size(11.5)
+                .color(ui::faded(theme::live(MUTED))),
+        );
     }
+    foot = foot.push(Space::new().width(Length::Fill));
+    if mine {
+        let key = if local_id.is_empty() { pub_id.clone() } else { local_id };
+        foot = foot.push(
+            button(
+                row![
+                    glyph(Icon::Trash, 12.5, theme::DANGER),
+                    text(words.t("pools-delete-server")).font(SANS_SEMI).size(12.0),
+                ]
+                .spacing(5.0)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([5, 10]))
+            .on_press(Message::AskWithdrawServer {
+                id: format!("pub-{pub_id}"),
+                kind: "pool".to_owned(),
+                key,
+                is_collection: false,
+            })
+            .style(style::pill_danger(k, 8.0)),
+        );
+    } else {
+        foot = foot.push(
+            button(
+                row![
+                    glyph(Icon::Download, 12.5, theme::live(MUTED)),
+                    text(words.t("pools-save-btn")).font(SANS_SEMI).size(12.0),
+                ]
+                .spacing(5.0)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([5, 10]))
+            .on_press(Message::SavePublication(pub_id.clone()))
+            .style(style::pill_soft(k, 8.0)),
+        );
+    }
+    body = body.push(foot);
 
     let card = button(column![head, body].width(Length::Fill))
         .width(Length::Fill)
@@ -699,7 +776,7 @@ fn card_tags_strip<'a, M: 'a>(
     Some(container(r).width(Length::Fill).clip(true).into())
 }
 
-pub fn mod_spectrum<'a, M: 'a>(pool: &Pool, height: f32, k: f32) -> Element<'a, M> {
+pub fn mod_spectrum<'a, M: 'a>(pool: &Pool, height: f32, on_backdrop: bool, k: f32) -> Element<'a, M> {
     let codes = style::all_category_codes(pool);
     let mut counts: Vec<(String, usize, Color)> = Vec::new();
     for code in codes {
@@ -725,7 +802,13 @@ pub fn mod_spectrum<'a, M: 'a>(pool: &Pool, height: f32, k: f32) -> Element<'a, 
     }
 
     let mut bar = row![].spacing(4.0).width(Length::Fill);
-    let mut labels = row![].spacing(12.0);
+    let mut labels = row![].spacing(if on_backdrop { 6.0 } else { 12.0 });
+    let chip_bg = Color::from_rgba(0.04, 0.03, 0.06, 0.72 * k);
+    let count_col = if on_backdrop {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.94 * k)
+    } else {
+        ui::faded(theme::live(MUTED))
+    };
     for (code, count, col) in counts {
         let fill = Color { a: k, ..col };
         bar = bar.push(
@@ -737,20 +820,46 @@ pub fn mod_spectrum<'a, M: 'a>(pool: &Pool, height: f32, k: f32) -> Element<'a, 
                     ..Default::default()
                 }),
         );
-        labels = labels.push(
-            row![
-                text(code).font(SANS_SEMI).size(12.0).color(fill),
-                text(count.to_string())
-                    .font(SANS)
-                    .size(12.0)
-                    .color(ui::faded(theme::live(theme::FAINT))),
-            ]
-            .spacing(4.0)
-            .align_y(Alignment::Center),
-        );
+        let pair = row![
+            text(code).font(SANS_SEMI).size(12.0).color(fill),
+            text(count.to_string())
+                .font(SANS_SEMI)
+                .size(12.0)
+                .color(count_col),
+        ]
+        .spacing(5.0)
+        .align_y(Alignment::Center);
+        if on_backdrop {
+            labels = labels.push(
+                container(pair)
+                    .padding(Padding::from([3, 7]))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(chip_bg)),
+                        border: Border { radius: 6.0.into(), ..Default::default() },
+                        ..Default::default()
+                    }),
+            );
+        } else {
+            labels = labels.push(pair);
+        }
     }
 
-    column![bar, labels.wrap()].spacing(6.0).width(Length::Fill).into()
+    let bar_el: Element<'a, M> = if on_backdrop {
+        let track_bg = Color::from_rgba(0.04, 0.03, 0.06, 0.58 * k);
+        container(bar)
+            .width(Length::Fill)
+            .padding(2.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(track_bg)),
+                border: Border { radius: 999.0.into(), ..Default::default() },
+                ..Default::default()
+            })
+            .into()
+    } else {
+        bar.into()
+    };
+
+    column![bar_el, labels.wrap()].spacing(7.0).width(Length::Fill).into()
 }
 
 fn mini_mosaic<'a, M: 'a>(
@@ -833,6 +942,7 @@ fn collections_view<'a>(
                     code.to_owned(),
                     Message::OpenCollection(pool.id.clone()),
                     Some(pool.id.clone()),
+                    None,
                     words,
                     thumbs,
                     k,
@@ -855,6 +965,7 @@ fn collections_view<'a>(
                     false,
                     String::new(),
                     Message::OpenGameCollection(idx),
+                    None,
                     None,
                     words,
                     thumbs,
@@ -897,7 +1008,16 @@ fn collections_view<'a>(
                     pub_item.mine,
                     pub_item.code.clone(),
                     Message::OpenCollection(pub_item.id.clone()),
-                    if pub_item.mine { None } else { Some(pub_item.id.clone()) },
+                    if pub_item.mine {
+                        Some(if pub_item.local_id.is_empty() {
+                            pub_item.id.clone()
+                        } else {
+                            pub_item.local_id.clone()
+                        })
+                    } else {
+                        Some(pub_item.id.clone())
+                    },
+                    pub_item.mine.then(|| format!("pub-{}", pub_item.id)),
                     words,
                     thumbs,
                     k,
@@ -967,6 +1087,7 @@ fn collection_card<'a>(
     code: String,
     on_open: Message,
     action_id: Option<String>,
+    withdraw_id: Option<String>,
     words: &'a Words,
     thumbs: &'a HashMap<String, image::Handle>,
     k: f32,
@@ -1079,9 +1200,34 @@ fn collection_card<'a>(
         );
     }
     if mine_pub {
-        foot = foot
-            .push(Space::new().width(Length::Fill))
-            .push(text(words.t("pools-your-pub")).font(SANS).size(12.0).color(ui::faded(theme::live(theme::FAINT))));
+        foot = foot.push(Space::new().width(Length::Fill));
+        if let (Some(key), Some(wid)) = (action_id, withdraw_id) {
+            foot = foot.push(
+                button(
+                    row![
+                        glyph(Icon::Trash, 12.5, theme::DANGER),
+                        text(words.t("pools-delete-server")).font(SANS_SEMI).size(12.0),
+                    ]
+                    .spacing(5.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([5, 10]))
+                .on_press(Message::AskWithdrawServer {
+                    id: wid,
+                    kind: "collection".to_owned(),
+                    key,
+                    is_collection: true,
+                })
+                .style(style::pill_danger(k, 8.0)),
+            );
+        } else {
+            foot = foot.push(
+                text(words.t("pools-your-pub"))
+                    .font(SANS)
+                    .size(12.0)
+                    .color(ui::faded(theme::live(theme::FAINT))),
+            );
+        }
     } else if published && !in_game {
         if let Some(id) = action_id {
             foot = foot.push(Space::new().width(Length::Fill));

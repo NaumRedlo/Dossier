@@ -1616,19 +1616,11 @@ pub fn away_strip<'a>(state: &State, w: &Words, now: i64, dock: Option<f32>) -> 
 }
 
 pub fn leaving<'a>(w: &Words) -> Element<'a, Message> {
-    let p = theme::palette();
-    let card_bg = ui::mix(p.slab_solid, p.accent, 0.06);
-    let dialog = container(column![
-        row![glyph(Icon::Warn, 24.0, WAIT), strong(w.t("duels-leaving"), 22.0, INK)].spacing(12).align_y(Alignment::Center),
-        words(w.t("duels-leaving-note"), 16.0, MUTED),
-        row![wide_button(w.t("duels-stay"), true, Some(Message::Stay)), wide_button(w.t("duels-leave"), false, Some(Message::Leave))].spacing(10),
-    ].spacing(16))
-    .padding(26)
-    .width(480)
-    .style(move |theme| {
-        let mut style = theme::slab(theme);
-        style.background = Some(Background::Color(card_bg));
-        style
-    });
-    ui::patterns::modal_shell(dialog, Color { a: 0.62, ..p.scrim }, Message::Stay)
+    crate::confirm::overlay(crate::confirm::Dialog::new(
+        crate::confirm::Tone::Danger,
+        w.t("duels-leaving"),
+        w.t("duels-leaving-note"),
+        (w.t("duels-leave"), Message::Leave),
+        (w.t("duels-stay"), Message::Stay),
+    ))
 }

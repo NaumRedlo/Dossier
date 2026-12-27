@@ -67,7 +67,7 @@ pub(super) fn people_view<'a>(w: &Words, state: &'a State, roles: &[String], k: 
         if state.loading {
             ui::loading_centered(26.0 * k)
         } else {
-            words(w.t("desk-people-none"), 15.0 * k, FAINT)
+            ui::states::Notice::Empty(Icon::People).line(w.t("desk-people-none"), k)
         }
     } else { people_list(w, state, owner, k) };
     row![panel(column![strong(w.t("desk-people"), 20.0 * k, INK), scrollable(list).direction(ui::hidden_bar())].spacing(14.0 * k).into()), form].spacing(14).height(Length::Fill).into()

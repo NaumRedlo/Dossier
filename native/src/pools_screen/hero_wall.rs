@@ -321,3 +321,208 @@ pub fn panel<'a, M: 'a>(
         card_solid: style::card_solid_rgb(),
     })
 }
+
+struct BackdropHero<'a, Message> {
+    content: Element<'a, Message>,
+    handle: image::Handle,
+    dim: u8,
+    radius: f32,
+    alpha: f32,
+    card_bg: Color,
+    card_solid: Color,
+}
+
+impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for BackdropHero<'_, Message> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.as_widget_mut().operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content
+            .as_widget_mut()
+            .update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::image::Renderer as _;
+        use iced::advanced::Renderer as _;
+
+        let bounds = layout.bounds();
+        let Some(visible) = bounds.intersection(viewport) else {
+            return;
+        };
+        let k = self.alpha;
+        if k > 0.001 {
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds,
+                    border: Border { radius: self.radius.into(), ..Default::default() },
+                    shadow: Shadow {
+                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.24 * k),
+                        offset: Vector::new(0.0, 10.0),
+                        blur_radius: 26.0,
+                    },
+                    ..Default::default()
+                },
+                Background::Color(self.card_bg),
+            );
+
+            // Cover-fit image rectangle inside rounded card bounds, clipped to viewport.
+            let img_size = renderer.measure_image(&self.handle).unwrap_or(Size::new(16, 9));
+            let iw = (img_size.width as f32).max(1.0);
+            let ih = (img_size.height as f32).max(1.0);
+            let scale = (bounds.width / iw).max(bounds.height / ih);
+            let dw = iw * scale;
+            let dh = ih * scale;
+            let draw_bounds = Rectangle::new(
+                Point::new(bounds.x + (bounds.width - dw) * 0.5, bounds.y + (bounds.height - dh) * 0.5),
+                Size::new(dw, dh),
+            );
+
+            renderer.with_layer(visible, |renderer| {
+                renderer.draw_image(
+                    iced::advanced::image::Image {
+                        handle: self.handle.clone(),
+                        filter_method: image::FilterMethod::Linear,
+                        rotation: Radians(0.0),
+                        border_radius: self.radius.into(),
+                        opacity: k,
+                        snap: false,
+                    },
+                    draw_bounds,
+                    visible,
+                );
+            });
+
+            let dim_f = (self.dim as f32 / 100.0).clamp(0.30, 0.90);
+            let solid = self.card_solid;
+            let horiz = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+                .add_stop(0.0, Color { a: (dim_f + 0.30).min(0.96) * k, ..solid })
+                .add_stop(0.45, Color { a: (dim_f + 0.14).min(0.88) * k, ..solid })
+                .add_stop(0.82, Color { a: (dim_f - 0.12).max(0.28) * k, ..solid })
+                .add_stop(1.0, Color { a: (dim_f + 0.08).min(0.76) * k, ..solid });
+            let vert = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+                .add_stop(0.0, Color { a: 0.45 * k, ..solid })
+                .add_stop(0.35, Color { a: 0.08 * k, ..solid })
+                .add_stop(0.78, Color { a: 0.25 * k, ..solid })
+                .add_stop(1.0, Color { a: 0.72 * k, ..solid });
+            let quad = iced::advanced::renderer::Quad {
+                bounds,
+                border: Border { radius: self.radius.into(), ..Default::default() },
+                ..Default::default()
+            };
+            renderer.with_layer(visible, |renderer| {
+                renderer.fill_quad(quad, Background::Gradient(iced::Gradient::Linear(horiz)));
+                renderer.fill_quad(quad, Background::Gradient(iced::Gradient::Linear(vert)));
+            });
+            renderer.with_layer(visible, |renderer| {
+                self.content
+                    .as_widget()
+                    .draw(tree, renderer, theme, style, layout, cursor, viewport);
+            });
+            return;
+        }
+
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+
+pub fn backdrop_panel<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    handle: image::Handle,
+    dim: u8,
+    radius: f32,
+    k: f32,
+) -> Element<'a, M> {
+    Element::new(BackdropHero {
+        content: content.into(),
+        handle,
+        dim,
+        radius,
+        alpha: k,
+        card_bg: style::card_bg(k),
+        card_solid: style::card_solid_rgb(),
+    })
+}

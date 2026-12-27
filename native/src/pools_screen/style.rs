@@ -146,15 +146,20 @@ pub fn avg_stars(pool: &Pool) -> Option<f64> {
     let mut count = 0usize;
     for slot in &pool.slots {
         if let Some(m) = slot.measure {
-            sum += m.stars;
-            count += 1;
+            if m.stars.is_finite() && m.stars > 0.0 {
+                sum += m.stars;
+                count += 1;
+            }
         }
     }
-    (count > 0).then(|| sum / count as f64)
-}
-
-pub fn avg_star_badge<'a, M: 'a>(pool: &Pool, size: f32) -> Option<Element<'a, M>> {
-    avg_stars(pool).map(|avg| crate::dossier::star_pill(format!("{avg:.2}"), avg as f32, size))
+    if count > 0 {
+        Some(sum / count as f64)
+    } else {
+        pool.saved
+            .as_ref()
+            .and_then(|s| s.avg_stars)
+            .filter(|s| s.is_finite() && *s > 0.0)
+    }
 }
 
 pub fn avg_star_badge_in<'a, M: 'a>(pool: &Pool, words: &Words, size: f32) -> Option<Element<'a, M>> {
@@ -346,9 +351,10 @@ pub fn popover_action<'a, M: Clone + 'a>(
         iced::widget::text(title)
             .font(theme::SANS_SEMI)
             .size(13.0)
+            .wrapping(iced::widget::text::Wrapping::None)
             .color(fg),
     ]
-    .spacing(10.0)
+    .spacing(9.0)
     .align_y(iced::Alignment::Center)
     .width(Length::Fill);
     if let Some(tail) = trailing {
@@ -358,6 +364,7 @@ pub fn popover_action<'a, M: Clone + 'a>(
                 iced::widget::text(tail)
                     .font(theme::MONO_BOLD)
                     .size(11.0)
+                    .wrapping(iced::widget::text::Wrapping::None)
                     .color(trail_fg),
             );
     }
@@ -422,52 +429,6 @@ pub fn looks_like_pool_code(raw: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-pub fn popover_item<'a, M: Clone + 'a>(
-    title: String,
-    sub: Option<String>,
-    danger: bool,
-    on_press: M,
-    k: f32,
-) -> Element<'a, M> {
-    let hover_bg = surface_hover(k);
-    let fg = if danger {
-        Color::from_rgba(0.98, 0.50, 0.54, k)
-    } else {
-        Color { a: k, ..theme::live(theme::INK) }
-    };
-    let sub_fg = Color { a: k, ..theme::live(theme::FAINT) };
-    let mut body = iced::widget::column![
-        iced::widget::text(title)
-            .font(theme::SANS_SEMI)
-            .size(12.5)
-            .color(fg),
-    ]
-    .spacing(1.5)
-    .width(Length::Fill);
-    if let Some(s) = sub {
-        body = body.push(
-            iced::widget::text(s)
-                .font(theme::SANS)
-                .size(11.5)
-                .color(sub_fg),
-        );
-    }
-    crate::button::button(body)
-        .width(Length::Fill)
-        .padding(iced::Padding::from([8, 12]))
-        .on_press(on_press)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: hovered.then_some(Background::Color(hover_bg)),
-                text_color: fg,
-                border: Border { radius: 10.0.into(), ..Default::default() },
-                ..Default::default()
-            }
-        })
-        .into()
 }
 
 pub fn popover_divider<'a, M: 'a>(k: f32) -> Element<'a, M> {

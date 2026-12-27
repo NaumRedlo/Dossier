@@ -186,6 +186,7 @@ pub enum Message {
     AddSearch(String),
     ShuffleLibrary,
     FetchKamerton,
+    SetKamertonSlot(String),
     KamertonLoaded(u64, Result<bot::KamertonReply, String>),
     AddKamertonPick(usize),
     SetAddMod(Mod, String),
@@ -290,7 +291,7 @@ pub struct State {
     pub songs: Option<Arc<HashMap<String, Map>>>,
     pub mappers: HashMap<String, crate::pool_card::Mapper>,
     pub measures: Measures,
-    pub backdrop: Option<(String, image::Handle)>,
+    pub backdrops: HashMap<String, image::Handle>,
     pub tab: Tab,
     pub collection_tab: CollectionTab,
     pub search: String,
@@ -331,6 +332,7 @@ pub struct State {
     pub library_seed: u64,
     pub kamerton_picks: Vec<bot::KamertonPick>,
     pub kamerton_slot: String,
+    pub kamerton_chosen_slot: Option<String>,
     pub kamerton_target_sr: Option<f64>,
     pub kamerton_busy: bool,
     pub kamerton_error: Option<String>,
@@ -360,7 +362,7 @@ impl State {
             songs: None,
             mappers: HashMap::new(),
             measures: Measures::default(),
-            backdrop: None,
+            backdrops: HashMap::new(),
             tab: Tab::Mine,
             collection_tab: CollectionTab::Mine,
             search: String::new(),
@@ -401,6 +403,7 @@ impl State {
             library_seed: initial_seed(),
             kamerton_picks: Vec::new(),
             kamerton_slot: String::new(),
+            kamerton_chosen_slot: None,
             kamerton_target_sr: None,
             kamerton_busy: false,
             kamerton_error: None,
@@ -419,6 +422,11 @@ impl State {
             self.list = pools::load_all(&self.dir);
             self.loaded = true;
         }
+        for pool in &self.list {
+            if let Some(eff) = self.backdrop_effect(&pool.id) {
+                effects.push(eff);
+            }
+        }
         if self.songs.is_none() {
             effects.push(Effect::LoadSongs);
         }
@@ -435,12 +443,52 @@ impl State {
     fn rebuild_pub_previews(&mut self) {
         self.pub_previews.clear();
         for pub_item in self.publications.iter().filter(|p| p.kind == "pool") {
-            if let Ok(bytes) = serde_json::to_vec(&pub_item.content) {
-                if let Ok(preview) = crate::pool_share::from_file(&bytes, 0) {
-                    self.pub_previews.insert(pub_item.id.clone(), preview);
+            if let Some(mut preview) = Self::pool_from_publication(pub_item, 0) {
+                for slot in &mut preview.slots {
+                    if slot.measure.is_none() {
+                        if let Some(h) = slot.hash.as_deref() {
+                            if let Some(Ok(m)) = self.measures.get(h, slot.mods) {
+                                slot.measure = Some(*m);
+                            }
+                        }
+                    }
+                }
+                self.pub_previews.insert(pub_item.id.clone(), preview);
+            }
+        }
+    }
+
+    fn measure_unmeasured_pools(&self) -> Vec<Effect> {
+        let Some(songs) = self.songs.as_deref() else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        let mut seen: HashSet<(String, Mod)> = HashSet::new();
+        for pool in self.list.iter().chain(self.pub_previews.values()) {
+            if pool.collection || style::avg_stars(pool).is_some() {
+                continue;
+            }
+            for slot in &pool.slots {
+                if slot.measure.is_some() {
+                    continue;
+                }
+                let Some(h) = slot.hash.as_deref() else {
+                    continue;
+                };
+                if self.measures.get(h, slot.mods).is_some() {
+                    continue;
+                }
+                if let Some(map) = songs.get(h) {
+                    if seen.insert((h.to_owned(), slot.mods)) {
+                        effects.push(Effect::Measure(h.to_owned(), map.clone(), slot.mods));
+                        if effects.len() >= 60 {
+                            return effects;
+                        }
+                    }
                 }
             }
         }
+        effects
     }
 
     pub fn is_downloading(&self, hash: &str) -> bool {
@@ -485,9 +533,9 @@ impl State {
 
     pub fn hero_animating(&self) -> bool {
         match &self.screen {
-            Screen::PoolDetail(id) | Screen::CollectionDetail(id) => {
-                self.pool(id).is_some_and(|p| p.slots.iter().any(|s| s.hash.is_some()))
-            }
+            Screen::PoolDetail(id) | Screen::CollectionDetail(id) => self.pool(id).is_some_and(|p| {
+                p.backdrop.is_none() && p.slots.iter().any(|s| s.hash.is_some())
+            }),
             _ => false,
         }
     }
@@ -877,6 +925,7 @@ impl State {
 
         Some(bot::KamertonRequest {
             mod_code,
+            slot: self.kamerton_chosen_slot.clone(),
             slot_index,
             target_stars,
             existing_slots,
@@ -939,18 +988,17 @@ impl State {
     }
 
     fn backdrop_effect(&self, id: &str) -> Option<Effect> {
-        let prefix = format!("{id}:");
-        if self.backdrop.as_ref().is_some_and(|(k, _)| k.starts_with(&prefix)) {
+        if self.backdrops.contains_key(id) {
             return None;
         }
         let backdrop = self.pool(id)?.backdrop.as_ref()?;
         match &backdrop.from {
             pools::BackdropFrom::File(path) => {
-                Some(Effect::LoadBackdrop(format!("{id}:file"), path.clone()))
+                Some(Effect::LoadBackdrop(id.to_owned(), path.clone()))
             }
             pools::BackdropFrom::Map(hash) => {
                 let path = self.songs.as_ref()?.get(hash)?.background.clone()?;
-                Some(Effect::LoadBackdrop(format!("{id}:{hash}"), path))
+                Some(Effect::LoadBackdrop(id.to_owned(), path))
             }
         }
     }
@@ -979,6 +1027,7 @@ impl State {
         self.library_seed = advance_seed(self.library_seed);
         self.kamerton_picks.clear();
         self.kamerton_slot.clear();
+        self.kamerton_chosen_slot = None;
         self.kamerton_target_sr = None;
         self.kamerton_busy = false;
         self.kamerton_error = None;
@@ -1007,6 +1056,7 @@ impl State {
                 publish_at: pub_item.publish_at.clone(),
                 category: pub_item.category.clone(),
                 tags: pub_item.tags.clone(),
+                avg_stars: pub_item.avg_stars,
             });
             if let Some(hashes) = pub_item.content.get("hashes").and_then(|v| v.as_array()) {
                 for h in hashes.iter().filter_map(|v| v.as_str()) {
@@ -1031,6 +1081,7 @@ impl State {
             publish_at: pub_item.publish_at.clone(),
             category: pub_item.category.clone(),
             tags: pub_item.tags.clone(),
+            avg_stars: pub_item.avg_stars,
         });
         Some(pool)
     }
@@ -1619,6 +1670,10 @@ impl State {
                 Vec::new()
             }
             Message::FetchKamerton => self.request_kamerton(),
+            Message::SetKamertonSlot(slot) => {
+                self.kamerton_chosen_slot = Some(slot);
+                self.request_kamerton()
+            }
             Message::KamertonLoaded(serial, result) => {
                 if serial != self.kamerton_serial {
                     return Vec::new();
@@ -1681,8 +1736,11 @@ impl State {
                 let mod_changed = self.add_mod != mods;
                 self.add_mod = mods;
                 self.add_category = category;
-                if mod_changed && self.source_tab == SourceTab::Kamerton {
-                    return self.request_kamerton();
+                if mod_changed {
+                    self.kamerton_chosen_slot = None;
+                    if self.source_tab == SourceTab::Kamerton {
+                        return self.request_kamerton();
+                    }
                 }
                 Vec::new()
             }
@@ -2202,7 +2260,7 @@ impl State {
                     pool.clone()
                 });
                 if let Some(pool) = saved {
-                    self.backdrop = None;
+                    self.backdrops.remove(&id);
                     return vec![Effect::SavePool(pool)];
                 }
                 Vec::new()
@@ -2222,8 +2280,9 @@ impl State {
                     pool.changed_at = now;
                     effects.push(Effect::SavePool(pool.clone()));
                 }
+                self.backdrops.remove(&id);
                 if let Some(path) = path {
-                    effects.push(Effect::LoadBackdrop(format!("{id}:{hash}"), path));
+                    effects.push(Effect::LoadBackdrop(id, path));
                 }
                 effects
             }
@@ -2234,25 +2293,22 @@ impl State {
                 vec![Effect::PickBackdrop(id)]
             }
             Message::BackdropPicked(id, Some(path)) => {
-                let key = format!("{id}:file");
-                if let Some(pool) = self.pool_mut(&id) {
+                let saved = self.pool_mut(&id).map(|pool| {
                     pool.backdrop = Some(pools::Backdrop::of(pools::BackdropFrom::File(path.clone())));
                     pool.changed_at = now;
-                    let mut effects = vec![Effect::SavePool(pool.clone())];
-                    if self.active_id() == Some(id.as_str()) {
-                        effects.push(Effect::LoadBackdrop(key, path));
-                    }
-                    return effects;
+                    pool.clone()
+                });
+                if let Some(pool) = saved {
+                    self.backdrops.remove(&id);
+                    return vec![Effect::SavePool(pool), Effect::LoadBackdrop(id, path)];
                 }
                 Vec::new()
             }
             Message::BackdropPicked(_, None) => Vec::new(),
             Message::BackdropLoaded(key, handle) => {
-                let matches_active = self
-                    .active_id()
-                    .is_some_and(|id| key.starts_with(&format!("{id}:")));
-                if matches_active {
-                    self.backdrop = handle.map(|h| (key, h));
+                let pool_id = key.split(':').next().unwrap_or(&key).to_owned();
+                if let Some(h) = handle {
+                    self.backdrops.insert(pool_id, h);
                 }
                 Vec::new()
             }
@@ -2496,6 +2552,7 @@ impl State {
                             }
                         }
                         self.list.retain(|p| p.id != id);
+                        self.backdrops.remove(&id);
                         self.dirty_ids.remove(&id);
                         self.synced_ids.remove(&id);
                         self.screen = Screen::Shelf;
@@ -2576,6 +2633,12 @@ impl State {
                         }
                     }
                 }
+                for pool in &self.list {
+                    if let Some(eff) = self.backdrop_effect(&pool.id) {
+                        effects.push(eff);
+                    }
+                }
+                effects.extend(self.measure_unmeasured_pools());
                 effects
             }
             Message::MappersLoaded(found) => {
@@ -2620,6 +2683,7 @@ impl State {
                                     publish_at: None,
                                     category: String::new(),
                                     tags: Vec::new(),
+                                    avg_stars: pub_item.avg_stars,
                                 });
                                 saved.id = pub_item.id.clone();
                                 saved.code = pub_item.code.clone();
@@ -2632,10 +2696,14 @@ impl State {
                                 saved.publish_at = pub_item.publish_at.clone();
                                 saved.category = pub_item.category.clone();
                                 saved.tags = pub_item.tags.clone();
+                                if pub_item.avg_stars.is_some() {
+                                    saved.avg_stars = pub_item.avg_stars;
+                                }
                             }
                         }
                         if !is_collections {
                             self.rebuild_pub_previews();
+                            return self.measure_unmeasured_pools();
                         }
                     }
                     Err(why) => {
@@ -2676,6 +2744,7 @@ impl State {
                                 publish_at: None,
                                 category: String::new(),
                                 tags: Vec::new(),
+                                avg_stars: publication.avg_stars,
                             });
                             saved.id = publication.id.clone();
                             saved.code = publication.code.clone();
@@ -2688,6 +2757,9 @@ impl State {
                             saved.publish_at = publication.publish_at.clone();
                             saved.category = publication.category.clone();
                             saved.tags = publication.tags.clone();
+                            if publication.avg_stars.is_some() {
+                                saved.avg_stars = publication.avg_stars;
+                            }
                             let saved_pool = pool.clone();
                             self.publications.retain(|p| p.id != publication.id);
                             self.publications.push(publication);
@@ -2720,7 +2792,7 @@ impl State {
             Message::Measured(hash, mods, result) => {
                 self.measures.put(&hash, mods, result.clone());
                 if let Ok(measured) = result {
-                    for pool in &mut self.list {
+                    for pool in self.list.iter_mut().chain(self.pub_previews.values_mut()) {
                         for slot in &mut pool.slots {
                             if slot.hash.as_deref() == Some(hash.as_str()) && slot.mods == mods {
                                 slot.measure = Some(measured);
@@ -3103,6 +3175,7 @@ mod tests {
             scheduled: false,
             category: String::new(),
             tags: Vec::new(),
+            avg_stars: None,
         });
 
         let _ = state.update(Message::OpenPool("srv1".into()), 2);

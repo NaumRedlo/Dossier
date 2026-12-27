@@ -337,7 +337,7 @@ fn pool_grid<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn pool_card<'a>(
-    _state: &'a State,
+    state: &'a State,
     pool: &'a Pool,
     code: &str,
     catalogue: bool,
@@ -360,11 +360,32 @@ fn pool_card<'a>(
         Vec::new()
     };
 
-    let mosaic = mini_mosaic(
-        pool.slots.iter().filter_map(|s| s.hash.as_deref()).take(8).collect(),
-        thumbs,
-        k,
-    );
+    let custom_bg = pool.backdrop.as_ref().and_then(|b| {
+        state.backdrops.get(&pool.id).cloned().or_else(|| match &b.from {
+            crate::pools::BackdropFrom::Map(h) => thumbs.get(h).cloned(),
+            crate::pools::BackdropFrom::File(_) => None,
+        })
+    });
+    let visual: Element<'a, Message> = if let Some(handle) = custom_bg {
+        image(handle)
+            .content_fit(iced::ContentFit::Cover)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .border_radius(iced::border::Radius {
+                top_left: 11.0,
+                top_right: 11.0,
+                bottom_right: 0.0,
+                bottom_left: 0.0,
+            })
+            .opacity(k)
+            .into()
+    } else {
+        mini_mosaic(
+            pool.slots.iter().filter_map(|s| s.hash.as_deref()).take(8).collect(),
+            thumbs,
+            k,
+        )
+    };
 
     let ground = theme::live(theme::GROUND);
     let card_solid = style::card_solid_rgb();
@@ -393,13 +414,13 @@ fn pool_card<'a>(
     ]
     .spacing(8.0)
     .align_y(Alignment::Center);
-    if let Some(sr_badge) = style::avg_star_badge_in(pool, words, 12.0) {
+    if let Some(sr_badge) = style::avg_star_badge_in(pool, words, 12.5) {
         title_line = title_line.push(sr_badge);
     }
 
     let head = container(
         iced::widget::stack![
-            container(container(mosaic).width(Length::Fill).height(Length::Fill).clip(true))
+            container(container(visual).width(Length::Fill).height(Length::Fill).clip(true))
                 .width(Length::Fill)
                 .height(128.0)
                 .padding(Padding { top: 2.0, right: 2.0, bottom: 6.0, left: 2.0 }),
@@ -426,7 +447,7 @@ fn pool_card<'a>(
     let mut body = column![].spacing(10.0).padding(14.0);
     if !names.is_empty() {
         body = body.push(
-            container(authors_ctx.row(&names, 16.0, 12.0, false, ui::faded(theme::live(MUTED)), k))
+            container(authors_ctx.row(&names, 22.0, 13.5, true, ui::faded(theme::live(INK)), k))
                 .width(Length::Fill)
                 .clip(true),
         );
@@ -437,7 +458,8 @@ fn pool_card<'a>(
     }
 
     let has_left = !code.is_empty() || private || scheduled_iso.is_some();
-    let has_right = catalogue && !mine;
+    let show_delete = !catalogue;
+    let has_right = (catalogue && !mine) || show_delete;
     if has_left || has_right {
         let mut foot = row![].spacing(8.0).align_y(Alignment::Center).width(Length::Fill);
         if !code.is_empty() {
@@ -463,12 +485,31 @@ fn pool_card<'a>(
             );
         }
         foot = foot.push(Space::new().width(Length::Fill));
-        if has_right {
+        if show_delete {
             foot = foot.push(
-                text(words.t("pools-saved-btn"))
-                    .font(SANS_SEMI)
-                    .size(12.0)
-                    .color(ui::faded(theme::live(theme::FAINT))),
+                button(
+                    row![
+                        glyph(Icon::Trash, 12.5, theme::DANGER),
+                        text(words.t("pools-confirm-delete")).font(SANS_SEMI).size(12.0),
+                    ]
+                    .spacing(5.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([5, 10]))
+                .on_press(Message::AskDeletePool(pool.id.clone()))
+                .style(style::pill_danger(k, 8.0)),
+            );
+        } else if catalogue && !mine {
+            foot = foot.push(
+                row![
+                    glyph(Icon::Check, 12.0, theme::live(theme::FAINT)),
+                    text(words.t("pools-saved-btn"))
+                        .font(SANS_SEMI)
+                        .size(12.0)
+                        .color(ui::faded(theme::live(theme::FAINT))),
+                ]
+                .spacing(5.0)
+                .align_y(Alignment::Center),
             );
         }
         body = body.push(foot);
@@ -497,7 +538,7 @@ fn pub_pool_card<'a>(
     authors_ctx: Authors<'a>,
     k: f32,
 ) -> Element<'a, Message> {
-    let avg_badge = style::avg_star_badge_in(pool, words, 12.0);
+    let avg_badge = style::avg_star_badge_in(pool, words, 12.5);
     let names: Vec<String> = if !pool.authors.is_empty() {
         pool.authors.clone()
     } else if !pool.compiler.is_empty() {
@@ -571,7 +612,7 @@ fn pub_pool_card<'a>(
     let mut body = column![].spacing(10.0).padding(14.0);
     if !names.is_empty() {
         body = body.push(
-            container(authors_ctx.row(&names, 16.0, 12.0, false, ui::faded(theme::live(MUTED)), k))
+            container(authors_ctx.row(&names, 22.0, 13.5, true, ui::faded(theme::live(INK)), k))
                 .width(Length::Fill)
                 .clip(true),
         );
@@ -594,10 +635,17 @@ fn pub_pool_card<'a>(
         foot = foot.push(Space::new().width(Length::Fill));
         if !mine {
             foot = foot.push(
-                button(text(words.t("pools-save-btn")).font(SANS_SEMI).size(12.0))
-                    .padding(Padding::from([5, 10]))
-                    .on_press(Message::SavePublication(pub_id.clone()))
-                    .style(style::pill_soft(k, 8.0)),
+                button(
+                    row![
+                        glyph(Icon::Download, 12.5, theme::live(MUTED)),
+                        text(words.t("pools-save-btn")).font(SANS_SEMI).size(12.0),
+                    ]
+                    .spacing(5.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([5, 10]))
+                .on_press(Message::SavePublication(pub_id.clone()))
+                .style(style::pill_soft(k, 8.0)),
             );
         }
         body = body.push(foot);
@@ -1038,10 +1086,17 @@ fn collection_card<'a>(
         if let Some(id) = action_id {
             foot = foot.push(Space::new().width(Length::Fill));
             foot = foot.push(
-                button(text(words.t("pools-save-btn")).font(SANS_SEMI).size(12.0))
-                    .padding(Padding::from([6, 12]))
-                    .on_press(Message::SavePublication(id))
-                    .style(style::pill_soft(k, 9.0)),
+                button(
+                    row![
+                        glyph(Icon::Download, 12.5, theme::live(MUTED)),
+                        text(words.t("pools-save-btn")).font(SANS_SEMI).size(12.0),
+                    ]
+                    .spacing(5.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([6, 12]))
+                .on_press(Message::SavePublication(id))
+                .style(style::pill_soft(k, 9.0)),
             );
         }
     } else if in_game && !dirty {
@@ -1062,10 +1117,17 @@ fn collection_card<'a>(
         foot = foot
             .push(Space::new().width(Length::Fill))
             .push(
-                button(text(label).font(SANS_SEMI).size(12.0))
-                    .padding(Padding::from([6, 12]))
-                    .on_press(Message::RequestWriteGame(id))
-                    .style(style::pill_soft(k, 9.0)),
+                button(
+                    row![
+                        glyph(Icon::Plus, 12.5, theme::live(MUTED)),
+                        text(label).font(SANS_SEMI).size(12.0),
+                    ]
+                    .spacing(5.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([6, 12]))
+                .on_press(Message::RequestWriteGame(id))
+                .style(style::pill_soft(k, 9.0)),
             );
     }
 

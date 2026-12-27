@@ -331,7 +331,7 @@ fn default_visibility() -> String {
     "public".to_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Saved {
     pub id: String,
     #[serde(default)]
@@ -350,6 +350,8 @@ pub struct Saved {
     pub category: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub avg_stars: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

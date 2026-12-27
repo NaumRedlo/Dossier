@@ -39,6 +39,8 @@ pub struct Publication {
     pub category: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub avg_stars: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +93,8 @@ pub fn suggested(server: &str, token: &str, device: &str, low: f64, high: f64, m
 pub struct KamertonRequest {
     #[serde(rename = "mod")]
     pub mod_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot_index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,8 +165,24 @@ pub fn published_content(pool: &crate::pools::Pool, backdrop: Option<&[u8]>) -> 
         return Ok(serde_json::json!({"name": pool.name, "hashes": pool.slots.iter().filter_map(|slot| slot.hash.clone()).collect::<Vec<_>>()}));
     }
     let mut content: serde_json::Value = serde_json::from_slice(&crate::pool_share::to_file(pool)).map_err(|e| e.to_string())?;
-    if let (Some(chosen), Some(picture), Some(fields)) = (pool.backdrop.as_ref(), backdrop, content.as_object_mut()) {
-        fields.insert("backdrop".into(), crate::pools::sent_backdrop(chosen, picture));
+    if let Some(fields) = content.as_object_mut() {
+        let measured: Vec<f64> = pool
+            .slots
+            .iter()
+            .filter_map(|s| s.measure.map(|m| m.stars))
+            .filter(|sr| sr.is_finite() && *sr > 0.0)
+            .collect();
+        let avg = if !measured.is_empty() {
+            Some(((measured.iter().sum::<f64>() / measured.len() as f64) * 100.0).round() / 100.0)
+        } else {
+            pool.saved.as_ref().and_then(|s| s.avg_stars)
+        };
+        if let Some(avg) = avg {
+            fields.insert("avg_stars".into(), serde_json::json!(avg));
+        }
+        if let (Some(chosen), Some(picture)) = (pool.backdrop.as_ref(), backdrop) {
+            fields.insert("backdrop".into(), crate::pools::sent_backdrop(chosen, picture));
+        }
     }
     Ok(content)
 }

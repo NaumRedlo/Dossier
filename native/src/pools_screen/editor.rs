@@ -4,7 +4,7 @@ use crate::button::{self, button};
 use iced::widget::{column, container, image, row, scrollable, text, text_input, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
-use super::{shelf, style, Authors, EditorPanel, Message, SourceTab, State, MAX_CUSTOM_CATEGORIES};
+use super::{hero_wall, shelf, style, Authors, EditorPanel, Message, SourceTab, State, MAX_CUSTOM_CATEGORIES};
 use crate::board;
 use crate::glyphs::{glyph, Icon};
 use crate::lang::Words;
@@ -34,7 +34,7 @@ pub fn view<'a>(
     };
 
     let toolbar = top_bar(state, pool, words, is_collection, k);
-    let hero = hero_bar(pool, words, authors, is_collection, k);
+    let hero = hero_bar(state, pool, words, thumbs, authors, is_collection, k);
     let list_col = slot_list(state, pool, words, thumbs, is_collection, k);
     let inspector_col = inspector(state, pool, words, thumbs, is_collection, k);
 
@@ -123,6 +123,8 @@ fn top_bar<'a>(
     let mut pub_row = row![].spacing(6.0).align_y(Alignment::Center);
     if state.publishing {
         pub_row = pub_row.push(ui::loading_colored(13.0, pub_fg));
+    } else {
+        pub_row = pub_row.push(glyph(Icon::Globe, 13.5, pub_fg));
     }
     pub_row = pub_row.push(
         text(words.t(pub_label))
@@ -132,7 +134,7 @@ fn top_bar<'a>(
     );
     let publish_btn = button(pub_row)
         .padding(Padding::from([7, 14]))
-        .on_press_maybe((!state.publishing).then(|| Message::Publish(pool.id.clone())))
+        .on_press_maybe((!state.publishing).then(|| Message::OpenPublishModal(pool.id.clone())))
         .style(style::toggle_pill_style(!state.publishing, k, 10.0));
 
     let menu_open = state.menu_open.as_deref() == Some("editor-menu");
@@ -176,22 +178,25 @@ fn editor_menu<'a>(
         } else {
             "pools-add-osu"
         };
-        items.push(style::popover_item(
+        items.push(style::popover_action(
+            Icon::Plus,
             words.t(label),
-            Some(words.t("pools-menu-add-osu-sub")),
+            None,
             false,
             Message::RequestWriteGame(pool.id.clone()),
             k,
         ));
-        items.push(style::popover_item(
+        items.push(style::popover_action(
+            Icon::Pool,
             words.t("pools-menu-pool-from-col"),
-            Some(words.t("pools-menu-pool-from-col-sub")),
+            None,
             false,
             Message::PoolFromCollection(pool.id.clone()),
             k,
         ));
         items.push(style::popover_divider(k));
-        items.push(style::popover_item(
+        items.push(style::popover_action(
+            Icon::Trash,
             words.t("pools-menu-delete-col"),
             None,
             true,
@@ -199,22 +204,25 @@ fn editor_menu<'a>(
             k,
         ));
     } else {
-        items.push(style::popover_item(
+        items.push(style::popover_action(
+            Icon::Brush,
             words.t("pools-menu-backdrop"),
-            Some(words.t("pools-menu-backdrop-sub")),
+            None,
             false,
             Message::SetPanel(EditorPanel::Backdrop),
             k,
         ));
-        items.push(style::popover_item(
+        items.push(style::popover_action(
+            Icon::External,
             words.t("pools-menu-share"),
-            Some(words.t("pools-menu-share-sub")),
+            None,
             false,
             Message::SetPanel(EditorPanel::Share),
             k,
         ));
         items.push(style::popover_divider(k));
-        items.push(style::popover_item(
+        items.push(style::popover_action(
+            Icon::Trash,
             words.t("pools-menu-delete-pool"),
             None,
             true,
@@ -222,12 +230,14 @@ fn editor_menu<'a>(
             k,
         ));
     }
-    style::popover_pane(items, 240.0, k)
+    style::popover_pane(items, 224.0, k)
 }
 
 fn hero_bar<'a>(
+    state: &'a State,
     pool: &'a Pool,
     words: &'a Words,
+    thumbs: &'a HashMap<String, image::Handle>,
     authors_ctx: Authors<'a>,
     is_collection: bool,
     k: f32,
@@ -248,7 +258,7 @@ fn hero_bar<'a>(
     let mut head = row![name_input]
         .spacing(10.0)
         .align_y(Alignment::Center);
-    if let Some(sr_badge) = style::avg_star_badge(pool, 12.0) {
+    if let Some(sr_badge) = style::avg_star_badge_in(pool, words, 12.5) {
         head = head.push(sr_badge);
     }
 
@@ -265,8 +275,8 @@ fn hero_bar<'a>(
         if !names.is_empty() {
             sub_row = sub_row.push(container(authors_ctx.row(
                 &names,
-                18.0,
-                12.0,
+                22.0,
+                13.5,
                 true,
                 ui::faded(theme::live(INK)),
                 k,
@@ -277,6 +287,21 @@ fn hero_bar<'a>(
             sub_row = sub_row.push(container(shelf::mod_spectrum(pool, 6.0, k)).max_width(300.0));
         }
         content = content.push(sub_row);
+    }
+
+    if let Some(backdrop) = &pool.backdrop {
+        let chosen_handle = state
+            .backdrops
+            .get(&pool.id)
+            .cloned()
+            .or_else(|| match &backdrop.from {
+                crate::pools::BackdropFrom::Map(h) => thumbs.get(h).cloned(),
+                crate::pools::BackdropFrom::File(_) => None,
+            });
+        if let Some(handle) = chosen_handle {
+            let fg = container(content).width(Length::Fill).padding(18.0);
+            return hero_wall::backdrop_panel(fg, handle, backdrop.dim, 22.0, k);
+        }
     }
 
     container(content)
@@ -803,22 +828,76 @@ fn add_panel<'a>(
             );
         }
         SourceTab::Kamerton => {
-            let slot_name = if !state.kamerton_slot.is_empty() {
-                state.kamerton_slot.clone()
-            } else {
-                state.add_mod.code().to_owned()
+            let family: &[&str] = match state.add_mod {
+                Mod::Nm => &["NM1", "NM2", "NM3", "NM4", "NM5", "NM6"],
+                Mod::Hd => &["HD1", "HD2", "HD3"],
+                Mod::Hr => &["HR1", "HR2", "HR3"],
+                Mod::Dt => &["DT1", "DT2", "DT3"],
+                Mod::Fm => &["FM1", "FM2", "FM3"],
+                Mod::Tb => &["TB"],
             };
+            let active_slot = state
+                .kamerton_chosen_slot
+                .as_deref()
+                .or_else(|| (!state.kamerton_slot.is_empty()).then_some(state.kamerton_slot.as_str()))
+                .unwrap_or(family[0]);
+
+            if family.len() > 1 {
+                let mod_col = style::base_mod_color(state.add_mod);
+                let ground = theme::live(theme::GROUND);
+                let mut slot_chips = row![].spacing(5.0).align_y(Alignment::Center);
+                for &code in family {
+                    let is_active = active_slot == code;
+                    let bg = if is_active {
+                        Color { a: k, ..ui::mix(mod_col, ground, 0.76) }
+                    } else {
+                        style::surface_2(k)
+                    };
+                    let hover_bg = if is_active {
+                        Color { a: k, ..ui::mix(mod_col, ground, 0.70) }
+                    } else {
+                        style::surface_hover(k)
+                    };
+                    let fg = if is_active {
+                        Color { a: k, ..mod_col }
+                    } else {
+                        ui::faded(theme::live(MUTED))
+                    };
+                    let fg_hover = if is_active {
+                        Color { a: k, ..mod_col }
+                    } else {
+                        ui::faded(theme::live(INK))
+                    };
+                    slot_chips = slot_chips.push(
+                        button(text(code).font(SANS_SEMI).size(11.5))
+                            .padding(Padding::from([4, 8]))
+                            .on_press(Message::SetKamertonSlot(code.to_owned()))
+                            .style(move |_, status| {
+                                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                                button::Style {
+                                    background: Some(Background::Color(if hovered { hover_bg } else { bg })),
+                                    text_color: if hovered { fg_hover } else { fg },
+                                    border: Border { radius: 7.0.into(), ..Default::default() },
+                                    ..Default::default()
+                                }
+                            }),
+                    );
+                }
+                col = col.push(slot_chips.wrap());
+            }
+
             let mut head = row![
-                text(words.with("pools-kamerton-for", &[("slot", slot_name)]))
+                text(words.with("pools-kamerton-for", &[("slot", active_slot.to_owned())]))
                     .font(SANS_SEMI)
                     .size(12.0)
+                    .wrapping(text::Wrapping::None)
                     .color(ui::faded(theme::live(MUTED))),
             ]
             .spacing(8.0)
             .align_y(Alignment::Center)
             .width(Length::Fill);
             if let Some(sr) = state.kamerton_target_sr {
-                head = head.push(crate::dossier::star_pill(format!("{sr:.2}"), sr as f32, 10.5));
+                head = head.push(crate::dossier::star_pill(words.decimal(sr, 2), sr as f32, 11.0));
             }
             head = head.push(Space::new().width(Length::Fill)).push(
                 button(
@@ -903,20 +982,31 @@ fn add_panel<'a>(
                                 })
                                 .into()
                         });
-                    let title_row = row![
-                        text(pick.title.clone())
+                    let (primary_title, diff_label) = if !pick.title.is_empty() {
+                        (pick.title.clone(), pick.version.clone())
+                    } else if !pick.version.is_empty() {
+                        (pick.version.clone(), String::new())
+                    } else {
+                        (format!("#{}", pick.id), String::new())
+                    };
+                    let mut title_row = row![
+                        text(primary_title)
                             .font(SANS_SEMI)
                             .size(12.0)
                             .wrapping(text::Wrapping::None)
                             .color(ui::faded(theme::live(INK))),
-                        text(pick.version.clone())
-                            .font(SANS)
-                            .size(11.5)
-                            .wrapping(text::Wrapping::None)
-                            .color(ui::faded(theme::live(MUTED))),
                     ]
                     .spacing(6.0)
                     .align_y(Alignment::End);
+                    if !diff_label.is_empty() {
+                        title_row = title_row.push(
+                            text(diff_label)
+                                .font(SANS)
+                                .size(11.5)
+                                .wrapping(text::Wrapping::None)
+                                .color(ui::faded(theme::live(MUTED))),
+                        );
+                    }
                     let sub_text = if !pick.mapper.is_empty() && !pick.artist.is_empty() {
                         format!("{} ({})", pick.artist, pick.mapper)
                     } else if !pick.artist.is_empty() {
@@ -924,26 +1014,29 @@ fn add_panel<'a>(
                     } else {
                         pick.mapper.clone()
                     };
+                    let mut text_col = column![container(title_row).width(Length::Fill).clip(true)]
+                        .spacing(1.0)
+                        .width(Length::Fill);
+                    if !sub_text.is_empty() {
+                        text_col = text_col.push(
+                            container(
+                                text(sub_text)
+                                    .font(SANS)
+                                    .size(11.5)
+                                    .wrapping(text::Wrapping::None)
+                                    .color(ui::faded(theme::live(theme::FAINT))),
+                            )
+                            .width(Length::Fill)
+                            .clip(true),
+                        );
+                    }
                     results = results.push(
                         button(
                             row![
                                 container(cover).clip(true),
-                                column![
-                                    container(title_row).width(Length::Fill).clip(true),
-                                    container(
-                                        text(sub_text)
-                                            .font(SANS)
-                                            .size(11.5)
-                                            .wrapping(text::Wrapping::None)
-                                            .color(ui::faded(theme::live(theme::FAINT))),
-                                    )
-                                    .width(Length::Fill)
-                                    .clip(true),
-                                ]
-                                .spacing(1.0)
-                                .width(Length::Fill),
+                                text_col,
                                 crate::dossier::star_pill(
-                                    format!("{:.2}", pick.stars),
+                                    words.decimal(pick.stars, 2),
                                     pick.stars as f32,
                                     10.5,
                                 ),
@@ -1602,13 +1695,14 @@ fn share_panel<'a>(pool: &'a Pool, words: &'a Words, k: f32) -> Element<'a, Mess
     ]
     .align_y(Alignment::Center);
 
-    let item = |title_key: &'static str, sub_key: &'static str, msg: Message| {
+    let item = |icon: Icon, title_key: &'static str, msg: Message| {
         button(
-            column![
-                text(words.t(title_key)).font(SANS_SEMI).size(12.5).color(ui::faded(theme::live(INK))),
-                text(words.t(sub_key)).font(SANS).size(12.0).color(ui::faded(theme::live(theme::FAINT))),
+            row![
+                glyph(icon, 15.0, theme::live(MUTED)),
+                text(words.t(title_key)).font(SANS_SEMI).size(13.0).color(ui::faded(theme::live(INK))),
             ]
-            .spacing(2.0),
+            .spacing(10.0)
+            .align_y(Alignment::Center),
         )
         .width(Length::Fill)
         .padding(Padding::from([10, 12]))
@@ -1621,18 +1715,25 @@ fn share_panel<'a>(pool: &'a Pool, words: &'a Words, k: f32) -> Element<'a, Mess
 
     column![
         head,
-        item("pools-share-png", "pools-share-png-sub", Message::ExportPng(pool.id.clone())),
-        item("pools-share-file", "pools-share-file-sub", Message::ExportFile(pool.id.clone())),
-        item("pools-add-osu", "pools-menu-add-osu-sub", Message::RequestWriteGame(pool.id.clone())),
+        item(Icon::Shapes, "pools-share-png", Message::ExportPng(pool.id.clone())),
+        item(Icon::File, "pools-share-file", Message::ExportFile(pool.id.clone())),
+        item(Icon::Plus, "pools-add-osu", Message::RequestWriteGame(pool.id.clone())),
         container(
             column![
                 row![
                     text(words.t("pools-share-list")).font(SANS_SEMI).size(12.0).color(ui::faded(theme::live(INK))),
                     Space::new().width(Length::Fill),
-                    button(text(words.t("pools-share-copy")).font(SANS_SEMI).size(12.0))
-                        .padding(Padding::from([4, 10]))
-                        .on_press(Message::CopyList(pool.id.clone()))
-                        .style(style::pill_soft(k, 7.0)),
+                    button(
+                        row![
+                            glyph(Icon::Copy, 12.0, theme::live(MUTED)),
+                            text(words.t("pools-share-copy")).font(SANS_SEMI).size(12.0),
+                        ]
+                        .spacing(5.0)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding::from([4, 10]))
+                    .on_press(Message::CopyList(pool.id.clone()))
+                    .style(style::pill_soft(k, 7.0)),
                 ]
                 .align_y(Alignment::Center),
                 text(if list_preview.is_empty() { words.t("pools-no-maps") } else { list_preview })

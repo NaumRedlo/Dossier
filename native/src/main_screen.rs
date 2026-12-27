@@ -3003,12 +3003,7 @@ impl Main {
                 Effect::SavePng(pool) => {
                     let name = crate::pool_card::file_name(&pool);
                     let lang = self.words.lang();
-                    let backing = self
-                        .pools
-                        .backdrop
-                        .as_ref()
-                        .filter(|(key, _)| key.starts_with(&format!("{}:", pool.id)))
-                        .map(|(_, picture)| picture.clone());
+                    let backing = self.pools.backdrops.get(&pool.id).cloned();
                     let local_maps: HashMap<String, crate::library::Map> = pool
                         .slots
                         .iter()

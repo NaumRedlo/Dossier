@@ -125,7 +125,38 @@ fn hero_panel<'a>(
         .iter()
         .filter_map(|s| s.hash.as_deref())
         .any(|h| state.is_downloading(h));
-    let primary_btn = if missing > 0 {
+    let is_published = pool.published_revision > 0 || pool.saved.as_ref().is_some_and(|s| !s.code.is_empty());
+    let primary_btn = if !is_remote {
+        let enabled = total > 0 && !state.publishing;
+        let label = if state.publishing {
+            "pools-publishing"
+        } else if is_published {
+            "pools-publish-update"
+        } else {
+            "pools-publish"
+        };
+        let fg = if enabled {
+            Color::from_rgba(1.0, 1.0, 1.0, k)
+        } else {
+            ui::faded(theme::live(MUTED))
+        };
+        let icon_el: Element<'a, Message> = if state.publishing {
+            ui::loading_colored(13.0, fg)
+        } else {
+            glyph(Icon::Globe, 13.5, fg)
+        };
+        button(
+            row![
+                icon_el,
+                text(words.t(label)).font(SANS_SEMI).size(12.5).color(fg),
+            ]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 15]))
+        .on_press_maybe(enabled.then(|| Message::OpenPublishModal(pool.id.clone())))
+        .style(style::toggle_pill_style(enabled, k, 11.0))
+    } else if missing > 0 {
         let label = if any_downloading {
             "pools-downloading"
         } else {
@@ -153,40 +184,50 @@ fn hero_panel<'a>(
         .on_press_maybe((!any_downloading).then(|| Message::DownloadAll(pool.id.clone())))
         .style(style::toggle_pill_style(!any_downloading, k, 11.0))
     } else {
-        let label = if synced && dirty {
-            "pools-update-osu"
-        } else if synced {
-            "pools-write-again"
-        } else {
-            "pools-add-osu"
-        };
-        let enabled = total > 0;
-        let fg = if enabled {
-            Color::from_rgba(1.0, 1.0, 1.0, k)
-        } else {
-            ui::faded(theme::live(MUTED))
-        };
-        button(text(words.t(label)).font(SANS_SEMI).size(12.5).color(fg))
-            .padding(Padding::from([8, 15]))
-            .on_press_maybe(enabled.then(|| Message::RequestWriteGame(pool.id.clone())))
-            .style(style::toggle_pill_style(enabled, k, 11.0))
+        let pub_id = pool.id.strip_prefix("pub-").unwrap_or(&pool.id).to_owned();
+        let fg = Color::from_rgba(1.0, 1.0, 1.0, k);
+        button(
+            row![
+                glyph(Icon::Download, 13.5, fg),
+                text(words.t("pools-save-btn")).font(SANS_SEMI).size(12.5).color(fg),
+            ]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 15]))
+        .on_press(Message::SavePublication(pub_id))
+        .style(style::toggle_pill_style(true, k, 11.0))
     };
 
     let secondary_btn = if is_remote {
-        button(text(words.t("pools-to-draft")).font(SANS_SEMI).size(12.5))
-            .padding(Padding::from([8, 14]))
-            .on_press(Message::ForkPool(pool.id.clone()))
-            .style(style::pill_soft(k, 11.0))
+        button(
+            row![
+                glyph(Icon::Copy, 13.0, theme::live(MUTED)),
+                text(words.t("pools-to-draft")).font(SANS_SEMI).size(12.5),
+            ]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 14]))
+        .on_press(Message::ForkPool(pool.id.clone()))
+        .style(style::pill_soft(k, 11.0))
     } else {
         let msg = if is_collection {
             Message::OpenCollectionEditor(pool.id.clone())
         } else {
             Message::OpenPoolEditor(pool.id.clone())
         };
-        button(text(words.t("pools-edit")).font(SANS_SEMI).size(12.5))
-            .padding(Padding::from([8, 14]))
-            .on_press(msg)
-            .style(style::pill_soft(k, 11.0))
+        button(
+            row![
+                glyph(Icon::Sliders, 13.0, theme::live(MUTED)),
+                text(words.t("pools-edit")).font(SANS_SEMI).size(12.5),
+            ]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 14]))
+        .on_press(msg)
+        .style(style::pill_soft(k, 11.0))
     };
 
     let menu_key = if is_collection { "col-detail" } else { "pool-detail" };
@@ -210,8 +251,9 @@ fn hero_panel<'a>(
                 pool,
                 words,
                 is_collection,
-                missing > 0,
+                missing > 0 && !any_downloading,
                 synced,
+                dirty,
                 state.detail_share_open,
                 k,
             )
@@ -276,8 +318,8 @@ fn hero_panel<'a>(
         has_meta = true;
         meta_bar = meta_bar.push(authors_ctx.row(
             &names,
-            18.0,
-            12.5,
+            24.0,
+            14.5,
             true,
             ui::faded(theme::live(INK)),
             k,
@@ -381,15 +423,31 @@ fn hero_panel<'a>(
         .width(Length::Fill)
         .padding(Padding::from([20, 24]));
 
+    if let Some(backdrop) = &pool.backdrop {
+        let chosen_handle = state
+            .backdrops
+            .get(&pool.id)
+            .cloned()
+            .or_else(|| match &backdrop.from {
+                crate::pools::BackdropFrom::Map(h) => thumbs.get(h).cloned(),
+                crate::pools::BackdropFrom::File(_) => None,
+            });
+        if let Some(handle) = chosen_handle {
+            return hero_wall::backdrop_panel(fg, handle, backdrop.dim, 22.0, k);
+        }
+    }
+
     hero_wall::panel(fg, &hashes, thumbs, state.hero_elapsed, 22.0, k)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn detail_menu<'a>(
     pool: &'a Pool,
     words: &'a Words,
     is_collection: bool,
-    has_missing: bool,
+    can_download_all: bool,
     synced: bool,
+    dirty: bool,
     share_open: bool,
     k: f32,
 ) -> Element<'a, Message> {
@@ -399,21 +457,16 @@ fn detail_menu<'a>(
         let head = row![
             button(
                 row![
-                    glyph(Icon::Left, 12.0, MUTED),
-                    text(words.t("pools-back")).font(SANS_SEMI).size(12.0),
+                    glyph(Icon::Left, 12.5, MUTED),
+                    text(words.t("pools-back")).font(SANS_SEMI).size(12.5),
                 ]
-                .spacing(4.0)
+                .spacing(5.0)
                 .align_y(Alignment::Center),
             )
-            .padding(Padding::from([4, 8]))
+            .padding(Padding::from([5, 9]))
             .on_press(Message::ToggleDetailShare(false))
             .style(style::pill_quiet(k, 8.0)),
             Space::new().width(Length::Fill),
-            text(words.t("pools-menu-share"))
-                .font(SANS_SEMI)
-                .size(12.0)
-                .color(ui::faded(theme::live(MUTED))),
-            Space::new().width(6.0),
         ]
         .align_y(Alignment::Center)
         .width(Length::Fill);
@@ -453,28 +506,30 @@ fn detail_menu<'a>(
             Message::CopyList(pool.id.clone()),
             k,
         ));
-        return style::popover_pane(items, 232.0, k);
+        return style::popover_pane(items, 268.0, k);
     }
 
-    if !is_remote {
-        let pub_label = if pool.published_revision > 0 || pool.saved.as_ref().is_some_and(|s| !s.code.is_empty()) {
-            words.t("pools-menu-publish-settings")
-        } else {
-            words.t("pools-publish")
-        };
+    if !is_remote && can_download_all {
         items.push(style::popover_action(
-            Icon::Globe,
-            pub_label,
+            Icon::Download,
+            words.t("pools-download-all"),
             None,
             false,
-            Message::OpenPublishModal(pool.id.clone()),
+            Message::DownloadAll(pool.id.clone()),
             k,
         ));
     }
-    if has_missing {
+    if !pool.slots.is_empty() {
+        let osu_label = if synced && dirty {
+            "pools-update-osu"
+        } else if synced {
+            "pools-write-again"
+        } else {
+            "pools-add-osu"
+        };
         items.push(style::popover_action(
-            Icon::Download,
-            words.t("pools-add-osu"),
+            Icon::Plus,
+            words.t(osu_label),
             None,
             false,
             Message::RequestWriteGame(pool.id.clone()),
@@ -536,7 +591,7 @@ fn detail_menu<'a>(
         ));
     }
 
-    style::popover_pane(items, 218.0, k)
+    style::popover_pane(items, 226.0, k)
 }
 
 #[allow(clippy::too_many_arguments)]

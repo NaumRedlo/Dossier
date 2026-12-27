@@ -106,16 +106,7 @@ impl Main {
             .push(ui::grow())
             .push(ui::quiet(w.t(if linking { "later-word" } else { "later" }), Some(Message::LaterSignIn)));
         let card = ui::sheet(sides.into(), Some(bottom.into()));
-        stack![
-            mouse_area(ui::veil(theme::SCRIM)).on_press(Message::LaterSignIn),
-            container(container(card).width(theme::COLUMN).padding(Padding::ZERO.top(180.0)))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        ui::patterns::modal_shell_top(card, theme::COLUMN, 180.0, theme::SCRIM, Message::LaterSignIn)
     }
 
     pub(super) fn chats_task(&self) -> Task<Message> {
@@ -226,7 +217,7 @@ impl Main {
             }
         }
         lines = lines.push(donate());
-        container(lines).padding(22).into()
+        container(lines).id(iced::widget::Id::new("account-menu")).padding(22).into()
     }
 
     pub(super) fn handle_account(&mut self, message: Message) -> Task<Message> {
@@ -395,6 +386,8 @@ impl Main {
             Message::SignOut => {
                 self.reset_billing();
                 self.settings.token.clear();
+                crate::bot::forget_community();
+                if !self.gallery { crate::settings::forget_unread(); }
                 self.drop_events();
                 self.pairing = Pairing::Idle;
                 self.forget_account();

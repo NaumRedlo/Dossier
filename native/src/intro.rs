@@ -329,6 +329,10 @@ impl<Message> canvas::Program<Message> for Spinner {
 }
 
 pub fn arc(renderer: &Renderer, bounds: Rectangle, seconds: f32, alpha: f32, width: f32) -> Geometry {
+    arc_colored(renderer, bounds, seconds, alpha, width, theme::accent())
+}
+
+pub fn arc_colored(renderer: &Renderer, bounds: Rectangle, seconds: f32, alpha: f32, width: f32, color: Color) -> Geometry {
     let mut frame = Frame::new(renderer, bounds.size());
     if alpha <= 0.001 {
         return frame.into_geometry();
@@ -348,7 +352,7 @@ pub fn arc(renderer: &Renderer, bounds: Rectangle, seconds: f32, alpha: f32, wid
         });
         let shade = to.powf(1.6);
         let cap = if piece + 1 == TRAIL { canvas::LineCap::Round } else { canvas::LineCap::Butt };
-        frame.stroke(&path, Stroke::default().with_width(width).with_line_cap(cap).with_color(Color { a: shade * alpha, ..theme::accent() }));
+        frame.stroke(&path, Stroke::default().with_width(width).with_line_cap(cap).with_color(Color { a: shade * alpha, ..color }));
     }
     frame.into_geometry()
 }

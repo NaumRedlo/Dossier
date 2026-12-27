@@ -17,7 +17,7 @@ impl Main {
         let still = if let Some(clip) = &self.clip {
             clip.thumb.as_deref().and_then(|url| self.shelf().get(&crate::community_screen::wide(url)).or_else(|| self.shelf().get(url)))
         } else if let Some(video) = self.open_video.and_then(|at| self.store.videos.get(at)) {
-            self.thumbs.get(&video.map_hash)
+            self.thumbs.get(&video.thumb_key())
         } else if let Some(got) = self.sharing.opened() {
             self.thumbs.get(&got.map_hash).or_else(|| self.sharing.thumbs.get(&got.id))
         } else { None };
@@ -100,12 +100,7 @@ impl Main {
             true => Space::new().width(Length::Fill).height(Length::Fill).into(),
             false => sheet.into(),
         };
-        let watching = 1.0 - self.cinema.interpolate(0.0, 1.0, self.now);
-        let crest: Element<'_, Message> = match watching > 0.001 {
-            true => pin(ui::fading(watching, ui::brand)).x(CREST_HOME.0).y(CREST_HOME.1).into(),
-            false => Space::new().width(Length::Fill).height(Length::Fill).into(),
-        };
-        stack![sheet, crest, stage].width(Length::Fill).height(Length::Fill).into()
+        stack![sheet, stage].width(Length::Fill).height(Length::Fill).into()
     }
 
     pub(super) fn video_head(&self) -> Element<'_, Message> {
@@ -134,9 +129,10 @@ impl Main {
         let w = &self.words;
         let chosen = self.open_video == Some(at);
         let waiting = || -> Element<'_, Message> { container(ui::fine_hatch()).width(VIDEO_THUMB.0 as f32).height(VIDEO_THUMB.1 as f32).into() };
-        let picture: Element<'_, Message> = match self.thumbs.get(&video.map_hash) {
+        let thumb_key = video.thumb_key();
+        let picture: Element<'_, Message> = match self.thumbs.get(&thumb_key) {
             Some(handle) => {
-                let shown = self.thumb_pictures.shown_of(&video.map_hash, self.now);
+                let shown = self.thumb_pictures.shown_of(&thumb_key, self.now);
                 let still: Element<'_, Message> = iced::widget::image(handle.clone())
                     .content_fit(ContentFit::Cover)
                     .width(VIDEO_THUMB.0 as f32)
@@ -202,7 +198,7 @@ impl Main {
         }
         let at = self.open_video.unwrap_or(0);
         Bill {
-            still: self.thumbs.get(&video.map_hash),
+            still: self.thumbs.get(&video.thumb_key()),
             name: video.player.clone(),
             mods: &video.mods,
             line: video.map_line(),
@@ -273,7 +269,7 @@ impl Main {
                 container(ui::fading(k, || {
                     container(text(words.clone()).font(theme::SANS_SEMI).size(theme::BODY).color(ui::faded(INK)))
                         .padding(Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 })
-                        .style(ui::box_at(theme::bubble, ui::fade() * k))
+                        .style(ui::box_faded(theme::bubble))
                 }))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -435,8 +431,8 @@ impl Main {
                     .clip(true),
             );
         }
-        let card = container(inside).width(screen_w + 2.0 * PICTURE_INSET).height(screen_h + STAGE_TOP + under_h);
-        let backdrop = mouse_area(ui::veil(theme::CINEMA_SCRIM)).on_press(Message::ClosePlayer);
+        let card = iced::widget::opaque(container(inside).width(screen_w + 2.0 * PICTURE_INSET).height(screen_h + STAGE_TOP + under_h));
+        let backdrop = iced::widget::opaque(mouse_area(ui::veil(theme::CINEMA_SCRIM)).on_press(Message::ClosePlayer));
         let opened = self.stage_open.interpolate(0.0, 1.0, self.now);
         let card = ui::grown(card, iced::Point::new(0.5, 0.5), 0.0, 0.965 + 0.035 * opened);
         stack![backdrop, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)]
@@ -452,7 +448,7 @@ impl Main {
         };
         let k = self.ask_fade.interpolate(0.0, 1.0, self.now);
         ui::fading(k, || {
-            let picture: Element<'_, Message> = match self.thumbs.get(&video.map_hash) {
+            let picture: Element<'_, Message> = match self.thumbs.get(&video.thumb_key()) {
                 Some(handle) => iced::widget::image(handle.clone())
                     .content_fit(ContentFit::Cover)
                     .width(ASK_THUMB.0)
@@ -481,9 +477,9 @@ impl Main {
             .spacing(6)
             .align_x(iced::Center)
             .width(ASK_WIDE);
-            let risen = ui::grown(middle, iced::Point::new(0.5, 0.5), 0.0, 0.97 + 0.03 * k);
+            let risen = ui::grown(iced::widget::opaque(middle), iced::Point::new(0.5, 0.5), 0.0, 0.97 + 0.03 * k);
             stack![
-                mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::KeepVideo),
+                iced::widget::opaque(mouse_area(ui::veil(theme::DEEP_SCRIM)).on_press(Message::KeepVideo)),
                 container(risen).width(Length::Fill).height(Length::Fill).center(Length::Fill),
             ]
             .width(Length::Fill)

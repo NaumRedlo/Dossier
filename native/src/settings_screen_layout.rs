@@ -173,14 +173,6 @@ fn preview_well() -> Color {
     )
 }
 
-fn line() -> Color {
-    theme::mix_color(
-        Color::from_rgba(1.0, 1.0, 1.0, 0.022),
-        Color::from_rgba(0.74, 0.94, 0.98, 0.030),
-        theme::winter_t(),
-    )
-}
-
 fn card_edge() -> Color {
     theme::mix_color(
         Color::from_rgba(1.0, 1.0, 1.0, 0.035),
@@ -321,18 +313,6 @@ fn option_row<'a>(inside: impl Into<El<'a>>, active: f32, h: f32, msg: Message) 
         .into()
 }
 
-fn divider<'a>() -> El<'a> {
-    container(Space::new())
-        .height(1)
-        .width(Length::Fill)
-        .style(ui::box_faded(|_| surface(line(), 0.)))
-        .into()
-}
-
-pub(super) fn divided<'a>(content: El<'a>) -> El<'a> {
-    column![divider(), content].into()
-}
-
 fn block<'a>(title: String, rows: Vec<El<'a>>) -> El<'a> {
     block_header(title, None, rows)
 }
@@ -345,11 +325,8 @@ fn block_header<'a>(title: String, trailing: Option<El<'a>>, rows: Vec<El<'a>>) 
             .into(),
         None => panel_heading(title),
     };
-    let mut list = column![header, Space::new().height(8)];
-    for (i, r) in rows.into_iter().enumerate() {
-        if i > 0 {
-            list = list.push(divider());
-        }
+    let mut list = column![header, Space::new().height(6)].spacing(2);
+    for r in rows {
         list = list.push(r);
     }
     container(list)
@@ -1568,39 +1545,40 @@ fn community_page<'a>(g: &Ground<'a>) -> El<'a> {
             let key = format!("accept-{}", accept.tag());
             let on = g.accept_ready && g.accept == accept;
             let k = mark_at(g, &key, on);
-            let disc = ui::mark(" ", on, k, 28.0);
-            let face = iced::widget::stack![
-                disc,
-                container(glyph(icon, 15.0, if on { Color::WHITE } else { soft() })).center(28.0),
-            ]
-            .width(28.0)
-            .height(28.0);
-            let line = row![
-                face,
-                column![
-                    label(w.t(&key), 14.5, INK),
-                    note(w.t(&format!("{key}-how"))),
+            let build_line = || {
+                let disc = ui::mark(" ", on, k, 28.0);
+                let face = iced::widget::stack![
+                    disc,
+                    container(glyph(icon, 15.0, if on { Color::WHITE } else { soft() })).center(28.0),
                 ]
-                .spacing(1),
-                ui::grow(),
-            ]
-            .spacing(10)
-            .align_y(iced::Center);
-            let line = if on {
-                line.push(glyph(Icon::Check, 16., hot()))
-            } else {
-                line
+                .width(28.0)
+                .height(28.0);
+                let line = row![
+                    face,
+                    column![
+                        label(w.t(&key), 14.5, INK),
+                        note(w.t(&format!("{key}-how"))),
+                    ]
+                    .spacing(1),
+                    ui::grow(),
+                ]
+                .spacing(10)
+                .align_y(iced::Center);
+                if on {
+                    line.push(glyph(Icon::Check, 16., hot()))
+                } else {
+                    line
+                }
             };
             if g.accept_ready {
                 accept_list = accept_list.push(option_row(
-                    line,
+                    build_line(),
                     if on { 1. } else { 0. },
                     54.,
                     Message::Accept(accept),
                 ));
             } else {
-                let disabled: El<'a> = line.into();
-                accept_list = accept_list.push(container(ui::fading(0.55, || disabled)).padding([8, 8]));
+                accept_list = accept_list.push(container(ui::fading(0.55, || build_line())).padding([8, 8]));
             }
         }
         let mut accept_rows = vec![container(accept_list.width(Length::Fill)).padding([4, 0]).into()];
@@ -1885,32 +1863,33 @@ fn witness_page<'a>(g: &Ground<'a>) -> El<'a> {
         ("duel", "overlay-show-duel", s.overlay_duel),
     ];
     let overlay_active = running && s.witness_overlay;
-    let overlay_toggles: Vec<El<'a>> = shows
-        .into_iter()
-        .map(|(key, words, on)| {
-            compact_switch(g, words, w.t(words), on, Message::OverlayShows(key, !on))
-        })
-        .collect();
-    let scale_control = q_slider(
-        g,
-        w.t("overlay-scale"),
-        None,
-        format!("{scale} %"),
-        at(scale, &scales),
-        scales.len().saturating_sub(1),
-        Message::OverlayScale,
+    let overlay_alpha = if overlay_active { 1.0 } else { 0.45 };
+    let scale_row_el = ui::inert(
+        ui::fading(overlay_alpha, || {
+            q_slider(
+                g,
+                w.t("overlay-scale"),
+                None,
+                format!("{scale} %"),
+                at(scale, &scales),
+                scales.len().saturating_sub(1),
+                Message::OverlayScale,
+            )
+        }),
+        !overlay_active,
     );
-    let scale_row_el = if overlay_active {
-        scale_control
-    } else {
-        ui::inert(ui::fading(0.45, || scale_control), true)
-    };
-    let parts_block = block(w.t("pref-overlay-parts"), grid_switches(overlay_toggles));
-    let parts_block = if overlay_active {
-        parts_block
-    } else {
-        ui::inert(ui::fading(0.45, || parts_block), true)
-    };
+    let parts_block = ui::inert(
+        ui::fading(overlay_alpha, || {
+            let overlay_toggles: Vec<El<'a>> = shows
+                .into_iter()
+                .map(|(key, words, on)| {
+                    compact_switch(g, words, w.t(words), on, Message::OverlayShows(key, !on))
+                })
+                .collect();
+            block(w.t("pref-overlay-parts"), grid_switches(overlay_toggles))
+        }),
+        !overlay_active,
+    );
 
     column![
         services_block(g),
@@ -2350,11 +2329,19 @@ fn about_page<'a>(g: &Ground<'a>) -> El<'a> {
         _ => {}
     }
     deeds = deeds.push(chip_button(w.t("whats-new"), Message::WhatsNew, false));
+    let status_note: El<'a> = if matches!(g.update, U::Unknown | U::Checking | U::Getting { .. }) {
+        row![ui::loading(14.0), small_note(said, colour)]
+            .spacing(8)
+            .align_y(iced::Center)
+            .into()
+    } else {
+        small_note(said, colour)
+    };
     let version_row = container(
         row![
             column![
                 figure(g.build.to_owned(), String::new()),
-                small_note(said, colour),
+                status_note,
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -2962,26 +2949,32 @@ pub(super) fn view<'a>(g: &Ground<'a>) -> Element<'a, Message> {
         );
     }
     let links = iced::widget::scrollable(nav.width(Length::Fill))
+        .id(iced::widget::Id::new("prefs-nav-scroll"))
         .direction(ui::hidden_bar())
-        .style(ui::thin_scroll);
+        .style(ui::thin_scroll());
     let nav = container(column![search, links].spacing(14))
         .width(if narrow { 192. } else { 235. })
         .padding(14)
         .style(ui::box_faded(|_| card_surface(14.)));
-    let current = ui::fading(g.swap, || page_body(g));
-    let previous = match g.previous {
-        Some(page) if g.swap < 1. && page != Page::All => {
-            let from = Ground {
-                page,
-                side: page.side(),
-                menu: None,
-                ..g.clone()
-            };
-            ui::inert(ui::fading(1. - g.swap, || page_body(&from)), true)
-        }
-        _ => Space::new().into(),
-    };
-    let body = iced::widget::stack![current, previous]
+    let slots: Vec<El<'a>> = Page::MENU
+        .iter()
+        .map(|&(page, _)| {
+            if page == g.page {
+                ui::fading(g.swap, || page_body(g))
+            } else if g.previous == Some(page) && g.swap < 1. {
+                let from = Ground {
+                    page,
+                    side: page.side(),
+                    menu: None,
+                    ..g.clone()
+                };
+                ui::inert(ui::fading(1. - g.swap, || page_body(&from)), true)
+            } else {
+                Space::new().into()
+            }
+        })
+        .collect();
+    let body = iced::widget::Stack::with_children(slots)
         .width(Length::Fill)
         .height(Length::Fill);
     let layout = container(row![nav, body].spacing(if narrow { 12. } else { 24. })).max_width(1120);
@@ -3006,7 +2999,7 @@ fn page_body<'a>(g: &Ground<'a>) -> El<'a> {
             .height(Length::Fill)
             .width(Length::Fill)
             .direction(ui::hidden_bar())
-            .style(ui::thin_scroll)
+            .style(ui::thin_scroll())
             .into()
     };
     let content = match g.page {

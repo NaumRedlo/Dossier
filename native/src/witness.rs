@@ -1,4 +1,4 @@
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -393,6 +393,7 @@ pub fn bundled() -> bool {
 }
 
 pub fn program() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
     if let Some(given) = std::env::var_os("DOSSIER_WITNESS").map(PathBuf::from).filter(|path| path.is_file()) {
         return Some(given);
     }
@@ -403,6 +404,7 @@ pub fn program() -> Option<PathBuf> {
 }
 
 pub fn overlay_program() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
     if let Some(given) = std::env::var_os("DOSSIER_WITNESS_OVERLAY").map(PathBuf::from).filter(|path| path.is_file()) {
         return Some(given);
     }
@@ -454,7 +456,7 @@ pub fn keep(kept: &Kept, folder: &Path) -> Result<PathBuf, String> {
         path = folder.join(format!("{stem} ({n}).osr"));
         n += 1;
     }
-    std::fs::write(&path, &bytes).map_err(|why| format!("{}: {why}", path.display()))?;
+    crate::private_file::write(&path, &bytes).map_err(|why| format!("{}: {why}", path.display()))?;
     Ok(path)
 }
 
@@ -675,8 +677,7 @@ pub fn overlay_command(launch: &Launch, program: &Path, overlay: Overlay) -> Com
     if overlay.offers {
         command.arg("--offer");
     }
-    let told = std::fs::File::create(overlay_log()).map_or_else(|_| Stdio::null(), Stdio::from);
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(told);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     command
 }
 
@@ -726,8 +727,8 @@ pub const PLATE_ON_SHIFT: u32 = 16;
 pub const OVERLAY_SPEAKS: u32 = 2;
 
 fn listen_overlay(output: std::process::ChildStdout, asked: &std::sync::atomic::AtomicU32, looked: &std::sync::atomic::AtomicU32, shut: &std::sync::atomic::AtomicU32, ready: &AtomicBool) {
-    for line in std::io::BufReader::new(output).lines() {
-        let Ok(line) = line else { return };
+    let mut output = std::io::BufReader::new(output);
+    while let Ok(Some(line)) = bounded_line(&mut output, 16 * 1024) {
         heard_overlay(&line, asked, looked, shut, ready);
     }
 }
@@ -918,6 +919,16 @@ impl Control {
                             let _ = child.wait();
                             return None;
                         };
+                        if let Some(mut log) = child.stderr.take() {
+                            std::thread::spawn(move || {
+                                let path = overlay_log();
+                                let mut buf = [0; 8192];
+                                while let Ok(n) = log.read(&mut buf) {
+                                    if n == 0 { break; }
+                                    crate::crash::append_stream(&path, &buf[..n]);
+                                }
+                            });
+                        }
                         let ready = Arc::new(AtomicBool::new(false));
                         if let Some(output) = child.stdout.take() {
                             let (asked, looked, shut, ready) = (self.asked.clone(), self.looked.clone(), self.shut.clone(), ready.clone());
@@ -976,11 +987,20 @@ impl Control {
     }
 }
 
-pub fn follow(lines: impl BufRead, control: &Control, push: &mut dyn FnMut(Event) -> bool) -> bool {
-    for line in lines.lines() {
-        let Ok(line) = line else {
-            return true;
-        };
+fn bounded_line(reader: &mut impl BufRead, limit: u64) -> std::io::Result<Option<String>> {
+    let mut line = String::new();
+    let n = reader.take(limit + 1).read_line(&mut line)?;
+    if n == 0 { return Ok(None); }
+    if n as u64 > limit { return Err(std::io::ErrorKind::InvalidData.into()); }
+    if line.ends_with('\n') { line.pop(); }
+    if line.ends_with('\r') { line.pop(); }
+    Ok(Some(line))
+}
+
+pub fn follow(mut lines: impl BufRead, control: &Control, push: &mut dyn FnMut(Event) -> bool) -> bool {
+    // A kept replay travels as hexadecimal plus its metadata.
+    let limit = crate::net::REPLAY_LIMIT * 2 + 1024 * 1024;
+    while let Ok(Some(line)) = bounded_line(&mut lines, limit) {
         if control.stopped() {
             return false;
         }
@@ -1023,11 +1043,11 @@ pub fn run(control: Arc<Control>, player: String, push: &mut dyn FnMut(Event) ->
     };
     let leash = program.parent().map(|dir| dir.join(LEASH));
     if let Some(leash) = leash.clone() {
-        let _ = std::fs::write(&leash, b"held");
+        let _ = crate::private_file::write(&leash, b"held");
         let holder = control.clone();
         std::thread::spawn(move || {
             while !holder.stopped() {
-                let _ = std::fs::write(&leash, b"held");
+                let _ = crate::private_file::write(&leash, b"held");
                 if let Some(packet) = holder.packet().filter(|_| holder.overlay().is_some()) {
                     let _ = dossier_hud::context::write(&context_path(), &packet);
                     holder.tell_overlay();
@@ -1084,6 +1104,34 @@ pub fn run(control: Arc<Control>, player: String, push: &mut dyn FnMut(Event) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_overlay_lines_stop_reading_at_the_limit() {
+        let mut lines = std::io::Cursor::new(b"ok\r\nlong line without newline");
+        assert_eq!(bounded_line(&mut lines, 4).unwrap().as_deref(), Some("ok"));
+        assert_eq!(bounded_line(&mut lines, 4).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(lines.position(), 9);
+        assert!(crate::ui::media::read_picture(std::io::Cursor::new(b"bad image")).is_none());
+    }
+
+    #[test]
+    fn overlay_avatar_rejects_excessive_dimensions_and_keeps_transparency() {
+        use image::ImageEncoder;
+        let make_png = |width: u32, height: u32| {
+            let mut png = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut png)
+                .write_image(&vec![128; (width * height * 4) as usize], width, height, image::ExtendedColorType::Rgba8).unwrap();
+            png
+        };
+        assert!(encode_overlay_avatar(&make_png(16_385, 1)).is_none());
+        assert!(encode_overlay_avatar(b"broken").is_none());
+        let png = encode_overlay_avatar(&make_png(360, 240)).unwrap();
+        assert!(png.len() <= dossier_hud::PROFILE_AVATAR_MAX_BYTES);
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert!(image.width() <= dossier_hud::PROFILE_AVATAR_SIDE);
+        assert_eq!(image.width(), image.height());
+        assert_eq!(image.get_pixel(0, 0)[3], 128);
+    }
 
     #[test]
     fn the_overlay_uses_the_osu_avatar_url_or_the_players_osu_id() {
@@ -1602,18 +1650,22 @@ pub fn overlay_avatar_url(card: &crate::community::wire::Card) -> Option<String>
 }
 
 pub fn overlay_avatar(url: &str) -> Option<Vec<u8>> {
+    encode_overlay_avatar(&crate::news::picture(url)?)
+}
+
+fn encode_overlay_avatar(bytes: &[u8]) -> Option<Vec<u8>> {
     use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
     use image::ImageEncoder;
 
-    let bytes = crate::news::picture(url)?;
-    let image = image::load_from_memory(&bytes).ok()?;
-    let (width, height) = (image.width(), image.height());
-    let side = width.min(height);
-    if side == 0 {
-        return None;
-    }
-    let square = image.crop_imm((width - side) / 2, (height - side) / 2, side, side);
-    let transparent = square.to_rgba8().pixels().any(|px| px[3] < 255);
+    let square = {
+        let _guard = crate::ui::media::thumbnail::decode_guard();
+        let image = crate::ui::media::read_picture(std::io::Cursor::new(bytes))?;
+        let edge = image.width().min(image.height()).min(dossier_hud::PROFILE_AVATAR_SIDE);
+        crate::ui::media::thumbnail::resize(&image, edge, edge)?
+    };
+    let side = square.width();
+    let transparent = square.pixels().any(|px| px[3] < 255);
+    let square = image::DynamicImage::ImageRgba8(square);
     let mut last_size = 0;
     for target in [dossier_hud::PROFILE_AVATAR_SIDE, 64, 56, 48, 40] {
         let edge = side.min(target);

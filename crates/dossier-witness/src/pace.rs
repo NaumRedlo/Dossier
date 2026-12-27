@@ -95,7 +95,8 @@ impl Pace {
             accuracy: None,
         };
         score.accuracy = Some(score.accuracy());
-        performance(&score, &self.whole, self.mods).pp
+        let pp = performance(&score, &self.whole, self.mods).pp;
+        if pp.is_finite() { pp.max(0.0) } else { 0.0 }
     }
 
     pub fn reach(&mut self, counts: Counts, max_combo: u32) -> Reach {

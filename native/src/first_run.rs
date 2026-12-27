@@ -546,7 +546,7 @@ impl FirstRun {
             .width(Length::Fill)
             .height(Length::Shrink)
             .direction(ui::hidden_bar())
-            .style(ui::thin_scroll),
+            .style(ui::thin_scroll()),
         )
         .width(Length::Fill)
         .height(Length::Fill)

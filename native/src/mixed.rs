@@ -107,6 +107,20 @@ fn kept(folder: &Path) -> HashMap<String, PathBuf> {
     read.flatten().filter_map(|entry| Some((hash_of(entry.file_name().to_str()?)?, entry.path()))).collect()
 }
 
+/// The catalogue hash identifies the entire .osr, not the replay hash
+/// embedded by osu!. The inbox only provides the beatmap checksum.
+pub(crate) fn checked_replay(bytes: &[u8], file_hash: Option<&str>, map_hash: &str) -> Result<(), String> {
+    if bytes.len() as u64 > crate::net::REPLAY_LIMIT { return Err("replay too large".into()); }
+    let head = dossier_replay::Replay::heading(bytes).map_err(|_| "invalid replay")?;
+    if !keyed(&head.beatmap_hash) || (!map_hash.is_empty() && !head.beatmap_hash.eq_ignore_ascii_case(map_hash)) {
+        return Err("replay map mismatch".into());
+    }
+    if file_hash.is_some_and(|expected| !crate::library::md5_hex(bytes).eq_ignore_ascii_case(expected)) {
+        return Err("replay checksum mismatch".into());
+    }
+    Ok(())
+}
+
 pub fn settle(folder: &Path, listed: &[Listed], mut fetch: impl FnMut(&str) -> Result<Vec<u8>, Refused>) -> Result<Change, Refused> {
     std::fs::create_dir_all(folder).map_err(|e| Refused::Network(e.to_string()))?;
     let mut have = kept(folder);
@@ -121,10 +135,12 @@ pub fn settle(folder: &Path, listed: &[Listed], mut fetch: impl FnMut(&str) -> R
             Err(Refused::NotThere) => continue,
             Err(why) => return Err(why),
         };
+        checked_replay(&bytes, Some(&hash), &one.map_hash).map_err(Refused::Said)?;
+        if one.size != 0 && one.size != bytes.len() as u64 {
+            return Err(Refused::Said("replay size mismatch".into()));
+        }
         let path = folder.join(file_name(one));
-        let part = path.with_extension("part");
-        std::fs::write(&part, bytes).map_err(|e| Refused::Network(e.to_string()))?;
-        std::fs::rename(&part, &path).map_err(|e| Refused::Network(e.to_string()))?;
+        crate::private_file::write(&path, &bytes).map_err(|e| Refused::Network(e.to_string()))?;
         change.added += 1;
     }
     for path in have.into_values() {
@@ -225,20 +241,42 @@ mod tests {
         assert_eq!(hash_of("someone - song [x] (2026-08-03) Osu.osr"), None);
     }
 
+    fn sample_files() -> std::collections::BTreeMap<String, Vec<u8>> {
+        (b'a'..=b'c').map(|mark| {
+            let mut bytes = include_bytes!("../tests/fixtures/witness.osr").to_vec();
+            bytes[7] = mark;
+            (crate::library::md5_hex(&bytes), bytes)
+        }).collect()
+    }
+
+    #[test]
+    fn invalid_headers_and_mismatched_downloads_never_reach_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = sample_files();
+        let (hash, bytes) = files.first_key_value().unwrap();
+        let mut item = listed(hash, "one", "two");
+        assert!(settle(dir.path(), &[item.clone()], |_| Ok(b"bad".to_vec())).is_err());
+        assert!(settle(dir.path(), &[item.clone()], |_| Ok(files.last_key_value().unwrap().1.clone())).is_err());
+        item.map_hash = "0".repeat(32);
+        assert!(settle(dir.path(), &[item], |_| Ok(bytes.clone())).is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
     #[test]
     fn the_folder_follows_the_list_and_fetches_each_replay_once() {
         let dir = folder("settle");
-        let (a, b, c) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        let files = sample_files();
+        let [a, b, c]: [String; 3] = files.keys().cloned().collect::<Vec<_>>().try_into().unwrap();
         let mut asked = Vec::new();
         let first = settle(&dir, &[listed(&a, "kotofey", "one"), listed(&b, "lumen", "two")], |hash| {
             asked.push(hash.to_owned());
-            Ok(hash.as_bytes().to_vec())
+            Ok(files[hash].clone())
         })
         .unwrap();
         assert_eq!(first, Change { added: 2, removed: 0 });
         let again = settle(&dir, &[listed(&b, "lumen", "two"), listed(&c, "lumen", "three")], |hash| {
             asked.push(hash.to_owned());
-            Ok(hash.as_bytes().to_vec())
+            Ok(files[hash].clone())
         })
         .unwrap();
         assert_eq!(again, Change { added: 1, removed: 1 });
@@ -251,8 +289,9 @@ mod tests {
     #[test]
     fn a_replay_the_server_no_longer_has_is_passed_over_and_a_broken_link_stops_the_sync() {
         let dir = folder("gone");
-        let (a, b) = ("a".repeat(32), "b".repeat(32));
-        let passed = settle(&dir, &[listed(&a, "kotofey", "one"), listed(&b, "lumen", "two")], |hash| if hash == a { Err(Refused::NotThere) } else { Ok(vec![1]) }).unwrap();
+        let files = sample_files();
+        let (a, b) = (files.first_key_value().unwrap().0.clone(), files.last_key_value().unwrap().0.clone());
+        let passed = settle(&dir, &[listed(&a, "kotofey", "one"), listed(&b, "lumen", "two")], |hash| if hash == a { Err(Refused::NotThere) } else { Ok(files[hash].clone()) }).unwrap();
         assert_eq!(passed, Change { added: 1, removed: 0 });
         let stopped = settle(&dir, &[listed(&a, "kotofey", "one")], |_| Err(Refused::Network("offline".into())));
         assert_eq!(stopped, Err(Refused::Network("offline".into())));

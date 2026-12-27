@@ -407,8 +407,12 @@ impl Main {
                 if let Some(old) = self.player.take() {
                     old.borrow_mut().close();
                 }
-                if let Some(getting) = self.sharing.getting.as_ref().filter(|getting| getting.id != id) {
-                    getting.stop.store(true, Ordering::SeqCst);
+                if let Some(getting) = self.sharing.getting.take() {
+                    if getting.id != id {
+                        getting.stop.store(true, Ordering::SeqCst);
+                    } else {
+                        self.sharing.getting = Some(getting);
+                    }
                 }
                 let now = Instant::now();
                 self.open_video = None;
@@ -504,7 +508,7 @@ impl Main {
                 Task::none()
             }
             Message::StopGetting => {
-                if let Some(getting) = &self.sharing.getting {
+                if let Some(getting) = self.sharing.getting.take() {
                     getting.stop.store(true, Ordering::SeqCst);
                 }
                 Task::none()
@@ -584,10 +588,8 @@ impl Main {
                 let id = got.id;
                 ui::in_thread(move || {
                     let drawn = bot::inbox_replay(&server, &token, &name, id).map_err(|e| e.to_string()).and_then(|bytes| {
-                        let into = crate::sources::own_root().join("Replays");
-                        std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
-                        let path = into.join(file);
-                        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+                        let path = crate::sources::own_root().join("Replays").join(file);
+                        save_inbox_replay(&path, &bytes, &got.map_hash)?;
                         let mut sources = sources;
                         if !sources.iter().any(|s| s.kind == Kind::Own) {
                             if let Ok(own) = crate::sources::own() {
@@ -712,9 +714,7 @@ impl Main {
                 };
                 picker.busy = true;
                 let to = picker.picked.clone();
-                if video.remote.is_none() {
-                    self.sending = Some(Sending { path: video.path.clone(), done: 0, total: video.size.max(1), over: None });
-                }
+                self.sending = Some(Sending { path: video.path.clone(), done: 0, total: video.size.max(1), over: None });
                 let meta = self.send_meta(&video, None);
                 let (server, token, name) = self.bot_keys();
                 ui::streamed(move |push| {
@@ -775,12 +775,13 @@ impl Main {
                 if let Some(id) = remote {
                     self.store.remember_remote(&path, id);
                 }
+                let mut bytes = self.store.videos.iter().find(|video| video.path == path).map_or(0, |v| v.size);
                 if let Some(sending) = self.sending.as_mut().filter(|sending| sending.path == path && sending.over.is_none()) {
-                    let bytes = sending.total;
+                    bytes = sending.total;
                     sending.over = Some(outcome.as_ref().map(|_| 0).map_err(Clone::clone));
-                    if uploaded && remote.is_some() && outcome.as_ref().is_ok_and(|shared| !shared.sent.is_empty()) {
-                        self.store.mark_sent(&path, unix_now(), bytes);
-                    }
+                }
+                if uploaded && remote.is_some() && outcome.as_ref().is_ok_and(|shared| !shared.sent.is_empty()) {
+                    self.store.mark_sent(&path, unix_now(), bytes);
                 }
                 if let Some(picker) = &mut self.sharing.picker {
                     picker.busy = false;
@@ -1119,8 +1120,8 @@ impl Main {
                 .clip(true),
         ]
         .width(Length::Fill);
-        let card = container(inside).width(screen_w + 2.0 * PICTURE_INSET).height(screen_h + STAGE_TOP + STAGE_UNDER);
-        let backdrop = mouse_area(ui::veil(theme::CINEMA_SCRIM)).on_press(Outer::ClosePlayer);
+        let card = iced::widget::opaque(container(inside).width(screen_w + 2.0 * PICTURE_INSET).height(screen_h + STAGE_TOP + STAGE_UNDER));
+        let backdrop = iced::widget::opaque(mouse_area(ui::veil(theme::CINEMA_SCRIM)).on_press(Outer::ClosePlayer));
         let opened = self.stage_open.interpolate(0.0, 1.0, self.now);
         let card = ui::grown(card, iced::Point::new(0.5, 0.5), 0.0, 0.965 + 0.035 * opened);
         stack![backdrop, container(card).width(Length::Fill).height(Length::Fill).center(Length::Fill)].width(Length::Fill).height(Length::Fill).into()
@@ -1175,12 +1176,22 @@ impl Main {
         };
         let bottom = row![send, ui::grow(), ui::quiet(w.t("share-cancel"), (!picker.busy).then_some(Outer::Sharing(Message::Close)))].spacing(4).align_y(iced::Center);
         let card = ui::sheet(top.into(), Some(bottom.into()));
-        stack![
-            mouse_area(ui::veil(theme::SCRIM)).on_press(Outer::Sharing(Message::Close)),
-            container(container(card).width(theme::COLUMN).padding(Padding::ZERO.top(150.0))).width(Length::Fill).height(Length::Fill).center_x(Length::Fill),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        ui::patterns::modal_shell_top(card, theme::COLUMN, 150.0, theme::SCRIM, Outer::Sharing(Message::Close))
     }
+}
+
+fn save_inbox_replay(path: &std::path::Path, bytes: &[u8], map_hash: &str) -> Result<(), String> {
+    crate::mixed::checked_replay(bytes, None, map_hash)?;
+    crate::private_file::write(path, bytes).map_err(|e| e.to_string())
+}
+
+#[test]
+fn an_invalid_inbox_replay_cannot_replace_the_local_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.osr");
+    let bytes = include_bytes!("../tests/fixtures/witness.osr");
+    save_inbox_replay(&path, bytes, "").unwrap();
+    assert!(save_inbox_replay(&path, b"wrong", "").is_err());
+    assert!(save_inbox_replay(&path, bytes, &"1".repeat(32)).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
 }

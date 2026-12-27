@@ -1,4 +1,6 @@
 //! Optional, read-only workload for the two UI benchmarks. Never fetch missing images.
+mod local;
+
 use dossier_native::{community::{wire, Catalog, Person}, main_screen::{decoded, Main}, news};
 
 fn belongs_to(card: &wire::Card, player: &Person) -> bool {
@@ -12,13 +14,8 @@ fn belongs_to(card: &wire::Card, player: &Person) -> bool {
 pub fn scenes(local: bool, target: &str) -> (Vec<(String, Main)>, usize) {
     use dossier_native::{gallery, lang::Lang};
     if !local { return (gallery::main_states(Lang::Ru), 1); }
-    let settings = dossier_native::settings::Settings::load();
-    let files = dossier_native::dossier_cache::CommunityFiles::new(
-        &dossier_native::sources::own_root(),
-        &settings,
-        settings.chat_id.filter(|id| *id < 0),
-    );
-    let saved = files.feed().expect("No readable community cache");
+    let files = local::community_files();
+    let saved = files.feed().expect("No community cache for this account and group. Supply --group ID for a pinned group.");
     let when = saved.at;
     let catalog = Catalog::from_wire(saved);
     let at = catalog.people.iter().position(|person| person.you)

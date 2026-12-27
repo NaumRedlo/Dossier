@@ -545,48 +545,56 @@ impl Main {
             return container(line).padding(Padding { top: 0.0, right: PANEL_OUT, bottom: 0.0, left: PANEL_OUT }).width(Length::Fill).into();
         }
         let filter = &self.filter;
-        let bar = canvas(StarBar { low: filter.low, high: filter.high, alpha: ui::fade(), on_at: Message::StarsAt, on_done: || Message::StarsDone }).width(Length::Fill).height(BAR_H);
-        let stars = |value: f64| if value >= carousel::STARS_TOP { "∞".to_owned() } else { w.decimal(value, 1) };
-        let caption = |key: &str| text(w.t(key)).font(theme::MONO).size(12.0).color(ui::faded(MUTED));
-        let stars_row = column![
-            row![caption("filter-stars"), ui::grow(), text(format!("{} {} {}", stars(filter.low), "–", stars(filter.high))).font(theme::MONO).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(INK))].align_y(iced::Center),
-            bar,
-        ]
-        .spacing(4);
         let panel_height = (self.height - TOP - SEARCH_H - self.list_footer() - 16.0).max(120.0);
         let compact = panel_height < 480.0;
         let control = if compact { 30.0 } else { theme::workspace::CONTROL };
         let gap = if compact { 8.0 } else { theme::workspace::GAP };
-        let segment = |label: String, on: bool, press: Message| -> Element<'_, Message> {
-            button(container(text(label).font(theme::SANS_SEMI).size(theme::BODY).wrapping(text::Wrapping::None)).center_y(control))
-                .padding([0, if compact { 8 } else { 12 }])
-                .style(ui::button_faded(theme::filter_chip(on)))
-                .on_press(press)
-                .into()
-        };
-        let sorts = row(Sort::ALL.iter().map(|sort| segment(w.t(sort.key()), *sort == self.sort, Message::SortBy(*sort)))).spacing(6).wrap().vertical_spacing(6);
-        let groups = row(Group::ALL.iter().map(|group| segment(w.t(group.key()), *group == self.group, Message::GroupBy(*group)))).spacing(6).wrap().vertical_spacing(6);
-        let toggle = |which: Toggle, on: bool, key: &str| segment(w.t(key), on, Message::FilterToggle(which));
-        let toggles = row![
-            toggle(Toggle::Mine, filter.mine, "filter-mine"),
-            toggle(Toggle::Witness, filter.witness, "filter-witness"),
-            toggle(Toggle::Clean, filter.clean, "filter-clean"),
-        ]
-        .spacing(6)
-        .wrap()
-        .vertical_spacing(6);
-        let reset = row![ui::grow(), ui::quiet(w.t("filters-reset"), Some(Message::FiltersReset))];
-        let options = column![
-            stars_row,
-            column![caption("filter-sort"), sorts].spacing(8),
-            column![caption("filter-group"), groups].spacing(8),
-            column![caption("filter-only"), toggles].spacing(8),
-        ].spacing(gap);
-        let options = iced::widget::scrollable(options).height(Length::Shrink).style(ui::thin_scroll);
-        let panel = ui::fading(panel_k, || ui::glass_clear(container(column![options, reset].spacing(gap))
-        .max_height(panel_height)
-        .padding(if compact { 12.0 } else { theme::workspace::INSET })
-        .width(PANEL_WIDE.min(self.carousel_width() - 2.0 * PANEL_OUT)).id(iced::widget::Id::new("search-filters"))));
+        let panel = ui::fading(panel_k, || {
+            let bar = canvas(StarBar { low: filter.low, high: filter.high, alpha: ui::fade(), on_at: Message::StarsAt, on_done: || Message::StarsDone }).width(Length::Fill).height(BAR_H);
+            let stars = |value: f64| if value >= carousel::STARS_TOP { "∞".to_owned() } else { w.decimal(value, 1) };
+            let caption = |key: &str| text(w.t(key)).font(theme::MONO).size(12.0).color(ui::faded(MUTED));
+            let stars_row = column![
+                row![caption("filter-stars"), ui::grow(), text(format!("{} {} {}", stars(filter.low), "–", stars(filter.high))).font(theme::MONO).size(theme::CAPTION).wrapping(text::Wrapping::None).color(ui::faded(INK))].align_y(iced::Center),
+                bar,
+            ]
+            .spacing(4);
+            let segment = |label: String, on: bool, press: Message| -> Element<'_, Message> {
+                button(container(text(label).font(theme::SANS_SEMI).size(theme::BODY).wrapping(text::Wrapping::None)).center_y(control))
+                    .padding([0, if compact { 8 } else { 12 }])
+                    .style(ui::button_faded(theme::filter_chip(on)))
+                    .on_press(press)
+                    .into()
+            };
+            let sorts = row(Sort::ALL.iter().map(|sort| segment(w.t(sort.key()), *sort == self.sort, Message::SortBy(*sort)))).spacing(6).wrap().vertical_spacing(6);
+            let groups = row(Group::ALL.iter().map(|group| segment(w.t(group.key()), *group == self.group, Message::GroupBy(*group)))).spacing(6).wrap().vertical_spacing(6);
+            let toggle = |which: Toggle, on: bool, key: &str| segment(w.t(key), on, Message::FilterToggle(which));
+            let toggles = row![
+                toggle(Toggle::Mine, filter.mine, "filter-mine"),
+                toggle(Toggle::Witness, filter.witness, "filter-witness"),
+                toggle(Toggle::Clean, filter.clean, "filter-clean"),
+            ]
+            .spacing(6)
+            .wrap()
+            .vertical_spacing(6);
+            let reset = row![ui::grow(), ui::quiet(w.t("filters-reset"), Some(Message::FiltersReset))];
+            let options = column![
+                stars_row,
+                column![caption("filter-sort"), sorts].spacing(8),
+                column![caption("filter-group"), groups].spacing(8),
+                column![caption("filter-only"), toggles].spacing(8),
+            ].spacing(gap);
+            let options = iced::widget::scrollable(options)
+                .id(iced::widget::Id::new("search-filters-scroll"))
+                .height(Length::Shrink)
+                .style(ui::thin_scroll());
+            ui::glass_clear(
+                container(column![options, reset].spacing(gap))
+                    .max_height(panel_height)
+                    .padding(if compact { 12.0 } else { theme::workspace::INSET })
+                    .width(PANEL_WIDE.min(self.carousel_width() - 2.0 * PANEL_OUT))
+                    .id(iced::widget::Id::new("search-filters")),
+            )
+        });
         let panel = ui::collapsing(panel, panel_k);
         container(column![line, container(panel).width(Length::Fill).align_x(iced::alignment::Horizontal::Right)].spacing(8.0 * panel_k)).padding(Padding { top: 0.0, right: PANEL_OUT, bottom: 0.0, left: PANEL_OUT }).width(Length::Fill).into()
     }
@@ -615,15 +623,17 @@ impl Main {
         let mut top = shift;
         let reach = (-shift / TOP_FADE_ONSET).clamp(0.0, 1.0);
         let mut list = column![].width(Length::Fill);
+        let mut skipped_space = 0.0f32;
         for (index, row) in rows.iter().enumerate() {
             let unfold = shown.factors[index];
             let ghost = shown.ghost[index];
             let head = matches!(row, Row::Head { .. });
-            if index > 0 {
-                let gap = carousel::GAP * gap_factor(rows, &shown.factors, index);
-                list = list.push(Space::new().width(Length::Fill).height(gap));
-                top += gap;
-            }
+            let gap = if index > 0 {
+                carousel::GAP * gap_factor(rows, &shown.factors, index)
+            } else {
+                0.0
+            };
+            top += gap;
             if top >= height {
                 if let Some((from, bottom, right)) = back.take() {
                     let reaches = if row.depth() > 0.0 { height + BACKING_FOOT } else { bottom };
@@ -658,8 +668,13 @@ impl Main {
                 open.1 = at + tall;
             }
             if !seen {
-                list = list.push(Space::new().width(Length::Fill).height(tall));
+                skipped_space += gap + tall;
                 continue;
+            }
+            let lead = skipped_space + gap;
+            skipped_space = 0.0;
+            if lead > 0.0 {
+                list = list.push(Space::new().width(Length::Fill).height(lead));
             }
             let build = || -> Element<'_, Message> {
                 match row {
@@ -717,8 +732,8 @@ impl Main {
         for index in 0..SKELETON_ROWS {
             let away = (index as f32 - SKELETON_ROWS as f32 / 2.0).abs().min(carousel::ARC_STEPS as f32);
             let fade = 1.0 - index as f32 / (SKELETON_ROWS as f32 * 1.4);
-            let line = |wide: f32, tall: f32| container(Space::new().width(wide).height(tall)).style({ let k = ui::fade(); move |_| container::Style {
-                background: Some(Background::Color(fade_by(k, Color { a: fade, ..ui::mix(PANEL, Color::WHITE, 0.07) }))),
+            let line = |wide: f32, tall: f32| container(Space::new().width(wide).height(tall)).style({ let k = ui::fade(); let base = theme::palette().slab_solid; move |_| container::Style {
+                background: Some(Background::Color(ui::dim(Color { a: fade, ..ui::mix(base, Color::WHITE, 0.07) }, k))),
                 border: Border { radius: (tall / 2.0).into(), ..Border::default() },
                 ..container::Style::default()
             } });
@@ -1168,12 +1183,7 @@ impl Main {
             {
                 list = list.push(item(Icon::Film, if self.render_running() { "render-later" } else { "render" }, Message::Render));
             }
-            container(list).padding(6).width(256).style(ui::box_faded(|_| container::Style {
-                background: Some(Color::from_rgb8(22, 19, 25).into()),
-                border: Border::default().rounded(12),
-                shadow: crate::dropdown::shadow(),
-                ..Default::default()
-            })).into()
+            ui::patterns::popover_frame(list, 256.0, 12.0)
         });
         ui::under_leaning(anchor, menu, Message::ShareMenu(false), ui::Lean::Left(0.), 6.)
     }
@@ -1292,10 +1302,11 @@ impl<M> canvas::Program<M> for CarouselShade {
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let edge = (self.width / bounds.width.max(1.0)).clamp(0.0, 1.0);
+        let ground = theme::ground();
         let gradient = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(bounds.width, 0.0))
-            .add_stop(0.0, Color { a: 0.62 * self.alpha, ..theme::GROUND })
-            .add_stop(edge, Color { a: 0.48 * self.alpha, ..theme::GROUND })
-            .add_stop(1.0, Color { a: 0.4 * self.alpha, ..theme::GROUND });
+            .add_stop(0.0, Color { a: 0.62 * self.alpha, ..ground })
+            .add_stop(edge, Color { a: 0.48 * self.alpha, ..ground })
+            .add_stop(1.0, Color { a: 0.4 * self.alpha, ..ground });
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), canvas::Fill::from(gradient));
         vec![frame.into_geometry()]
     }
@@ -1338,6 +1349,14 @@ impl<M> canvas::Program<M> for StarBar<M> {
                 *held = false;
                 Some(canvas::Action::publish((self.on_done)()).and_capture())
             }
+            iced::Event::Window(iced::window::Event::Unfocused)
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) if *held => {
+                *held = false;
+                Some(canvas::Action::publish((self.on_done)()))
+            }
             _ => None,
         }
     }
@@ -1356,14 +1375,15 @@ impl<M> canvas::Program<M> for StarBar<M> {
         frame.fill(&track, canvas::Fill::from(gradient));
         let low = knob_room + (self.low / carousel::STARS_TOP) as f32 * span;
         let high = knob_room + (self.high / carousel::STARS_TOP) as f32 * span;
-        let dim = Color { a: 0.8 * self.alpha, ..theme::GROUND };
+        let ground = theme::ground();
+        let dim = Color { a: 0.8 * self.alpha, ..ground };
         if self.low > 0.0 {
             frame.with_clip(Rectangle::new(Point::new(0.0, 0.0), Size::new(low, size.height)), |inside| inside.fill(&track, dim));
         }
         if self.high < carousel::STARS_TOP {
             frame.with_clip(Rectangle::new(Point::new(high, 0.0), Size::new(size.width - high, size.height)), |inside| inside.fill(&track, dim));
         }
-        let rim = Color { a: 0.9 * self.alpha, ..theme::GROUND };
+        let rim = Color { a: 0.9 * self.alpha, ..ground };
         let handle = Color { a: self.alpha, ..Color::WHITE };
         for x in [low, high] {
             let knob = canvas::Path::circle(Point::new(x, size.height / 2.0), TRACK_KNOB);

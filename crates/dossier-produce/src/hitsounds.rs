@@ -21,6 +21,15 @@ pub fn build(
         return track;
     };
 
+    struct PendingStrike {
+        at: f64,
+        voice: Voice,
+        set: SampleSet,
+        index: u32,
+        volume: f32,
+        balance: f32,
+    }
+    let mut strikes: Vec<PendingStrike> = Vec::new();
     let mut combo_before = 0u32;
     for event in judge.events() {
         let run = combo_before;
@@ -28,7 +37,14 @@ pub fn build(
 
         if event.result.is_miss() {
             if judge.breaks_combo(event) && run >= COMBO_BREAK_THRESHOLD {
-                track.strike_with(Voice::Miss, at_video(event.time_ms), SampleSet::Normal, 1.0);
+                strikes.push(PendingStrike {
+                    at: at_video(event.time_ms),
+                    voice: Voice::Miss,
+                    set: SampleSet::Normal,
+                    index: 1,
+                    volume: 1.0,
+                    balance: 0.0,
+                });
             }
             continue;
         }
@@ -41,15 +57,26 @@ pub fn build(
         let balance = balance_of(object.pos.x as f32);
         for voice in voices_for(event.part, object, edge, layering) {
             let (set, index, volume) = bank_for(beatmap, object, voice, edge, asked_at);
-            track.strike_panned(
+            strikes.push(PendingStrike {
+                at: at_video(event.time_ms),
                 voice,
-                at_video(event.time_ms),
                 set,
                 index,
-                volume * voice_level(voice),
+                volume: volume * voice_level(voice),
                 balance,
-            );
+            });
         }
+    }
+    strikes.sort_by(|a, b| a.at.total_cmp(&b.at));
+    for strike in strikes {
+        track.strike_panned(
+            strike.voice,
+            strike.at,
+            strike.set,
+            strike.index,
+            strike.volume,
+            strike.balance,
+        );
     }
     sustained(state, beatmap, &at_video, &mut track);
     sections(state, &at_video, &mut track);
@@ -140,7 +167,30 @@ fn sustained(
                 let (set, bank, volume) =
                     bank_for(beatmap, object, Voice::Normal, None, timed.start_ms);
                 let steps = louder_over(beatmap, timed.start_ms, timed.end_ms, at_video, span.0);
-                let held = timed.end_ms - timed.start_ms;
+                let held = (timed.end_ms - timed.start_ms).max(0.0);
+                let video_span = (span.1 - span.0).max(0.0);
+                const SPIN_TABLE_STEP_MS: f64 = 20.0;
+                const MAX_SPIN_TABLE_STEPS: usize = 5_000;
+                let spin_rates: Vec<f32> = if needed <= 0.0 || held <= 0.0 {
+                    Vec::new()
+                } else {
+                    let count = ((held / SPIN_TABLE_STEP_MS).ceil() as usize)
+                        .clamp(1, MAX_SPIN_TABLE_STEPS);
+                    (0..=count)
+                        .map(|i| {
+                            let frac = i as f64 / count as f64;
+                            let at = timed.start_ms + held * frac;
+                            let turned = dossier_sim::spinner_half_turns(
+                                state.cursor_track(),
+                                timed.start_ms,
+                                at,
+                                state.spin(),
+                            );
+                            let progress = (turned / needed) as f32;
+                            (SPIN_BASE_RATE + progress * SPIN_RATE_RATIO).min(SPIN_MAX_RATE)
+                        })
+                        .collect()
+                };
                 track.sustain_with(
                     Voice::Spin,
                     span,
@@ -148,19 +198,15 @@ fn sustained(
                     bank,
                     |at| level_at(&steps, at, volume),
                     |seconds| {
-                        if needed <= 0.0 {
+                        if spin_rates.len() < 2 || video_span <= 0.0 {
                             return SPIN_BASE_RATE;
                         }
-
-                        let at = timed.start_ms + f64::from(seconds as f32) * 1000.0;
-                        let turned = dossier_sim::spinner_half_turns(
-                            state.cursor_track(),
-                            timed.start_ms,
-                            at.min(timed.start_ms + held),
-                            state.spin(),
-                        );
-                        let progress = (turned / needed) as f32;
-                        (SPIN_BASE_RATE + progress * SPIN_RATE_RATIO).min(SPIN_MAX_RATE)
+                        let frac = (seconds / video_span).clamp(0.0, 1.0);
+                        let pos = frac * (spin_rates.len() - 1) as f64;
+                        let lo = (pos.floor() as usize).min(spin_rates.len() - 1);
+                        let hi = (lo + 1).min(spin_rates.len() - 1);
+                        let t = (pos - lo as f64) as f32;
+                        spin_rates[lo] + (spin_rates[hi] - spin_rates[lo]) * t
                     },
                 );
             }

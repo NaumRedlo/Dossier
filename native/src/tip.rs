@@ -23,7 +23,6 @@ const UNDER_SIZE: f32 = 11.5;
 const KEYS_ROOM: f32 = 16.0;
 const LINES_ROOM: f32 = 4.0;
 const RADIUS: f32 = 8.0;
-const FILL: Color = Color::from_rgb(0.065, 0.058, 0.062);
 
 type Para = <Renderer as text::Renderer>::Paragraph;
 
@@ -275,6 +274,7 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Told<'_> {
         let k = self.k;
         let towards = if layout.bounds().y < self.anchor.y { 1.0 } else { -1.0 };
         let bounds = layout.bounds() + Vector::new(0.0, towards * SLIDE * (1.0 - k));
+        let p = theme::palette();
         renderer.fill_quad(
             renderer::Quad {
                 bounds,
@@ -282,17 +282,17 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Told<'_> {
                 shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5 * k), offset: Vector::new(0.0, 6.0), blur_radius: 18.0 },
                 snap: true,
             },
-            Background::Color(Color { a: k, ..FILL }),
+            Background::Color(Color { a: k, ..p.tip_fill }),
         );
         let faded = |colour: Color| Color { a: colour.a * k, ..colour };
         let at = Point::new(bounds.x + SIDE_ROOM, bounds.y + TOP_ROOM);
-        renderer.fill_paragraph(&self.laid.words, at, faded(theme::INK), bounds);
+        renderer.fill_paragraph(&self.laid.words, at, faded(p.ink), bounds);
         if let Some(keys) = &self.laid.keys {
             let right = bounds.x + bounds.width - SIDE_ROOM - keys.min_bounds().width;
-            renderer.fill_paragraph(keys, Point::new(right, at.y + 1.0), faded(theme::FAINT), bounds);
+            renderer.fill_paragraph(keys, Point::new(right, at.y + 1.0), faded(p.faint), bounds);
         }
         if let Some(under) = &self.laid.under {
-            renderer.fill_paragraph(under, Point::new(at.x, at.y + self.laid.words.min_bounds().height + LINES_ROOM), faded(theme::MUTED), bounds);
+            renderer.fill_paragraph(under, Point::new(at.x, at.y + self.laid.words.min_bounds().height + LINES_ROOM), faded(p.muted), bounds);
         }
     }
 }

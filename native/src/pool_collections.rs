@@ -1,7 +1,20 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use crate::sources::Source;
+
+fn db_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(Mutex::default)
+}
+
+fn next_staging(root: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    root.join(format!("collection.db.{}.{}.part", std::process::id(), seq))
+}
 
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_COLLECTIONS: usize = 10_000;
@@ -134,13 +147,19 @@ impl Refused {
     }
 }
 
+fn game_version(mut game: impl std::io::Read) -> Result<[u8; 4], String> {
+    let mut version = [0; 4];
+    game.read_exact(&mut version).map_err(|_| "osu!.db is damaged")?;
+    Ok(version)
+}
+
 pub fn add(root: &Path, name: &str, hashes: &[String]) -> Result<usize, String> {
+    let _guard = db_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let file = root.join("collection.db");
     let fresh = !file.exists();
     let (version, mut collections) = if fresh {
-        let game = std::fs::read(root.join("osu!.db")).map_err(|why| format!("osu!.db: {why}"))?;
-        let version: [u8; 4] = game.get(..4).and_then(|head| head.try_into().ok()).ok_or("osu!.db is damaged")?;
-        (version, Vec::new())
+        let game = std::fs::File::open(root.join("osu!.db")).map_err(|why| format!("osu!.db: {why}"))?;
+        (game_version(game)?, Vec::new())
     } else {
         if file.metadata().map_err(|why| why.to_string())?.len() > MAX_FILE {
             return Err("collection.db is too large".to_owned());
@@ -174,7 +193,7 @@ pub fn add(root: &Path, name: &str, hashes: &[String]) -> Result<usize, String> 
     if !fresh && !backup.exists() {
         std::fs::copy(&file, &backup).map_err(|why| why.to_string())?;
     }
-    let staging = root.join(format!("collection.db.{}.part", std::process::id()));
+    let staging = next_staging(root);
     let written = std::fs::write(&staging, &composed).and_then(|_| std::fs::rename(&staging, &file));
     if written.is_err() {
         let _ = std::fs::remove_file(&staging);
@@ -188,6 +207,7 @@ pub fn remove(root: &Path, name: &str) -> Result<bool, String> {
 }
 
 fn remove_checked(root: &Path, name: &str, selected: Option<&Collection>) -> Result<bool, String> {
+    let _guard = db_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let file = root.join("collection.db");
     if !file.exists() {
         return Ok(false);
@@ -220,7 +240,7 @@ fn remove_checked(root: &Path, name: &str, selected: Option<&Collection>) -> Res
     if !backup.exists() {
         std::fs::copy(&file, &backup).map_err(|why| why.to_string())?;
     }
-    let staging = root.join(format!("collection.db.{}.part", std::process::id()));
+    let staging = next_staging(root);
     let written = std::fs::write(&staging, &composed).and_then(|_| std::fs::rename(&staging, &file));
     if written.is_err() {
         let _ = std::fs::remove_file(&staging);
@@ -233,6 +253,10 @@ pub fn remove_from_game(sources: &[Source], selected: &Collection) -> Result<boo
     if game_running() {
         return Err(Refused::Running);
     }
+    remove_from_roots(roots(sources), selected).map_err(Refused::Failed)
+}
+
+pub fn remove_from_game_force(sources: &[Source], selected: &Collection) -> Result<bool, Refused> {
     remove_from_roots(roots(sources), selected).map_err(Refused::Failed)
 }
 
@@ -272,9 +296,15 @@ pub fn game_runs(listed: &str) -> bool {
     })
 }
 
+fn tasklist(system_root: Option<PathBuf>) -> PathBuf {
+    system_root.filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32").join("tasklist.exe")
+}
+
 pub fn game_running() -> bool {
     let listed = if cfg!(windows) {
-        std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq osu!.exe", "/NH"]).output()
+        std::process::Command::new(tasklist(std::env::var_os("SystemRoot").map(PathBuf::from))).args(["/FI", "IMAGENAME eq osu!.exe", "/NH"]).output()
     } else {
         std::process::Command::new("/bin/ps").args(["-axww", "-o", "pid=,comm="]).output()
     };
@@ -289,6 +319,14 @@ pub fn add_to_game(sources: &[Source], name: &str, hashes: &[String]) -> Result<
     if game_running() {
         return Err(Refused::Running);
     }
+    add(&root, name, hashes).map_err(Refused::Failed)
+}
+
+pub fn add_to_game_force(sources: &[Source], name: &str, hashes: &[String]) -> Result<usize, Refused> {
+    if hashes.iter().any(|hash| hash.len() != 32 || !hash.bytes().all(|c| c.is_ascii_hexdigit())) {
+        return Err(Refused::Failed("Invalid map hash".into()));
+    }
+    let root = roots(sources).into_iter().next().ok_or(Refused::NoGame)?;
     add(&root, name, hashes).map_err(Refused::Failed)
 }
 
@@ -343,6 +381,32 @@ fn read_roots(roots: Vec<PathBuf>) -> Vec<Collection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_four_game_bytes_are_read() {
+        let mut source = &b"1234rest"[..];
+        assert_eq!(game_version(&mut source).unwrap(), *b"1234");
+        assert_eq!(source, b"rest");
+    }
+
+    #[test]
+    fn tasklist_never_uses_a_relative_system_root_or_searches_path() {
+        let absolute = std::env::temp_dir();
+        assert_eq!(tasklist(Some(absolute.clone())), absolute.join("System32").join("tasklist.exe"));
+        assert_eq!(tasklist(Some("relative".into())), tasklist(None));
+        assert!(tasklist(None).ends_with(Path::new("System32").join("tasklist.exe")));
+        #[cfg(windows)]
+        assert!(tasklist(None).is_absolute());
+    }
+
+    #[test]
+    fn a_short_game_header_cannot_create_a_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("osu!.db"), [1, 2, 3]).unwrap();
+        assert!(add(dir.path(), "test", &["a".repeat(32)]).is_err());
+        assert!(!dir.path().join("collection.db").exists());
+    }
+
     use crate::sources::Kind;
 
     fn string(out: &mut Vec<u8>, value: &str) {
@@ -530,6 +594,39 @@ mod tests {
         assert!(!game_runs(" 502 /Applications/CrossOver.app/Contents/MacOS/wine --start osu!.exe"));
         assert!(!game_runs(" 503 /tmp/osu!.exe-backup"));
         assert!(game_runs(" 504 /Games/osu!/osu!.exe"));
+    }
+
+    #[test]
+    fn force_write_updates_collection_db_and_preserves_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let version = 20_250_101_i32.to_le_bytes();
+        let existing = vec![Collection { origin: None, name: "Existing".into(), hashes: vec!["a".repeat(32)] }];
+        let original = compose(version, &existing);
+        std::fs::write(root.join("collection.db"), &original).unwrap();
+        let sources = vec![Source {
+            kind: Kind::Stable,
+            root: root.to_path_buf(),
+            songs: None,
+            skins: None,
+            replays: None,
+            maps: None,
+            skin_count: 0,
+            replay_count: 0,
+            scores: 0,
+            on: true,
+        }];
+        let added = add_to_game_force(&sources, "ForceTest", &["b".repeat(32)]).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(std::fs::read(root.join("collection.db.dossier-backup")).unwrap(), original);
+        let read_back = parse(&std::fs::read(root.join("collection.db")).unwrap()).unwrap();
+        assert_eq!(read_back.len(), 2);
+        assert_eq!(read_back[1].name, "ForceTest");
+        let removed = remove_from_game_force(&sources, &read_back[1]).unwrap();
+        assert!(removed);
+        let after = parse(&std::fs::read(root.join("collection.db")).unwrap()).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].name, "Existing");
     }
 
 }

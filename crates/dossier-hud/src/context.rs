@@ -94,9 +94,23 @@ pub fn write(path: &Path, packet: &Packet) -> io::Result<()> {
             "overlay context too large",
         ));
     }
-    let temporary = path.with_extension("pending");
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(temporary, path)
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let temporary = path.with_extension(format!("{}.{}.pending", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut file = options.open(&temporary)?;
+    let result = file.write_all(&bytes);
+    drop(file);
+    let result = result.and_then(|_| std::fs::rename(&temporary, path));
+    if result.is_err() { let _ = std::fs::remove_file(temporary); }
+    result
 }
 
 pub fn now_ms() -> u64 {
@@ -130,6 +144,11 @@ mod tests {
             duel_since_ms: None,
         };
         write(&path, &packet).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
         assert_eq!(read(&path).unwrap(), packet);
         let mut next = packet.clone();
         next.pid = 8;

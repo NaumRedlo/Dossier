@@ -1,9 +1,25 @@
 pub(crate) mod activity;
 pub(crate) mod avatar;
+pub(crate) mod collection;
+mod fade;
 pub(crate) mod geometry;
+mod glass;
 pub(crate) mod labels;
 pub(crate) mod media;
+mod overlays;
 pub(crate) mod panels;
+pub(crate) mod patterns;
+pub(crate) mod primitives;
+pub(crate) mod states;
+
+pub use fade::{dim, elapsed, fade, faded, fading, keys, keys_for, mix, on_surface, scene_surface, toward};
+pub use glass::{glass, glass_clear, glass_cover, glass_deep, glass_dense, glass_piece, glass_warm, Glass};
+pub use overlays::{
+    calm, explained, first_sentence, forget_noted, hover, inert, noted, noted_place, tapped, tip,
+    told, under, under_leaning, under_staying, Glow, Hover, Inert, Lean, Tapped, Under,
+};
+#[cfg(test)]
+pub(crate) use overlays::under_place;
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use crate::button::{self, button};
@@ -11,224 +27,6 @@ use iced::widget::{column, container, image, row, text, Space};
 use iced::{mouse, Color, ContentFit, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::theme::{self, ACCENT, FAINT, INK, MUTED};
-
-thread_local! {
-    static PRESSED: std::cell::Cell<Option<(Rectangle, Point)>> = const { std::cell::Cell::new(None) };
-    static FADE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
-    static TEXT_SURFACE: std::cell::Cell<Color> = const { std::cell::Cell::new(theme::GROUND) };
-}
-
-pub fn on_surface<T>(surface: Color, build: impl FnOnce() -> T) -> T {
-    struct Restore(Color);
-    impl Drop for Restore {
-        fn drop(&mut self) { TEXT_SURFACE.with(|slot| slot.set(self.0)); }
-    }
-    let _restore = Restore(TEXT_SURFACE.with(|slot| slot.replace(surface)));
-    build()
-}
-
-fn text_colour(colour: Color) -> Color {
-    TEXT_SURFACE.with(|slot| theme::secondary_on(colour, slot.get()))
-}
-
-pub fn scene_surface(handle: &image::Handle, size: Size) -> Color {
-    type Key = (iced::advanced::image::Id, u32);
-    thread_local! { static CACHE: std::cell::RefCell<Vec<(Key, Color)>> = const { std::cell::RefCell::new(Vec::new()) }; }
-    let ratio = (size.width / size.height.max(1.0)).clamp(0.1, 10.0);
-    let key = (handle.id(), (ratio * 256.0).round() as u32);
-    CACHE.with(|cache| {
-        if let Some((_, colour)) = cache.borrow().iter().find(|(seen, _)| *seen == key) { return *colour; }
-        let decoded = match handle {
-            image::Handle::Bytes(_, bytes) => ::image::load_from_memory(bytes).ok().map(|image| image.to_rgba8()),
-            image::Handle::Path(_, path) => ::image::open(path).ok().map(|image| image.to_rgba8()),
-            _ => None,
-        };
-        let raw = match handle {
-            image::Handle::Rgba { width, height, pixels, .. } => Some((*width, *height, pixels.as_ref())),
-            _ => decoded.as_ref().map(|image| (image.width(), image.height(), image.as_raw().as_slice())),
-        };
-        let colour = raw.filter(|(w, h, bytes)| *w > 0 && *h > 0 && bytes.len() as u64 >= u64::from(*w) * u64::from(*h) * 4).map(|(w, h, pixels)| {
-            let cw = (h as f32 * ratio).min(w as f32);
-            let ch = (w as f32 / ratio).min(h as f32);
-            let mut samples = Vec::with_capacity(256);
-            for y in 0..8 {
-                for x in 0..32 {
-                    let px = ((w as f32 - cw) * 0.5 + cw * (x as f32 + 0.5) / 32.0) as u32;
-                    let py = ((h as f32 - ch) * 0.5 + ch * (0.5 + 0.5 * (y as f32 + 0.5) / 8.0)) as u32;
-                    let i = ((py.min(h - 1) * w + px.min(w - 1)) * 4) as usize;
-                    let ink = Color::from_rgb(pixels[i] as f32 / 255.0, pixels[i + 1] as f32 / 255.0, pixels[i + 2] as f32 / 255.0);
-                    samples.push(mix(theme::GROUND, ink, pixels[i + 3] as f32 / 255.0));
-                }
-            }
-            samples.sort_by(|a, b| theme::luminance(*a).total_cmp(&theme::luminance(*b)));
-            mix(samples[243], theme::GROUND, 0.66)
-        }).unwrap_or(theme::GROUND);
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= 16 { cache.remove(0); }
-        cache.push((key, colour));
-        colour
-    })
-}
-
-#[cfg(test)]
-mod adaptive_text {
-    use super::*;
-
-    #[test]
-    fn scene_crop_and_transparency_determine_text_contrast() {
-        let dark = image::Handle::from_rgba(4, 4, [0, 0, 0, 255].repeat(16));
-        let bright = image::Handle::from_rgba(4, 4, [255, 255, 255, 255].repeat(16));
-        let transparent = image::Handle::from_rgba(4, 4, [255, 255, 255, 0].repeat(16));
-        let size = Size::new(980.0, 720.0);
-        let on_dark = on_surface(scene_surface(&dark, size), || faded(FAINT));
-        let on_light = on_surface(scene_surface(&bright, size), || faded(FAINT));
-        assert!(theme::luminance(on_light) > theme::luminance(on_dark));
-        assert_eq!(scene_surface(&transparent, size), theme::GROUND);
-        assert_eq!(faded(FAINT), FAINT, "surface scope restores the ordinary panel palette");
-        let pixels = (0..400).flat_map(|i| if i % 100 < 25 || i % 100 >= 75 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect::<Vec<_>>();
-        let sides = image::Handle::from_rgba(100, 4, pixels);
-        assert!(theme::luminance(scene_surface(&sides, size)) < 0.01, "cover crop excludes bright offscreen borders");
-    }
-
-    #[test]
-    fn surface_scopes_nest_without_affecting_status_colours_or_opacity() {
-        on_surface(Color::WHITE, || {
-            let outside = faded(FAINT);
-            on_surface(theme::GROUND, || assert_eq!(faded(FAINT), FAINT));
-            assert_eq!(faded(FAINT), outside);
-            assert_eq!(faded(ACCENT), ACCENT);
-            fading(0.25, || assert_eq!(faded(FAINT).a, 0.25));
-        });
-        assert_eq!(faded(FAINT), FAINT);
-    }
-
-    #[test]
-    fn a_fade_inside_a_fade_multiplies() {
-        fading(0.5, || {
-            fading(0.5, || assert_eq!(fade(), 0.25));
-            assert_eq!(fade(), 0.5);
-        });
-        assert_eq!(fade(), 1.0);
-    }
-
-    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).expect("a folder").flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                sources(&path, found);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                found.push(path);
-            }
-        }
-    }
-
-    #[test]
-    fn a_style_takes_its_fade_while_it_is_built() {
-        const READS: [&str; 5] = ["fade()", "faded(", " fa(", "(fa(", "paint("];
-        let mut files = Vec::new();
-        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let mut late = Vec::new();
-        for file in files {
-            let said = std::fs::read_to_string(&file).expect("a source file");
-            for (start, _) in said.match_indices(".style(") {
-                let open = start + ".style(".len();
-                if !said[open..].trim_start().starts_with(['|', 'm']) {
-                    continue;
-                }
-                let mut depth = 1;
-                let end = said[open..].char_indices().find_map(|(at, letter)| {
-                    depth += match letter { '(' => 1, ')' => -1, _ => 0 };
-                    (depth == 0).then_some(open + at)
-                });
-                let closure = &said[open..end.unwrap_or(said.len())];
-                if closure.starts_with("move |") || closure.starts_with('|') {
-                    if READS.iter().any(|read| closure.contains(read)) {
-                        let line = said[..start].matches('\n').count() + 1;
-                        late.push(format!("{}:{line}", file.display()));
-                    }
-                }
-            }
-        }
-        assert!(late.is_empty(), "these styles run while drawing, when the page's fade is no longer known; read it before the closure: {late:#?}");
-    }
-}
-
-pub fn fading<T>(k: f32, build: impl FnOnce() -> T) -> T {
-    let before = FADE.with(|f| f.replace(f.get() * k.clamp(0.0, 1.0)));
-    let made = build();
-    FADE.with(|f| f.set(before));
-    made
-}
-
-pub fn fade() -> f32 {
-    FADE.with(|f| f.get())
-}
-
-pub fn elapsed(last: &mut Option<std::time::Instant>, now: std::time::Instant) -> f32 {
-    let Some(dt) = crate::motion::frame_seconds(*last, now) else { return 0.0 };
-    *last = Some(now);
-    dt
-}
-
-pub fn toward(value: f32, target: f32, per_sixtieth: f32, dt: f32) -> f32 {
-    target + (value - target) * (1.0 - per_sixtieth).powf(dt * 60.0)
-}
-
-#[cfg(test)]
-mod easing {
-    use super::toward;
-
-    #[test]
-    fn a_missed_frame_does_not_stretch_the_animation() {
-        let start = std::time::Instant::now();
-        let mut last = Some(start);
-        let dt = super::elapsed(&mut last, start + std::time::Duration::from_millis(75));
-        let steady = (0..9).fold(0., |v, _| toward(v, 1., 0.28, 1. / 120.));
-        assert!((toward(0., 1., 0.28, dt) - steady).abs() < 1e-4);
-    }
-
-    #[test]
-    fn easing_is_the_same_at_sixty_and_a_hundred_and_twenty_frames() {
-        let at_sixty = (0..30).fold(0.0, |v, _| toward(v, 1.0, 0.28, 1.0 / 60.0));
-        let at_twice = (0..60).fold(0.0, |v, _| toward(v, 1.0, 0.28, 1.0 / 120.0));
-        assert!((at_sixty - at_twice).abs() < 1e-4, "{at_sixty} against {at_twice}");
-        let one_frame = toward(0.0, 1.0, 0.28, 1.0 / 60.0);
-        assert!((one_frame - 0.28).abs() < 1e-6, "at sixty frames it moves as it always did");
-    }
-}
-
-pub fn dim(colour: Color, k: f32) -> Color {
-    Color { a: colour.a * k.clamp(0.0, 1.0), ..colour }
-}
-
-pub fn faded(colour: Color) -> Color {
-    let colour = theme::live(text_colour(colour));
-    Color {
-        a: colour.a * fade(),
-        ..colour
-    }
-}
-
-pub fn keys_for(text: &str, mac: bool) -> String {
-    if !mac {
-        return text.to_owned();
-    }
-    text.replace("Ctrl Shift ", "⇧⌘").replace("Ctrl ", "⌘").replace("Delete", "⌫")
-}
-
-pub fn keys(text: &str) -> String {
-    keys_for(text, cfg!(target_os = "macos"))
-}
-
-pub fn mix(from: Color, to: Color, k: f32) -> Color {
-    let k = k.clamp(0.0, 1.0);
-    Color {
-        r: from.r + (to.r - from.r) * k,
-        g: from.g + (to.g - from.g) * k,
-        b: from.b + (to.b - from.b) * k,
-        a: from.a + (to.a - from.a) * k,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
@@ -721,13 +519,14 @@ struct LoaderState {
 struct Loader {
     alpha: f32,
     stroke: f32,
+    color: Option<Color>,
 }
 
 impl<Message> canvas::Program<Message> for Loader {
     type State = LoaderState;
 
-    fn update(&self, state: &mut Self::State, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Message>> {
-        if self.alpha <= 0.001 {
+    fn update(&self, state: &mut Self::State, event: &iced::Event, bounds: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        if self.alpha <= 0.001 || bounds.width <= 0.0 || bounds.height <= 0.0 {
             return None;
         }
         if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
@@ -743,12 +542,20 @@ impl<Message> canvas::Program<Message> for Loader {
             (Some(born), Some(now)) => now.saturating_duration_since(born).as_secs_f32(),
             _ => 0.0,
         };
-        vec![crate::intro::arc(renderer, bounds, seconds, self.alpha, self.stroke)]
+        let color = self.color.unwrap_or_else(theme::accent);
+        vec![crate::intro::arc_colored(renderer, bounds, seconds, self.alpha, self.stroke, color)]
     }
 }
 
 pub fn loading<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
-    Canvas::new(Loader { alpha: fade(), stroke: (size * 0.11).clamp(2.0, 3.4) })
+    Canvas::new(Loader { alpha: fade(), stroke: (size * 0.11).clamp(2.0, 3.4), color: None })
+        .width(size)
+        .height(size)
+        .into()
+}
+
+pub fn loading_colored<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
+    Canvas::new(Loader { alpha: fade(), stroke: (size * 0.12).clamp(1.8, 3.2), color: Some(color) })
         .width(size)
         .height(size)
         .into()
@@ -1482,7 +1289,7 @@ fn dim_background(background: iced::Background, k: f32) -> iced::Background {
 }
 
 fn dimmed(style: impl Fn(&Theme, button::Status) -> button::Style + 'static, k: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let surface = TEXT_SURFACE.with(|slot| slot.get());
+    let surface = fade::text_surface();
     move |theme, status| {
         let mut made = style(theme, status);
         made.background = made.background.map(theme::live_background);
@@ -1553,8 +1360,9 @@ pub fn small_button<'a, Message: Clone + 'a>(words: String, on: Message) -> Elem
 
 pub fn back_button<'a, Message: Clone + 'a>(words: String, on: Message) -> Element<'a, Message> {
     let k = fade();
+    let p = theme::palette();
     let inside = row![
-        crate::glyphs::glyph(crate::glyphs::Icon::Left, 17.0, faded(INK)),
+        crate::glyphs::glyph(crate::glyphs::Icon::Left, 17.0, INK),
         text(words).font(theme::SANS_SEMI).size(14.5).wrapping(text::Wrapping::None),
     ]
     .spacing(8)
@@ -1563,13 +1371,13 @@ pub fn back_button<'a, Message: Clone + 'a>(words: String, on: Message) -> Eleme
         .padding([0, 18])
         .style(move |_, status| {
             let fill = match status {
-                button::Status::Hovered => Color::from_rgba(0.165, 0.13, 0.155, 0.98 * k),
-                button::Status::Pressed => Color::from_rgba(0.08, 0.06, 0.075, 0.98 * k),
-                _ => Color::from_rgba(0.11, 0.085, 0.105, 0.94 * k),
+                button::Status::Hovered => Color { a: p.back_hover.a * k, ..p.back_hover },
+                button::Status::Pressed => Color { a: p.back_pressed.a * k, ..p.back_pressed },
+                _ => Color { a: p.back_fill.a * k, ..p.back_fill },
             };
             button::Style {
                 background: Some(iced::Background::Color(fill)),
-                text_color: Color { a: INK.a * k, ..INK },
+                text_color: Color { a: p.ink.a * k, ..p.ink },
                 border: iced::Border { radius: 12.0.into(), ..iced::Border::default() },
                 shadow: iced::Shadow {
                     color: Color::from_rgba(0.0, 0.0, 0.0, 0.32 * k),
@@ -1793,32 +1601,34 @@ impl<'a, Message: 'a> From<Veil> for Element<'a, Message> {
     }
 }
 
-pub fn thin_scroll(_: &Theme, status: iced::widget::scrollable::Status) -> iced::widget::scrollable::Style {
-    let held = matches!(
-        status,
-        iced::widget::scrollable::Status::Hovered { is_vertical_scrollbar_hovered: true, .. }
-            | iced::widget::scrollable::Status::Dragged { is_vertical_scrollbar_dragged: true, .. }
-    );
+pub fn thin_scroll() -> impl Fn(&Theme, iced::widget::scrollable::Status) -> iced::widget::scrollable::Style {
     let k = fade();
-    let rail = iced::widget::scrollable::Rail {
-        background: Some(iced::Background::Color(dim(Color::from_rgba(1.0, 1.0, 1.0, 0.04), k))),
-        border: iced::Border { radius: 4.0.into(), ..iced::Border::default() },
-        scroller: iced::widget::scrollable::Scroller {
-            background: iced::Background::Color(dim(Color::from_rgba(1.0, 1.0, 1.0, if held { 0.38 } else { 0.2 }), k)),
+    move |_: &Theme, status: iced::widget::scrollable::Status| {
+        let held = matches!(
+            status,
+            iced::widget::scrollable::Status::Hovered { is_vertical_scrollbar_hovered: true, .. }
+                | iced::widget::scrollable::Status::Dragged { is_vertical_scrollbar_dragged: true, .. }
+        );
+        let rail = iced::widget::scrollable::Rail {
+            background: Some(iced::Background::Color(dim(Color::from_rgba(1.0, 1.0, 1.0, 0.04), k))),
             border: iced::Border { radius: 4.0.into(), ..iced::Border::default() },
-        },
-    };
-    iced::widget::scrollable::Style {
-        container: container::Style::default(),
-        vertical_rail: rail,
-        horizontal_rail: rail,
-        gap: None,
-        auto_scroll: iced::widget::scrollable::AutoScroll {
-            background: iced::Background::Color(Color::TRANSPARENT),
-            border: iced::Border::default(),
-            shadow: iced::Shadow::default(),
-            icon: Color::TRANSPARENT,
-        },
+            scroller: iced::widget::scrollable::Scroller {
+                background: iced::Background::Color(dim(Color::from_rgba(1.0, 1.0, 1.0, if held { 0.38 } else { 0.2 }), k)),
+                border: iced::Border { radius: 4.0.into(), ..iced::Border::default() },
+            },
+        };
+        iced::widget::scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            auto_scroll: iced::widget::scrollable::AutoScroll {
+                background: iced::Background::Color(Color::TRANSPARENT),
+                border: iced::Border::default(),
+                shadow: iced::Shadow::default(),
+                icon: Color::TRANSPARENT,
+            },
+        }
     }
 }
 
@@ -1895,7 +1705,8 @@ impl<Message> canvas::Program<Message> for Trail {
 }
 
 pub fn hatched_picture(width: u32, height: u32, dim: impl Fn(f32) -> f32) -> image::Handle {
-    let ground = [theme::GROUND.r * 255.0, theme::GROUND.g * 255.0, theme::GROUND.b * 255.0];
+    let base = theme::ground();
+    let ground = [base.r * 255.0, base.g * 255.0, base.b * 255.0];
     let mut rgba = vec![0u8; (width * height * 4) as usize];
     for y in 0..height {
         let a = dim(y as f32 / (height.max(2) - 1) as f32);
@@ -2389,6 +2200,7 @@ impl<'a, Message: 'a> From<Grown<'a, Message>> for Element<'a, Message> {
 
 pub fn trailing<'a, Message: 'a>(line: Element<'a, Message>, wide: f32, high: f32, under: Color) -> Element<'a, Message> {
     let k = fade();
+    let under = theme::live(under);
     let veil = container(Space::new().width(FADE_TAIL).height(high)).style(move |_: &Theme| {
         let tail = iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2)
             .add_stop(0.0, Color { a: 0.0, ..under })
@@ -2579,7 +2391,9 @@ fn bottom_slice(size: Size, edge: f32, radius: f32, thick: f32, until: f32) -> P
     })
 }
 
-pub struct PlayMark;
+pub struct PlayMark {
+    pub alpha: f32,
+}
 
 impl<Message> canvas::Program<Message> for PlayMark {
     type State = ();
@@ -2593,14 +2407,14 @@ impl<Message> canvas::Program<Message> for PlayMark {
             b.line_to(Point::new(w * 0.22, h));
             b.close();
         });
-        frame.fill(&shade, faded(Color::from_rgba(0.0, 0.0, 0.0, 0.35)));
+        frame.fill(&shade, dim(Color::from_rgba(0.0, 0.0, 0.0, 0.35), self.alpha));
         let mark = Path::new(|b| {
             b.move_to(Point::new(w * 0.2, 0.0));
             b.line_to(Point::new(w, h * 0.5));
             b.line_to(Point::new(w * 0.2, h));
             b.close();
         });
-        frame.fill(&mark, faded(Color { a: 0.92, ..INK }));
+        frame.fill(&mark, dim(Color { a: 0.92, ..INK }, self.alpha));
         vec![frame.into_geometry()]
     }
 }
@@ -2735,10 +2549,34 @@ impl<Message> canvas::Program<Message> for Seek<'_, Message> {
                     None
                 }
             }
+            iced::Event::Mouse(mouse::Event::CursorLeft) if !state.grabbed => {
+                if state.over.take().is_some() {
+                    Some(canvas::Action::request_redraw())
+                } else {
+                    None
+                }
+            }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.grabbed => {
                 state.grabbed = false;
                 let at = state.over.unwrap_or(self.played);
                 Some(canvas::Action::publish((self.on_drop)(at)).and_capture())
+            }
+            iced::Event::Window(iced::window::Event::Unfocused)
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) => {
+                let was_grabbed = state.grabbed;
+                let had_over = state.over.is_some();
+                state.grabbed = false;
+                let at = state.over.take().unwrap_or(self.played);
+                if was_grabbed {
+                    Some(canvas::Action::publish((self.on_drop)(at)))
+                } else if had_over {
+                    Some(canvas::Action::request_redraw())
+                } else {
+                    None
+                }
             }
             _ => None,
         }
@@ -2895,6 +2733,15 @@ impl<Message> canvas::Program<Message> for Speed<'_, Message> {
                 let next = self.stop(self.index() + up.signum());
                 Some(canvas::Action::publish((self.on)(next)).and_capture())
             }
+            iced::Event::Window(iced::window::Event::Unfocused)
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) if state.grabbed.is_some() => {
+                state.grabbed = None;
+                state.moved = false;
+                Some(canvas::Action::request_redraw())
+            }
             _ => None,
         }
     }
@@ -2991,6 +2838,14 @@ impl<Message> canvas::Program<Message> for Level<'_, Message> {
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.grabbed => {
                 state.grabbed = false;
                 Some(canvas::Action::capture())
+            }
+            iced::Event::Window(iced::window::Event::Unfocused)
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) if state.grabbed => {
+                state.grabbed = false;
+                Some(canvas::Action::request_redraw())
             }
             _ => None,
         }
@@ -3168,7 +3023,7 @@ impl<Message> canvas::Program<Message> for Ring {
             let side = bounds.width.min(bounds.height);
             let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
             let ring = Path::circle(centre, (side / 2.0 - 2.0).max(1.0));
-            frame.stroke(&ring, Stroke::default().with_width(2.0).with_color(faded(Color { a: 0.55 * self.alpha, ..theme::accent() })));
+            frame.stroke(&ring, Stroke::default().with_width(2.0).with_color(Color { a: 0.55 * self.alpha, ..theme::accent() }));
         }
         vec![frame.into_geometry()]
     }
@@ -3210,7 +3065,7 @@ impl<Message> canvas::Program<Message> for Cross {
         let mut frame = Frame::new(renderer, bounds.size());
         let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
         let r = bounds.width.min(bounds.height) * 0.19;
-        let stroke = Stroke::default().with_width(1.6).with_color(faded(self.colour)).with_line_cap(canvas::LineCap::Round);
+        let stroke = Stroke::default().with_width(1.6).with_color(self.colour).with_line_cap(canvas::LineCap::Round);
         frame.stroke(&Path::line(Point::new(c.x - r, c.y - r), Point::new(c.x + r, c.y + r)), stroke);
         frame.stroke(&Path::line(Point::new(c.x + r, c.y - r), Point::new(c.x - r, c.y + r)), stroke);
         vec![frame.into_geometry()]
@@ -3311,6 +3166,17 @@ impl<Message> canvas::Program<Message> for Steps<'_, Message> {
                 match &self.release {
                     Some(release) => Some(canvas::Action::publish(release()).and_capture()),
                     None => Some(canvas::Action::capture()),
+                }
+            }
+            iced::Event::Window(iced::window::Event::Unfocused)
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) if state.grabbed => {
+                state.grabbed = false;
+                match &self.release {
+                    Some(release) => Some(canvas::Action::publish(release())),
+                    None => Some(canvas::Action::request_redraw()),
                 }
             }
             _ => None,
@@ -3773,8 +3639,13 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Drifting<'_, 
         let Some(inner) = layout.children().next() else {
             return;
         };
-        if matches!(event, iced::Event::Window(iced::window::Event::RedrawRequested(_))) && inner.bounds().width > layout.bounds().width {
-            shell.request_redraw();
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
+            if inner.bounds().width > layout.bounds().width && layout.bounds().intersects(viewport) {
+                match drift_dwell_remaining(self.since.elapsed().as_secs_f32()) {
+                    Some(wait) => shell.request_redraw_at(*now + std::time::Duration::from_secs_f32(wait.max(0.016))),
+                    None => shell.request_redraw(),
+                }
+            }
         }
         self.content.as_widget_mut().update(tree, event, inner, cursor, renderer, clipboard, shell, viewport);
     }
@@ -3812,6 +3683,20 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Drifting<'_, 
 impl<'a, Message: 'a> From<Drifting<'a, Message>> for Element<'a, Message> {
     fn from(drifting: Drifting<'a, Message>) -> Element<'a, Message> {
         Element::new(drifting)
+    }
+}
+
+fn drift_dwell_remaining(elapsed: f32) -> Option<f32> {
+    let wait = 1.4;
+    let travel = 2.6;
+    let span = 2.0 * (wait + travel);
+    let at = elapsed % span;
+    if at < wait {
+        Some(wait - at)
+    } else if at >= wait + travel && at < span - travel {
+        Some((span - travel) - at)
+    } else {
+        None
     }
 }
 
@@ -4024,7 +3909,11 @@ impl Default for Turned {
 impl<Message> canvas::Program<Message> for Turning {
     type State = Turned;
 
-    fn update(&self, state: &mut Turned, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Message>> {
+    fn update(&self, state: &mut Turned, event: &iced::Event, bounds: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        if self.alpha <= 0.001 || bounds.width <= 0.0 || bounds.height <= 0.0 {
+            state.born = None;
+            return None;
+        }
         let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
             return None;
         };
@@ -4169,6 +4058,17 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Grab<'_, Mess
                     hidden = true;
                 }
             }
+            iced::Event::Window(iced::window::Event::Unfocused)
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) if held.from.is_some() || held.dragging => {
+                let was = held.dragging;
+                *held = Held::default();
+                if was {
+                    shell.publish((self.on_drop)(0.0));
+                }
+            }
             _ => {}
         }
         let cursor = if hidden { mouse::Cursor::Unavailable } else { cursor };
@@ -4291,9 +4191,32 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Scaled<'_, Me
         };
         let origin = layout.bounds().position();
         let cursor = self.inward(origin, cursor);
+        let scale_pt = |position: Point| {
+            Point::new(
+                origin.x + (position.x - origin.x) / self.factor,
+                origin.y + (position.y - origin.y) / self.factor,
+            )
+        };
         let event = match event {
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                iced::Event::Mouse(mouse::Event::CursorMoved { position: Point::new(origin.x + (position.x - origin.x) / self.factor, origin.y + (position.y - origin.y) / self.factor) })
+                iced::Event::Mouse(mouse::Event::CursorMoved { position: scale_pt(*position) })
+            }
+            iced::Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x, y } }) => {
+                iced::Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Pixels { x: x / self.factor, y: y / self.factor },
+                })
+            }
+            iced::Event::Touch(iced::touch::Event::FingerPressed { id, position }) => {
+                iced::Event::Touch(iced::touch::Event::FingerPressed { id: *id, position: scale_pt(*position) })
+            }
+            iced::Event::Touch(iced::touch::Event::FingerMoved { id, position }) => {
+                iced::Event::Touch(iced::touch::Event::FingerMoved { id: *id, position: scale_pt(*position) })
+            }
+            iced::Event::Touch(iced::touch::Event::FingerLifted { id, position }) => {
+                iced::Event::Touch(iced::touch::Event::FingerLifted { id: *id, position: scale_pt(*position) })
+            }
+            iced::Event::Touch(iced::touch::Event::FingerLost { id, position }) => {
+                iced::Event::Touch(iced::touch::Event::FingerLost { id: *id, position: scale_pt(*position) })
             }
             other => other.clone(),
         };
@@ -4374,8 +4297,28 @@ impl<Message> iced::advanced::Overlay<Message, Theme, Renderer> for ScaledOverla
 
     fn update(&mut self, event: &iced::Event, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, renderer: &Renderer, clipboard: &mut dyn iced::advanced::Clipboard, shell: &mut iced::advanced::Shell<'_, Message>) {
         if let Some(inner) = layout.children().next() {
+            let scale_pt = |position: Point| Point::new(position.x / self.factor, position.y / self.factor);
             let event = match event {
-                iced::Event::Mouse(mouse::Event::CursorMoved { position }) => iced::Event::Mouse(mouse::Event::CursorMoved { position: Point::new(position.x / self.factor, position.y / self.factor) }),
+                iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    iced::Event::Mouse(mouse::Event::CursorMoved { position: scale_pt(*position) })
+                }
+                iced::Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x, y } }) => {
+                    iced::Event::Mouse(mouse::Event::WheelScrolled {
+                        delta: mouse::ScrollDelta::Pixels { x: x / self.factor, y: y / self.factor },
+                    })
+                }
+                iced::Event::Touch(iced::touch::Event::FingerPressed { id, position }) => {
+                    iced::Event::Touch(iced::touch::Event::FingerPressed { id: *id, position: scale_pt(*position) })
+                }
+                iced::Event::Touch(iced::touch::Event::FingerMoved { id, position }) => {
+                    iced::Event::Touch(iced::touch::Event::FingerMoved { id: *id, position: scale_pt(*position) })
+                }
+                iced::Event::Touch(iced::touch::Event::FingerLifted { id, position }) => {
+                    iced::Event::Touch(iced::touch::Event::FingerLifted { id: *id, position: scale_pt(*position) })
+                }
+                iced::Event::Touch(iced::touch::Event::FingerLost { id, position }) => {
+                    iced::Event::Touch(iced::touch::Event::FingerLost { id: *id, position: scale_pt(*position) })
+                }
                 other => other.clone(),
             };
             self.content.as_overlay_mut().update(&event, inner, cursor * iced::Transformation::scale(self.factor).inverse(), renderer, clipboard, shell);
@@ -4485,85 +4428,6 @@ pub fn top_faded<'a, Message: 'a>(at: f32, full: f32, reach: f32, place: impl Fn
     strips.into()
 }
 
-thread_local! { static NOTED: std::cell::RefCell<std::collections::HashMap<u64, Rectangle>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
-
-pub fn forget_noted() {
-    NOTED.with(|noted| noted.borrow_mut().clear());
-}
-
-pub fn noted_place(key: u64) -> Option<Rectangle> {
-    NOTED.with(|noted| noted.borrow().get(&key).copied())
-}
-
-pub fn noted<'a, Message: 'a>(key: u64, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    Element::new(Noted { key, content: content.into() })
-}
-
-struct Noted<'a, Message> {
-    key: u64,
-    content: Element<'a, Message>,
-}
-
-impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Noted<'_, Message> {
-    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
-        vec![iced::advanced::widget::Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(&mut self, tree: &mut iced::advanced::widget::Tree, renderer: &Renderer, limits: &iced::advanced::layout::Limits) -> iced::advanced::layout::Node {
-        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(&mut self, tree: &mut iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, renderer: &Renderer, operation: &mut dyn iced::advanced::widget::Operation) {
-        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        event: &iced::Event,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn iced::advanced::Clipboard,
-        shell: &mut iced::advanced::Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
-    }
-
-    fn mouse_interaction(&self, tree: &iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
-    }
-
-    fn draw(&self, tree: &iced::advanced::widget::Tree, renderer: &mut Renderer, theme: &Theme, style: &iced::advanced::renderer::Style, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
-        NOTED.with(|noted| noted.borrow_mut().insert(self.key, layout.bounds()));
-        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: iced::Vector,
-    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
-    }
-}
-
 pub fn band<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, from: f32, to: f32) -> Element<'a, Message> {
     Element::new(Band { content: content.into(), from, tall: (to - from).max(0.0) })
 }
@@ -4620,182 +4484,6 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Band<'_, Mess
     }
 }
 
-pub struct Glass<'a, Message> {
-    content: Element<'a, Message>,
-    picture: Option<image::Handle>,
-    window: Size,
-    tint: Color,
-    edge: Color,
-    radius: f32,
-    alpha: f32,
-    depth: f32,
-}
-
-pub fn glass<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: Option<image::Handle>, window: Size) -> Element<'a, Message> {
-    glass_of(content, picture, window, 0.74)
-}
-
-pub fn glass_deep<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: Option<image::Handle>, window: Size) -> Element<'a, Message> {
-    glass_of(content, picture, window, 0.86)
-}
-
-pub fn glass_clear<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let alpha = fade();
-    container(content).style(move |_| container::Style {
-        background: Some(iced::Background::Color(Color::from_rgba(0.045, 0.040, 0.043, alpha))),
-        border: iced::Border { radius: 18.0.into(), ..iced::Border::default() },
-        shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.2 * alpha), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
-        ..container::Style::default()
-    }).into()
-}
-
-pub fn glass_dense<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: Option<image::Handle>, window: Size) -> Element<'a, Message> {
-    glass_of(content, picture, window, 0.93)
-}
-
-fn glass_of<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: Option<image::Handle>, window: Size, depth: f32) -> Element<'a, Message> {
-    let depth = if picture.is_some() { depth } else { 0.95 };
-    let alpha = fade();
-    Element::new(Glass {
-        content: content.into(),
-        picture,
-        window,
-        tint: Color::from_rgba(0.048, 0.042, 0.045, depth * alpha),
-        edge: Color::TRANSPARENT,
-        radius: 18.0,
-        alpha,
-        depth,
-    })
-}
-
-pub fn glass_piece(pixels: &[u8], wide: u32, high: u32, bounds: Rectangle, window: Size, radius: f32, tint: [f32; 3], depth: f32) -> Option<(u32, u32, Vec<u8>)> {
-    if wide == 0 || high == 0 || pixels.len() < (wide as usize) * (high as usize) * 4 || bounds.width < 1.0 || bounds.height < 1.0 {
-        return None;
-    }
-    let out_wide = (bounds.width.round() as u32).clamp(1, 4096);
-    let out_high = (bounds.height.round() as u32).clamp(1, 4096);
-    let cover = glass_cover(Size::new(wide as f32, high as f32), window);
-    let r = radius.min(bounds.width / 2.0).min(bounds.height / 2.0).max(0.0);
-    let along = |count: u32, length: f32, start: f32, origin: f32, span: f32, size: u32| -> Vec<(usize, usize, f32, f32)> {
-        (0..count)
-            .map(|at| {
-                let local = (at as f32 + 0.5) * length / count as f32;
-                let source = ((start + local - origin) / span.max(1.0) * size as f32 - 0.5).clamp(0.0, size as f32 - 1.0);
-                let low = source.floor() as usize;
-                (low, (low + 1).min(size as usize - 1), source - low as f32, local.min(length - local))
-            })
-            .collect()
-    };
-    let columns = along(out_wide, bounds.width, bounds.x, cover.x, cover.width, wide);
-    let rows = along(out_high, bounds.height, bounds.y, cover.y, cover.height, high);
-    let mut out = Vec::with_capacity(out_wide as usize * out_high as usize * 4);
-    let line = wide as usize * 4;
-    for (top, bottom, down, near_y) in &rows {
-        for (left, right, across, near_x) in &columns {
-            for channel in 0..3 {
-                let a = pixels[top * line + left * 4 + channel] as f32;
-                let b = pixels[top * line + right * 4 + channel] as f32;
-                let c = pixels[bottom * line + left * 4 + channel] as f32;
-                let d = pixels[bottom * line + right * 4 + channel] as f32;
-                let upper = a + (b - a) * across;
-                let lower = c + (d - c) * across;
-                let seen = upper + (lower - upper) * down;
-                out.push((seen * (1.0 - depth) + tint[channel] * 255.0 * depth).round().clamp(0.0, 255.0) as u8);
-            }
-            let distance = if *near_x < r && *near_y < r {
-                r - (r - near_x).hypot(r - near_y)
-            } else {
-                near_x.min(*near_y)
-            };
-            let inside = (distance + 0.5).clamp(0.0, 1.0);
-            out.push((inside * 255.0).round() as u8);
-        }
-    }
-    Some((out_wide, out_high, out))
-}
-
-type GlassCut = (iced::advanced::image::Id, [i32; 11]);
-
-fn glass_cut(picture: &image::Handle, bounds: Rectangle, window: Size, radius: f32, tint: [f32; 3], depth: f32) -> Option<image::Handle> {
-    static KEPT: std::sync::Mutex<Vec<(GlassCut, image::Handle)>> = std::sync::Mutex::new(Vec::new());
-    let half = |value: f32| (value * 2.0).round() as i32;
-    let key: GlassCut = (picture.id(), [half(bounds.x), half(bounds.y), half(bounds.width), half(bounds.height), half(window.width), half(window.height), half(radius), half(tint[0] * 500.0), half(tint[1] * 500.0), half(tint[2] * 500.0), half(depth * 500.0)]);
-    let mut kept = KEPT.lock().ok()?;
-    if let Some((_, made)) = kept.iter().find(|(other, _)| *other == key) {
-        return Some(made.clone());
-    }
-    let image::Handle::Rgba { width, height, pixels, .. } = picture else {
-        return None;
-    };
-    let (wide, high, cut) = glass_piece(pixels, *width, *height, bounds, window, radius, tint, depth)?;
-    let made = image::Handle::from_rgba(wide, high, cut);
-    if kept.len() >= 24 {
-        kept.remove(0);
-    }
-    kept.push((key, made.clone()));
-    Some(made)
-}
-
-pub fn glass_cover(picture: Size, window: Size) -> Rectangle {
-    let scale = (window.width / picture.width.max(1.0)).max(window.height / picture.height.max(1.0));
-    let size = Size::new(picture.width * scale, picture.height * scale);
-    Rectangle::new(Point::new((window.width - size.width) / 2.0, (window.height - size.height) / 2.0), size)
-}
-
-impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Glass<'_, Message> {
-    fn tag(&self) -> iced::advanced::widget::tree::Tag { self.content.as_widget().tag() }
-    fn state(&self) -> iced::advanced::widget::tree::State { self.content.as_widget().state() }
-    fn children(&self) -> Vec<iced::advanced::widget::Tree> { self.content.as_widget().children() }
-    fn diff(&self, tree: &mut iced::advanced::widget::Tree) { self.content.as_widget().diff(tree); }
-    fn size(&self) -> Size<Length> { self.content.as_widget().size() }
-
-    fn layout(&mut self, tree: &mut iced::advanced::widget::Tree, renderer: &Renderer, limits: &iced::advanced::layout::Limits) -> iced::advanced::layout::Node {
-        self.content.as_widget_mut().layout(tree, renderer, limits)
-    }
-
-    fn operate(&mut self, tree: &mut iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, renderer: &Renderer, operation: &mut dyn iced::advanced::widget::Operation) {
-        self.content.as_widget_mut().operate(tree, layout, renderer, operation);
-    }
-
-    fn update(&mut self, tree: &mut iced::advanced::widget::Tree, event: &iced::Event, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, renderer: &Renderer, clipboard: &mut dyn iced::advanced::Clipboard, shell: &mut iced::advanced::Shell<'_, Message>, viewport: &Rectangle) {
-        self.content.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
-    }
-
-    fn mouse_interaction(&self, tree: &iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(tree, layout, cursor, viewport, renderer)
-    }
-
-    fn draw(&self, tree: &iced::advanced::widget::Tree, renderer: &mut Renderer, theme: &Theme, style: &iced::advanced::renderer::Style, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
-        use iced::advanced::image::Renderer as _;
-        use iced::advanced::Renderer as _;
-        let bounds = layout.bounds();
-        let baked = self.picture.as_ref().and_then(|picture| glass_cut(picture, bounds, self.window, self.radius, [self.tint.r, self.tint.g, self.tint.b], self.depth.clamp(0.0, 1.0)));
-        let fill = if baked.is_some() { Color::TRANSPARENT } else { self.tint };
-        if let Some(piece) = baked {
-            renderer.with_layer(bounds, |renderer| {
-                renderer.draw_image(
-                    iced::advanced::image::Image { handle: piece, filter_method: image::FilterMethod::Linear, rotation: iced::Radians(0.0), border_radius: 0.0.into(), opacity: self.alpha, snap: true },
-                    bounds,
-                    bounds,
-                );
-            });
-        }
-        renderer.with_layer(bounds, |renderer| {
-            if fill.a > 0.0 || self.edge.a > 0.0 {
-                renderer.fill_quad(
-                    iced::advanced::renderer::Quad { bounds, border: theme::edge(self.edge, 1.0, self.radius), ..iced::advanced::renderer::Quad::default() },
-                    fill,
-                );
-            }
-            self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
-        });
-    }
-
-    fn overlay<'b>(&'b mut self, tree: &'b mut iced::advanced::widget::Tree, layout: iced::advanced::Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: iced::Vector) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)
-    }
-}
-
 pub struct Dashes {
     pub radius: f32,
     pub colour: Color,
@@ -4818,7 +4506,10 @@ pub(crate) fn dash_period(around: f32) -> f32 {
 impl<Message> canvas::Program<Message> for Dashes {
     type State = March;
 
-    fn update(&self, state: &mut March, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Message>> {
+    fn update(&self, state: &mut March, event: &iced::Event, bounds: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        if self.colour.a <= 0.001 || bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return None;
+        }
         if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
             let since = *state.since.get_or_insert(*now);
             state.shift = now.saturating_duration_since(since).as_secs_f32() * MARCH_SPEED;
@@ -4998,16 +4689,6 @@ pub fn rise<'a, Message: 'a>(colour: Color, high: f32) -> Element<'a, Message> {
 
 pub fn dashed<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, radius: f32, colour: Color) -> Element<'a, Message> {
     iced::widget::stack![content.into(), Canvas::new(Dashes { radius, colour: faded(colour) }).width(Length::Fill).height(Length::Fill)].into()
-}
-
-pub fn glass_warm<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, picture: Option<image::Handle>, window: Size) -> Element<'a, Message> {
-    let alpha = fade();
-    let tint = theme::mix_color(
-        Color::from_rgba(0.16, 0.04, 0.055, 0.86 * alpha),
-        Color::from_rgba(0.04, 0.14, 0.17, 0.86 * alpha),
-        theme::winter_t(),
-    );
-    Element::new(Glass { content: content.into(), picture, window, tint, edge: theme::accent_alpha(0.45 * alpha), radius: 18.0, alpha, depth: 0.86 })
 }
 
 pub const RESIZE: f32 = 0.28;
@@ -5536,6 +5217,7 @@ pub fn veiled_across<'a, M: 'a>(handle: iced::widget::image::Handle, radius: f32
 // second bitmap on the UI thread whenever a player cover arrives.
 fn tinted_cover<'a, M: 'a>(handle: image::Handle, radius: f32, tone: Color, stops: (f32, f32, f32), mid_at: f32, across: bool) -> Element<'a, M> {
     let k = fade();
+    let tone = theme::live(tone);
     let angle = if across { std::f32::consts::FRAC_PI_2 } else { std::f32::consts::PI };
     let (first, middle, last) = stops;
     let veil = iced::Background::Gradient(iced::Gradient::Linear(
@@ -5734,355 +5416,6 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Lift<'_, Mess
     }
 }
 
-pub struct Inert<'a, Message> {
-    content: Element<'a, Message>,
-    still: bool,
-}
-
-pub fn inert<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, still: bool) -> Element<'a, Message> {
-    Element::new(Inert { content: content.into(), still })
-}
-
-impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Inert<'_, Message> {
-    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
-        vec![iced::advanced::widget::Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(&mut self, tree: &mut iced::advanced::widget::Tree, renderer: &Renderer, limits: &iced::advanced::layout::Limits) -> iced::advanced::layout::Node {
-        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(&mut self, tree: &mut iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, renderer: &Renderer, operation: &mut dyn iced::advanced::widget::Operation) {
-        if !self.still {
-            self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
-        }
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        event: &iced::Event,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn iced::advanced::Clipboard,
-        shell: &mut iced::advanced::Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        if !self.still || matches!(event, iced::Event::Window(_)) {
-            let cursor = if self.still { mouse::Cursor::Unavailable } else { cursor };
-            self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
-        }
-    }
-
-    fn mouse_interaction(&self, tree: &iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
-        if self.still {
-            return mouse::Interaction::None;
-        }
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
-    }
-
-    fn draw(
-        &self,
-        tree: &iced::advanced::widget::Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &iced::advanced::renderer::Style,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let cursor = if self.still { mouse::Cursor::Unavailable } else { cursor };
-        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: iced::Vector,
-    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
-        if self.still {
-            return None;
-        }
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
-    }
-}
-
-pub struct Under<'a, Message> {
-    anchor: Element<'a, Message>,
-    sheet: Option<Element<'a, Message>>,
-    gap: f32,
-    lean: Lean,
-    dismiss: Option<Message>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Lean {
-    Left(f32),
-    Right,
-}
-
-pub fn under<'a, Message: Clone + 'a>(anchor: impl Into<Element<'a, Message>>, sheet: Option<Element<'a, Message>>, dismiss: Message) -> Element<'a, Message> {
-    Element::new(Under { anchor: anchor.into(), sheet, gap: 6.0, lean: Lean::Left(0.0), dismiss: Some(dismiss) })
-}
-
-pub fn under_leaning<'a, Message: Clone + 'a>(anchor: impl Into<Element<'a, Message>>, sheet: Option<Element<'a, Message>>, dismiss: Message, lean: Lean, gap: f32) -> Element<'a, Message> {
-    Element::new(Under { anchor: anchor.into(), sheet, gap, lean, dismiss: Some(dismiss) })
-}
-
-pub fn under_staying<'a, Message: Clone + 'a>(anchor: impl Into<Element<'a, Message>>, sheet: Option<Element<'a, Message>>, lean: Lean, gap: f32) -> Element<'a, Message> {
-    Element::new(Under { anchor: anchor.into(), sheet, gap, lean, dismiss: None })
-}
-
-const UNDER_EDGE: f32 = 8.0;
-const DROP_TIME: f32 = 0.18;
-
-#[derive(Debug, Default)]
-struct Dropping {
-    since: Option<std::time::Instant>,
-    shown: Option<f32>,
-    was_shut: bool,
-}
-
-impl Dropping {
-    fn eased(&self) -> f32 {
-        let x = self.shown.unwrap_or(1.0).clamp(0.0, 1.0);
-        1.0 - (1.0 - x).powi(3)
-    }
-}
-
-pub(crate) fn under_place(anchor: Rectangle, sheet: Size, window: Size, gap: f32, lean: Lean) -> Point {
-    let from = match lean {
-        Lean::Left(shift) => anchor.x + shift,
-        Lean::Right => anchor.x + anchor.width - sheet.width,
-    };
-    let x = from.min(window.width - sheet.width - UNDER_EDGE).max(UNDER_EDGE);
-    let below = anchor.y + anchor.height + gap;
-    let y = if below + sheet.height <= window.height - UNDER_EDGE { below } else { (anchor.y - gap - sheet.height).max(UNDER_EDGE) };
-    Point::new(x, y)
-}
-
-impl<Message: Clone> iced::advanced::Widget<Message, Theme, Renderer> for Under<'_, Message> {
-    fn tag(&self) -> iced::advanced::widget::tree::Tag {
-        iced::advanced::widget::tree::Tag::of::<Dropping>()
-    }
-
-    fn state(&self) -> iced::advanced::widget::tree::State {
-        iced::advanced::widget::tree::State::new(Dropping::default())
-    }
-
-    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
-        vec![iced::advanced::widget::Tree::new(&self.anchor), self.sheet.as_ref().map_or_else(iced::advanced::widget::Tree::empty, iced::advanced::widget::Tree::new)]
-    }
-
-    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
-        if tree.children.len() != 2 {
-            tree.children = self.children();
-            return;
-        }
-        tree.children[0].diff(&self.anchor);
-        match &self.sheet {
-            Some(sheet) => tree.children[1].diff(sheet),
-            None => tree.children[1] = iced::advanced::widget::Tree::empty(),
-        }
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.anchor.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.anchor.as_widget().size_hint()
-    }
-
-    fn layout(&mut self, tree: &mut iced::advanced::widget::Tree, renderer: &Renderer, limits: &iced::advanced::layout::Limits) -> iced::advanced::layout::Node {
-        self.anchor.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(&mut self, tree: &mut iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, renderer: &Renderer, operation: &mut dyn iced::advanced::widget::Operation) {
-        self.anchor.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        event: &iced::Event,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn iced::advanced::Clipboard,
-        shell: &mut iced::advanced::Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        self.anchor.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
-    }
-
-    fn mouse_interaction(&self, tree: &iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
-        self.anchor.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
-    }
-
-    fn draw(
-        &self,
-        tree: &iced::advanced::widget::Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &iced::advanced::renderer::Style,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.anchor.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: iced::Vector,
-    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
-        let iced::advanced::widget::Tree { state, children, .. } = tree;
-        let dropping = state.downcast_mut::<Dropping>();
-        let (first, second) = children.split_at_mut(1);
-        match self.sheet.as_mut() {
-            Some(sheet) => Some(iced::advanced::overlay::Element::new(Box::new(UnderSheet { sheet, tree: &mut second[0], dropping, anchor: layout.bounds() + translation, gap: self.gap, lean: self.lean, dismiss: self.dismiss.clone() }))),
-            None => {
-                *dropping = Dropping { was_shut: true, ..Dropping::default() };
-                self.anchor.as_widget_mut().overlay(&mut first[0], layout, renderer, viewport, translation)
-            }
-        }
-    }
-}
-
-struct UnderSheet<'a, 'b, Message> {
-    sheet: &'b mut Element<'a, Message>,
-    tree: &'b mut iced::advanced::widget::Tree,
-    dropping: &'b mut Dropping,
-    anchor: Rectangle,
-    gap: f32,
-    lean: Lean,
-    dismiss: Option<Message>,
-}
-
-impl<Message: Clone> iced::advanced::Overlay<Message, Theme, Renderer> for UnderSheet<'_, '_, Message> {
-    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> iced::advanced::layout::Node {
-        let limits = iced::advanced::layout::Limits::new(Size::ZERO, Size::new((bounds.width - 2.0 * UNDER_EDGE).max(0.0), (bounds.height - 2.0 * UNDER_EDGE).max(0.0)));
-        let node = self.sheet.as_widget_mut().layout(self.tree, renderer, &limits);
-        let at = under_place(self.anchor, node.size(), bounds, self.gap, self.lean);
-        node.move_to(at)
-    }
-
-    fn draw(&self, renderer: &mut Renderer, theme: &Theme, style: &iced::advanced::renderer::Style, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor) {
-        use iced::advanced::Renderer as _;
-        let eased = self.dropping.eased();
-        if eased >= 0.999 {
-            self.sheet.as_widget().draw(self.tree, renderer, theme, style, layout, cursor, &layout.bounds());
-            return;
-        }
-        let bounds = layout.bounds();
-        self.sheet.as_widget().draw(self.tree, renderer, theme, style, layout, cursor, &bounds);
-        renderer.with_layer(bounds, |renderer| {
-            renderer.fill_quad(iced::advanced::renderer::Quad { bounds, border: iced::Border { radius: 14.0.into(), ..iced::Border::default() }, ..iced::advanced::renderer::Quad::default() }, Color { a: 1.0 - eased, ..theme::GROUND });
-        });
-    }
-
-    fn operate(&mut self, layout: iced::advanced::Layout<'_>, renderer: &Renderer, operation: &mut dyn iced::advanced::widget::Operation) {
-        self.sheet.as_widget_mut().operate(self.tree, layout, renderer, operation);
-    }
-
-    fn update(&mut self, event: &iced::Event, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, renderer: &Renderer, clipboard: &mut dyn iced::advanced::Clipboard, shell: &mut iced::advanced::Shell<'_, Message>) {
-        if let (true, iced::Event::Window(iced::window::Event::RedrawRequested(now))) = (self.dropping.was_shut, event) {
-            let since = *self.dropping.since.get_or_insert(*now);
-            let shown = (now.saturating_duration_since(since).as_secs_f32() / DROP_TIME).min(1.0);
-            self.dropping.shown = Some(shown);
-            if shown < 1.0 {
-                shell.request_redraw();
-            }
-        }
-        let viewport = layout.bounds();
-        self.sheet.as_widget_mut().update(self.tree, event, layout, cursor, renderer, clipboard, shell, &viewport);
-        if let iced::Event::Mouse(mouse::Event::ButtonPressed(_)) = event {
-            if cursor.is_over(viewport) {
-                shell.capture_event();
-            } else if let Some(dismiss) = self.dismiss.clone().filter(|_| !cursor.is_over(self.anchor)) {
-                shell.publish(dismiss);
-                shell.capture_event();
-            }
-        }
-    }
-
-    fn mouse_interaction(&self, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, renderer: &Renderer) -> mouse::Interaction {
-        let inside = self.sheet.as_widget().mouse_interaction(self.tree, layout, cursor, &layout.bounds(), renderer);
-        if inside == mouse::Interaction::None && cursor.is_over(layout.bounds()) { mouse::Interaction::Idle } else { inside }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Glow {
-    pub radius: f32,
-    pub edge: Color,
-    pub wash: Color,
-    pub shadow: Color,
-    pub scale: f32,
-}
-
-impl Glow {
-    pub fn card(radius: f32) -> Glow {
-        Glow { radius, edge: Color::from_rgba(1.0, 1.0, 1.0, 0.08), wash: Color::TRANSPARENT, shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.45), scale: 1.0 }
-    }
-
-    pub fn row(radius: f32) -> Glow {
-        Glow { radius, edge: Color::TRANSPARENT, wash: Color::from_rgba(1.0, 1.0, 1.0, 0.035), shadow: Color::TRANSPARENT, scale: 1.0 }
-    }
-
-    pub fn tile(radius: f32) -> Glow {
-        Glow { radius, edge: Color::from_rgba(1.0, 1.0, 1.0, 0.06), wash: Color::from_rgba(1.0, 1.0, 1.0, 0.025), shadow: Color::TRANSPARENT, scale: 1.0 }
-    }
-
-    pub fn edge(mut self, colour: Color) -> Glow {
-        self.edge = colour;
-        self
-    }
-
-    pub fn shadow(mut self, colour: Color) -> Glow {
-        self.shadow = colour;
-        self
-    }
-
-    pub fn scale(mut self, scale: f32) -> Glow {
-        self.scale = scale.max(1.0);
-        self
-    }
-}
-
-pub fn calm(style: impl Fn(&Theme, button::Status) -> button::Style + 'static) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme, status| match status {
-        button::Status::Hovered | button::Status::Pressed => style(theme, button::Status::Active),
-        other => style(theme, other),
-    }
-}
-
-pub struct Hover<'a, Message> {
-    content: Element<'a, Message>,
-    glow: Glow,
-}
-
 pub const CLOSE_SIDE: f32 = 34.0;
 
 fn close_style(radius: iced::border::Radius) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -6132,187 +5465,6 @@ pub fn grade_tile<'a, Message: 'a>(letter: &str, side: f32) -> Element<'a, Messa
         .into()
 }
 
-pub fn tip<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, words: String) -> Element<'a, Message> {
-    crate::tip::Tip::new(content, words).into()
-}
-
-pub fn first_sentence(words: &str) -> (&str, Option<&str>) {
-    let dot = words.find(". ");
-    let nl = words.find('\n');
-    match (dot, nl) {
-        (Some(d), Some(n)) if n < d => (words[..n].trim(), Some(words[n + 1..].trim()).filter(|s| !s.is_empty())),
-        (None, Some(n)) => (words[..n].trim(), Some(words[n + 1..].trim()).filter(|s| !s.is_empty())),
-        (Some(at), _) => (&words[..=at], Some(words[at + 2..].trim()).filter(|s| !s.is_empty())),
-        (None, None) => (words, None),
-    }
-}
-
-pub fn explained<'a, Message: 'a>(words: String, side: f32) -> Element<'a, Message> {
-    let mark = container(crate::glyphs::glyph(crate::glyphs::Icon::Help, side, faded(theme::FAINT))).padding(2);
-    let (lead, rest) = first_sentence(&words);
-    let tip = crate::tip::Tip::new(mark, lead);
-    match rest {
-        Some(rest) => tip.under(rest).into(),
-        None => tip.into(),
-    }
-}
-
-pub fn told<'a, Message: 'a>(title: impl Into<Element<'a, Message>>, words: String, side: f32) -> Element<'a, Message> {
-    row![title.into(), explained(words, side)].spacing(6).align_y(iced::Center).into()
-}
-
-pub fn hover<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, glow: Glow) -> Element<'a, Message> {
-    let k = fade();
-    let dim = |colour: Color| Color { a: colour.a * k, ..colour };
-    Element::new(Hover { content: content.into(), glow: Glow { edge: theme::outline(dim(glow.edge)), wash: dim(glow.wash), shadow: dim(glow.shadow), ..glow } })
-}
-
-#[derive(Debug, Default)]
-struct HoverState {
-    over: bool,
-    lit: f32,
-    last: Option<std::time::Instant>,
-}
-
-impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Hover<'_, Message> {
-    fn tag(&self) -> iced::advanced::widget::tree::Tag {
-        iced::advanced::widget::tree::Tag::of::<HoverState>()
-    }
-
-    fn state(&self) -> iced::advanced::widget::tree::State {
-        iced::advanced::widget::tree::State::new(HoverState::default())
-    }
-
-    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
-        vec![iced::advanced::widget::Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(&mut self, tree: &mut iced::advanced::widget::Tree, renderer: &Renderer, limits: &iced::advanced::layout::Limits) -> iced::advanced::layout::Node {
-        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(&mut self, tree: &mut iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, renderer: &Renderer, operation: &mut dyn iced::advanced::widget::Operation) {
-        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        event: &iced::Event,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn iced::advanced::Clipboard,
-        shell: &mut iced::advanced::Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
-        if let iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
-            if let Some(at) = cursor.position_over(layout.bounds()) {
-                PRESSED.with(|pressed| pressed.set(Some((layout.bounds(), at))));
-            }
-        }
-        let state = tree.state.downcast_mut::<HoverState>();
-        match event {
-            iced::Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft | mouse::Event::WheelScrolled { .. }) => {
-                let over = matches!(event, iced::Event::Mouse(mouse::Event::CursorLeft)).then_some(false).unwrap_or_else(|| cursor.is_over(layout.bounds()));
-                if over != state.over {
-                    state.over = over;
-                    state.last = None;
-                    shell.request_redraw();
-                }
-            }
-            iced::Event::Window(iced::window::Event::RedrawRequested(now)) => {
-                let target = if state.over { 1.0 } else { 0.0 };
-                if (state.lit - target).abs() < 0.003 {
-                    state.lit = target;
-                    state.last = None;
-                } else {
-                    let dt = elapsed(&mut state.last, *now);
-                    state.lit = toward(state.lit, target, crate::motion::RESPONSE, dt);
-                    shell.request_redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn mouse_interaction(&self, tree: &iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
-    }
-
-    fn draw(
-        &self,
-        tree: &iced::advanced::widget::Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &iced::advanced::renderer::Style,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        use iced::advanced::Renderer as _;
-        let lit = tree.state.downcast_ref::<HoverState>().lit;
-        if lit < 0.002 {
-            self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
-            return;
-        }
-        let glow = self.glow;
-        let bounds = layout.bounds();
-        let quad = |border: iced::Border, shadow: iced::Shadow| iced::advanced::renderer::Quad { bounds, border, shadow, snap: true };
-        if glow.shadow.a > 0.0 {
-            renderer.fill_quad(
-                quad(iced::Border { radius: glow.radius.into(), ..iced::Border::default() }, iced::Shadow { color: Color { a: glow.shadow.a * lit, ..glow.shadow }, offset: iced::Vector::new(0.0, 8.0 * lit), blur_radius: 22.0 }),
-                iced::Background::Color(Color::TRANSPARENT),
-            );
-        }
-        if glow.wash.a > 0.0 {
-            renderer.fill_quad(quad(iced::Border { radius: glow.radius.into(), ..iced::Border::default() }, iced::Shadow::default()), iced::Background::Color(Color { a: glow.wash.a * lit, ..glow.wash }));
-        }
-        if glow.scale > 1.0 {
-            let centre = bounds.center();
-            let transformation = iced::Transformation::translate(centre.x, centre.y)
-                * iced::Transformation::scale(1.0 + (glow.scale - 1.0) * lit)
-                * iced::Transformation::translate(-centre.x, -centre.y);
-            renderer.with_transformation(transformation, |renderer| {
-                self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
-            });
-        } else {
-            self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
-        }
-        if glow.edge.a > 0.0 {
-            if let Some(reach) = bounds.expand(2.0).intersection(viewport) {
-                renderer.with_layer(reach, |renderer| {
-                    renderer.fill_quad(quad(iced::Border { color: Color { a: glow.edge.a * lit, ..glow.edge }, width: 1.0, radius: glow.radius.into() }, iced::Shadow::default()), iced::Background::Color(Color::TRANSPARENT));
-                });
-            }
-        }
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: iced::Vector,
-    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Pill {
     pub fill: Color,
@@ -6345,9 +5497,10 @@ struct SlideState {
     now: Option<std::time::Instant>,
 }
 
-fn slots(layout: iced::advanced::Layout<'_>) -> Vec<Rectangle> {
+fn slot(layout: iced::advanced::Layout<'_>, index: usize) -> Option<Rectangle> {
     let origin = layout.bounds().position();
-    layout.children().map(|child| child.bounds()).map(|bounds| Rectangle { x: bounds.x - origin.x, y: bounds.y - origin.y, ..bounds }).collect()
+    let bounds = layout.children().nth(index)?.bounds();
+    Some(Rectangle { x: bounds.x - origin.x, y: bounds.y - origin.y, ..bounds })
 }
 
 fn blend(from: Rectangle, to: Rectangle, k: f32) -> Rectangle {
@@ -6356,9 +5509,14 @@ fn blend(from: Rectangle, to: Rectangle, k: f32) -> Rectangle {
 }
 
 impl SlideState {
-    fn shown(&self, slots: &[Rectangle]) -> Option<Rectangle> {
-        let target = *slots.get(self.to?)?;
-        let from = self.from.unwrap_or(target);
+    fn shown(&self, layout: iced::advanced::Layout<'_>) -> Option<Rectangle> {
+        let target = slot(layout, self.to?)?;
+        let Some(from) = self.from else { return Some(target) };
+        // After wrapping or a resize, don't sweep a highlight through
+        // unrelated controls on the way to a different line.
+        if (from.y - target.y).abs() >= target.height {
+            return Some(target);
+        }
         let spent = self.now.zip(self.started).map_or(SLIDE, |(now, started)| now.saturating_duration_since(started).as_secs_f32());
         let k = (spent / SLIDE).clamp(0.0, 1.0);
         Some(blend(from, target, 1.0 - (1.0 - k).powi(3)))
@@ -6412,19 +5570,22 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Slide<'_, Mes
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
         if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
             let state = tree.state.downcast_mut::<SlideState>();
-            let slots = slots(layout);
             state.now = Some(*now);
             match state.to {
                 None => state.to = Some(self.active),
                 Some(to) if to != self.active => {
-                    state.from = state.shown(&slots);
+                    state.from = state.shown(layout);
                     state.to = Some(self.active);
                     state.started = Some(*now);
                 }
                 _ => {}
             }
-            if state.started.is_some_and(|started| now.saturating_duration_since(started).as_secs_f32() < SLIDE) {
+            if state.started.is_some_and(|started| now.saturating_duration_since(started).as_secs_f32() < SLIDE)
+                && layout.bounds().intersection(viewport).is_some() {
                 shell.request_redraw();
+            } else {
+                state.from = None;
+                state.started = None;
             }
         }
     }
@@ -6445,8 +5606,7 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Slide<'_, Mes
     ) {
         use iced::advanced::Renderer as _;
         let state = tree.state.downcast_ref::<SlideState>();
-        let slots = slots(layout);
-        let shown = state.shown(&slots).or_else(|| slots.get(self.active).copied());
+        let shown = state.shown(layout).or_else(|| slot(layout, self.active));
         if let Some(shown) = shown {
             let origin = layout.bounds().position();
             let mut bounds = Rectangle { x: shown.x + origin.x, y: shown.y + origin.y, ..shown };
@@ -6458,93 +5618,6 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Slide<'_, Mes
                 iced::Background::Color(self.pill.fill),
             );
         }
-        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: iced::Vector,
-    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
-    }
-}
-
-pub struct Tapped<'a, Message> {
-    content: Element<'a, Message>,
-    on_tap: Box<dyn Fn(Point, Option<Rectangle>) -> Message + 'a>,
-}
-
-pub fn tapped<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, on_tap: impl Fn(Point, Option<Rectangle>) -> Message + 'a) -> Element<'a, Message> {
-    Element::new(Tapped { content: content.into(), on_tap: Box::new(on_tap) })
-}
-
-impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Tapped<'_, Message> {
-    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
-        vec![iced::advanced::widget::Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(&mut self, tree: &mut iced::advanced::widget::Tree, renderer: &Renderer, limits: &iced::advanced::layout::Limits) -> iced::advanced::layout::Node {
-        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(&mut self, tree: &mut iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, renderer: &Renderer, operation: &mut dyn iced::advanced::widget::Operation) {
-        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        event: &iced::Event,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn iced::advanced::Clipboard,
-        shell: &mut iced::advanced::Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        let press = matches!(event, iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)));
-        if press {
-            PRESSED.with(|pressed| pressed.set(None));
-        }
-        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
-        if press {
-            if let Some(at) = cursor.position_over(layout.bounds()) {
-                let card = PRESSED.with(|pressed| pressed.take()).map(|(bounds, seen)| Rectangle { x: bounds.x + at.x - seen.x, y: bounds.y + at.y - seen.y, ..bounds });
-                shell.publish((self.on_tap)(at, card));
-            }
-        }
-    }
-
-    fn mouse_interaction(&self, tree: &iced::advanced::widget::Tree, layout: iced::advanced::Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
-    }
-
-    fn draw(
-        &self,
-        tree: &iced::advanced::widget::Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &iced::advanced::renderer::Style,
-        layout: iced::advanced::Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
         self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
     }
 
@@ -6753,7 +5826,7 @@ mod tests {
             let mut messages = Vec::new();
             let mut shell = Shell::new(&mut messages);
             slide.update(tree, &iced::Event::Window(iced::window::Event::RedrawRequested(now)), layout, mouse::Cursor::Unavailable, &renderer, &mut iced::advanced::clipboard::Null, &mut shell, &viewport);
-            tree.state.downcast_ref::<SlideState>().shown(&slots(layout)).unwrap()
+            tree.state.downcast_ref::<SlideState>().shown(layout).unwrap()
         };
         let first = frame(&mut slide, &mut tree, start);
         slide.active = 1;
@@ -6964,94 +6037,6 @@ impl<Message> iced::advanced::Widget<Message, Theme, Renderer> for Flip<'_, Mess
 impl<'a, Message: 'a> From<Flip<'a, Message>> for Element<'a, Message> {
     fn from(flip: Flip<'a, Message>) -> Element<'a, Message> {
         Element::new(flip)
-    }
-}
-
-#[cfg(test)]
-mod glass_tests {
-    use super::*;
-
-    #[cfg(feature = "gpu-tests")]
-    #[test]
-    fn panels_keep_their_fill_at_the_edge_and_draw_coloured_borders() {
-        use iced::Background;
-
-        let fill = Color::from_rgb(0.65, 0.36, 0.25);
-        let gradient = iced::gradient::Linear::new(0.0).add_stop(0.0, fill).add_stop(1.0, fill);
-        let panel = |background, edge| {
-            container(Space::new().width(56).height(48)).style(move |_| container::Style {
-                background: Some(background),
-                border: iced::Border { color: edge, width: 3.0, radius: 12.0.into() },
-                ..container::Style::default()
-            })
-        };
-        let size = Size::new(264.0, 64.0);
-        let white = image::Handle::from_rgba(8, 8, vec![255; 8 * 8 * 4]);
-        let page: Element<'_, ()> = container(iced::widget::row![
-            panel(Background::Color(fill), Color::TRANSPARENT),
-            panel(Background::Gradient(gradient.into()), Color::TRANSPARENT),
-            panel(Background::Color(fill), theme::ACCENT),
-            glass(Space::new().width(56).height(48), Some(white), size),
-        ].spacing(8)).padding(8).style(|_| container::Style {
-            background: Some(Background::Color(theme::GROUND)),
-            ..container::Style::default()
-        }).into();
-        let mut screen = iced_test::Simulator::with_size(crate::settings(), size, page);
-        let directory = tempfile::tempdir().expect("a folder for the panel snapshot");
-        let shot = screen.snapshot(&theme::theme()).expect("a GPU snapshot");
-        let file = crate::gallery::write_snapshot(&shot, &directory.path().join("panels")).expect("the panel snapshot");
-        let picture = ::image::open(file).expect("the panel pixels").to_rgba8();
-        let scale = picture.width() / size.width as u32;
-        let at = |x, y| *picture.get_pixel(x * scale, y * scale);
-        for left in [8, 72, 200] {
-            let centre = at(left + 8, 32);
-            let edge = at(left + 1, 32);
-            assert!(edge.0.into_iter().zip(centre.0).all(|(a, b)| a.abs_diff(b) <= 1), "panel at {left} has a rim: {edge:?} over {centre:?}");
-            assert_ne!(at(left, 8), centre, "panel at {left} lost its rounded corner");
-        }
-        assert_ne!(at(137, 32), at(144, 32), "the coloured border is still visible");
-    }
-
-    #[test]
-    fn the_picture_in_a_glass_panel_is_cut_to_its_rounded_shape_and_taken_from_where_the_panel_stands() {
-        let (wide, high) = (96u32, 60u32);
-        let mut pixels = Vec::with_capacity((wide * high * 4) as usize);
-        for _ in 0..high {
-            for x in 0..wide {
-                pixels.extend_from_slice(if x < wide / 2 { &[200, 20, 20, 255] } else { &[20, 20, 200, 255] });
-            }
-        }
-        let window = Size::new(1280.0, 800.0);
-        let at = |cut: &(u32, u32, Vec<u8>), x: u32, y: u32| -> [u8; 4] {
-            let from = ((y * cut.0 + x) * 4) as usize;
-            [cut.2[from], cut.2[from + 1], cut.2[from + 2], cut.2[from + 3]]
-        };
-        let left = glass_piece(&pixels, wide, high, Rectangle::new(Point::new(40.0, 84.0), Size::new(420.0, 200.0)), window, 18.0, [0.0, 0.0, 0.0], 0.0).unwrap();
-        assert_eq!((left.0, left.1, left.2.len()), (420, 200, 420 * 200 * 4), "one picture point for each point of the panel");
-        for corner in [(0, 0), (419, 0), (0, 199), (419, 199)] {
-            assert_eq!(at(&left, corner.0, corner.1)[3], 0, "the very corner at {corner:?} is outside the rounded shape");
-        }
-        for inside in [(210, 1), (1, 100), (418, 100), (210, 198), (18, 18), (401, 181), (6, 6)] {
-            assert_eq!(at(&left, inside.0, inside.1)[3], 255, "{inside:?} is inside the rounded shape");
-        }
-        let edge = at(&left, 5, 5);
-        assert!(edge[3] > 0 && edge[3] < 255 && edge[0] > 150, "the edge of the corner is soft and keeps its colour: {edge:?}");
-        assert_eq!((at(&left, 4, 4)[3], at(&left, 210, 0)[3], at(&left, 419, 100)[3]), (0, 255, 255), "the straight sides keep their fill and the corners stay rounded");
-        assert!(at(&left, 210, 100)[0] > 150 && at(&left, 210, 100)[2] < 60, "a panel on the left shows the left of the scene");
-        let right = glass_piece(&pixels, wide, high, Rectangle::new(Point::new(820.0, 84.0), Size::new(420.0, 200.0)), window, 18.0, [0.0, 0.0, 0.0], 0.0).unwrap();
-        assert!(at(&right, 210, 100)[2] > 150 && at(&right, 210, 100)[0] < 60, "a panel on the right shows the right of the scene");
-        let across = glass_piece(&pixels, wide, high, Rectangle::new(Point::new(430.0, 84.0), Size::new(420.0, 200.0)), window, 18.0, [0.0, 0.0, 0.0], 0.0).unwrap();
-        assert!(at(&across, 40, 100)[0] > 150 && at(&across, 380, 100)[2] > 150, "a panel over the middle shows both");
-        let small = glass_piece(&pixels, wide, high, Rectangle::new(Point::ORIGIN, Size::new(20.0, 10.0)), window, 18.0, [0.0, 0.0, 0.0], 0.0).unwrap();
-        assert_eq!((small.0, small.1), (20, 10));
-        assert_eq!(at(&small, 10, 5)[3], 255, "a panel smaller than its rounding still has a middle");
-        assert!(glass_piece(&pixels, wide, high, Rectangle::new(Point::ORIGIN, Size::new(0.0, 10.0)), window, 18.0, [0.0, 0.0, 0.0], 0.0).is_none());
-        assert!(glass_piece(&pixels[..16], wide, high, Rectangle::new(Point::ORIGIN, Size::new(20.0, 10.0)), window, 18.0, [0.0, 0.0, 0.0], 0.0).is_none());
-        let dark = glass_piece(&pixels, wide, high, Rectangle::new(Point::new(40.0, 84.0), Size::new(420.0, 200.0)), window, 18.0, [0.086, 0.039, 0.059], 0.74).unwrap();
-        let seen = at(&dark, 210, 100);
-        assert!(seen[0] > 55 && seen[0] < 80 && seen[2] < 30 && seen[3] == 255, "the dark tint is mixed into the picture itself, so no renderer can lighten it: {seen:?}");
-        let cover = glass_cover(Size::new(96.0, 54.0), Size::new(1280.0, 800.0));
-        assert!(cover.width >= 1280.0 && cover.height >= 800.0 && cover.x <= 0.0 && cover.y <= 0.0, "the picture covers the window like the scene behind it");
     }
 }
 

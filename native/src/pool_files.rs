@@ -107,6 +107,14 @@ pub fn import_map(path: &Path, songs: &Path) -> Result<(String, Map), Refused> {
     result
 }
 
+fn copy_entry(reader: &mut impl Read, out: &mut impl std::io::Write, limit: u64, remaining: &mut u64) -> Result<(), Refused> {
+    let allowed = limit.min(*remaining);
+    let written = std::io::copy(&mut reader.take(allowed + 1), out).map_err(|_| Refused::Save)?;
+    if written > allowed { return Err(Refused::Map); }
+    *remaining -= written;
+    Ok(())
+}
+
 pub fn import_archive(path: &Path, songs: &Path) -> Result<Vec<(String, Map)>, Refused> {
     let file = std::fs::File::open(path).map_err(|_| Refused::Read)?;
     if !file.metadata().map_err(|_| Refused::Read)?.is_file() || file.metadata().map_err(|_| Refused::Read)?.len() > MEDIA_LIMIT {
@@ -114,15 +122,12 @@ pub fn import_archive(path: &Path, songs: &Path) -> Result<Vec<(String, Map)>, R
     }
     let mut archive = zip::ZipArchive::new(file).map_err(|_| Refused::Map)?;
     if archive.len() > 4096 { return Err(Refused::Map); }
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let stage = songs.parent().ok_or(Refused::Save)?.join(".pool-imports").join(format!("archive-{}-{serial}", std::process::id()));
-    std::fs::create_dir_all(&stage).map_err(|_| Refused::Save)?;
-    struct Staging(PathBuf);
-    impl Drop for Staging { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-    let _staging = Staging(stage.clone());
+    let imports = songs.parent().ok_or(Refused::Save)?.join(".pool-imports");
+    std::fs::create_dir_all(&imports).map_err(|_| Refused::Save)?;
+    let staging = tempfile::tempdir_in(imports).map_err(|_| Refused::Save)?;
+    let stage = staging.path();
     let mut charts = Vec::new();
-    let mut total = 0u64;
+    let mut remaining = 512 * 1024 * 1024u64;
     for at in 0..archive.len() {
         let mut entry = archive.by_index(at).map_err(|_| Refused::Map)?;
         if entry.is_dir() { continue; }
@@ -131,13 +136,11 @@ pub fn import_archive(path: &Path, songs: &Path) -> Result<Vec<(String, Map)>, R
         let extension = relative.extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_ascii_lowercase();
         if !["osu", "jpg", "jpeg", "png", "bmp", "gif", "webp", "mp3", "ogg", "wav", "flac", "m4a", "opus"].contains(&extension.as_str()) { continue; }
         let limit = if extension == "osu" { MAP_LIMIT } else { MEDIA_LIMIT };
-        total = total.checked_add(entry.size()).ok_or(Refused::Map)?;
-        if entry.size() > limit || total > 512 * 1024 * 1024 { return Err(Refused::Map); }
+        if entry.size() > limit.min(remaining) { return Err(Refused::Map); }
         let target = stage.join(relative);
         std::fs::create_dir_all(target.parent().ok_or(Refused::Save)?).map_err(|_| Refused::Save)?;
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|_| Refused::Map)?;
-        let written = std::io::copy(&mut entry.by_ref().take(limit + 1), &mut out).map_err(|_| Refused::Save)?;
-        if written > limit { return Err(Refused::Map); }
+        copy_entry(&mut entry, &mut out, limit, &mut remaining)?;
         if extension == "osu" { charts.push(target); }
     }
     charts.sort();
@@ -166,6 +169,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn pool_import_counts_actual_output_across_all_entries() {
+        let mut budget = 10;
+        let mut out = Vec::new();
+        copy_entry(&mut &b"12345678"[..], &mut out, 9, &mut budget).unwrap();
+        assert_eq!(budget, 2);
+        assert_eq!(copy_entry(&mut &b"more bytes"[..], &mut out, 9, &mut budget), Err(Refused::Map));
+        assert_eq!(out.len(), 11);
+        assert_eq!(copy_entry(&mut &b"more"[..], &mut Vec::new(), 1, &mut budget), Err(Refused::Map));
     }
 
     fn chart() -> String {

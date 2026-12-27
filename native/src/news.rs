@@ -197,8 +197,27 @@ impl News {
     }
 }
 
+fn media_origin(url: &reqwest::Url) -> bool {
+    const SITES: &[&str] = &[
+        "ppy.sh", "osu.direct", "reddit.com", "redditmedia.com", "redd.it", "redditstatic.com",
+        "imgur.com", "t.me", "telegram.org", "cdn-telegram.org", "telegra.ph", "telesco.pe",
+        "raw.githubusercontent.com", "cdn.discordapp.com", "media.discordapp.net",
+    ];
+    url.scheme() == "https" && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+        && url.domain().is_some_and(|host| SITES.iter().any(|site| {
+            host == *site || host.strip_suffix(site).is_some_and(|prefix| prefix.ends_with('.'))
+        }))
+}
+
+fn media_url(url: &str) -> Result<reqwest::Url, String> {
+    crate::net::clean_url(url).filter(media_origin).ok_or_else(|| "unsupported media address".into())
+}
+
 fn client() -> Result<reqwest::blocking::Client, String> {
-    crate::net::client(PATIENCE.as_secs(), PATIENCE.as_secs(), AGENT, Some("text/html,application/atom+xml,application/xml;q=0.9,*/*;q=0.8"))
+    static HTTP: std::sync::OnceLock<Result<reqwest::blocking::Client, String>> = std::sync::OnceLock::new();
+    HTTP.get_or_init(|| reqwest::blocking::Client::builder().connect_timeout(PATIENCE).timeout(PATIENCE)
+        .redirect(crate::net::redirects(media_origin)).user_agent(AGENT)
+        .build().map_err(|why| why.to_string())).clone()
 }
 
 pub fn page(url: &str) -> Result<String, String> {
@@ -206,11 +225,12 @@ pub fn page(url: &str) -> Result<String, String> {
 }
 
 fn fetched(url: &str) -> Result<String, String> {
-    let response = client()?.get(url).send().map_err(|e| e.to_string())?;
+    let response = client()?.get(media_url(url)?)
+        .header(reqwest::header::ACCEPT, "text/html,application/atom+xml,application/xml;q=0.9,*/*;q=0.8").send().map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Err(format!("{} answered {}", url, response.status().as_u16()));
     }
-    response.text().map_err(|e| e.to_string())
+    crate::net::text(response, crate::net::JSON_LIMIT)
 }
 
 const PICTURE_FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -228,46 +248,42 @@ pub fn picture_path(url: &str) -> std::path::PathBuf {
 }
 
 pub fn picture(url: &str) -> Option<Vec<u8>> {
+    let source = media_url(url).ok()?;
     let path = picture_path(url);
+    let cached = || crate::net::limited(std::fs::File::open(&path).ok()?, crate::net::IMAGE_LIMIT).ok();
     let fresh = std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()).and_then(|at| at.elapsed().ok()).is_some_and(|age| age < PICTURE_FRESH);
     if fresh {
-        if let Ok(bytes) = std::fs::read(&path) {
+        if let Some(bytes) = cached() {
             return Some(bytes);
         }
     }
-    match fetch_picture(url) {
+    match fetch_picture(source) {
         Some(bytes) => {
-            if let Some(folder) = path.parent() {
-                let _ = std::fs::create_dir_all(folder);
-            }
-            let part = path.with_extension("part");
-            if std::fs::write(&part, &bytes).is_ok() {
-                let _ = std::fs::rename(&part, &path);
-            }
+            let _ = crate::private_file::cache(&path, &bytes);
             Some(bytes)
         }
-        None => std::fs::read(&path).ok(),
+        None => cached(),
     }
 }
 
-fn fetch_picture(url: &str) -> Option<Vec<u8>> {
+fn fetch_picture(url: reqwest::Url) -> Option<Vec<u8>> {
     let response = client().ok()?.get(url).send().ok()?;
-    response.status().is_success().then(|| response.bytes().ok().map(|bytes| bytes.to_vec())).flatten()
+    if !response.status().is_success() { return None; }
+    crate::net::body(response, crate::net::IMAGE_LIMIT).ok()
 }
 
 pub fn save_to(url: &str, path: &std::path::Path) -> Result<(), String> {
-    let client = crate::net::client(PATIENCE.as_secs(), 300, AGENT, None)?;
-    let response = client.get(url).send().map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("{} answered {}", url, response.status().as_u16()));
-    }
-    let bytes = response.bytes().map_err(|e| e.to_string())?;
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    }
-    let part = path.with_extension("part");
-    std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, path).map_err(|e| e.to_string())
+    const LIMIT: u64 = 256 * 1024 * 1024;
+    let reply = client()?.get(media_url(url)?).timeout(Duration::from_secs(300))
+        .send().map_err(|e| e.without_url().to_string())?.error_for_status().map_err(|e| e.without_url().to_string())?;
+    if reply.content_length().is_some_and(|n| n > LIMIT) { return Err("clip is too large".into()); }
+    let folder = path.parent().ok_or("missing clip directory")?;
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let mut part = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+    let count = std::io::copy(&mut std::io::Read::take(reply, LIMIT + 1), &mut part).map_err(|e| e.to_string())?;
+    if count > LIMIT { return Err("clip is too large".into()); }
+    part.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(())
 }
 
 pub fn clip_path(link: &str) -> std::path::PathBuf {
@@ -297,9 +313,10 @@ pub fn fetch_posts_through(server: &str, token: &str, device: &str, channel: &st
         return direct;
     }
     let name = channel_name(channel).ok_or_else(|| format!("{channel} is not a channel name"))?;
-    let reply = client()?.get(format!("{server}/render/news/channel/{name}")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| e.to_string());
+    if crate::net::server(server).is_err() { return direct; }
+    let reply = crate::bot::client().map_err(|why| why.to_string())?.get(format!("{server}/render/news/channel/{name}")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| e.to_string());
     match reply {
-        Ok(reply) if reply.status().is_success() => match reply.text() {
+        Ok(reply) if reply.status().is_success() => match crate::net::text(reply, crate::net::JSON_LIMIT) {
             Ok(page) => Ok(posts_from(&name, &page)),
             Err(_) => direct,
         },
@@ -845,6 +862,19 @@ mod tests {
         assert!(stories.iter().filter(|story| story.image.is_some()).count() > stories.len() / 2);
         assert!(stories.iter().filter(|story| story.body.len() > 3).count() > stories.len() / 2, "the news came without its articles");
         assert!(posts.iter().all(|post| post.at > 0));
+    }
+
+    #[test]
+    fn pictures_and_redirects_use_only_expected_https_origins() {
+        for address in ["https://a.ppy.sh/12", "https://cdn4.cdn-telegram.org/image", "https://preview.redd.it/photo"] {
+            assert!(media_url(address).is_ok());
+        }
+        for address in ["http://a.ppy.sh/1", "https://127.0.0.1/", "https://[::1]/", "https://169.254.169.254/",
+                        "https://user@a.ppy.sh/", "https://notppy.sh/", "https://a.ppy.sh.net/", "https://a.ppy.sh:8443/"] {
+            assert!(media_url(address).is_err());
+            assert!(!media_origin(&reqwest::Url::parse(address).unwrap()));
+            assert!(picture(address).is_none());
+        }
     }
 
     #[test]

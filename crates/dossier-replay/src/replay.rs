@@ -448,11 +448,16 @@ fn parse_frames(text: &str) -> Result<(Vec<ReplayFrame>, Option<i64>)> {
             continue;
         }
 
-        clock += delta;
+        clock = clock.saturating_add(delta);
+        let px: f32 = x.parse().map_err(|_| bad())?;
+        let py: f32 = y.parse().map_err(|_| bad())?;
+        if !px.is_finite() || !py.is_finite() {
+            return Err(bad());
+        }
         frames.push(ReplayFrame {
             time_ms: clock,
-            x: x.parse().map_err(|_| bad())?,
-            y: y.parse().map_err(|_| bad())?,
+            x: px,
+            y: py,
             keys: Keys(z.parse::<u32>().map_err(|_| bad())? as u8),
         });
     }
@@ -465,10 +470,12 @@ pub fn life_points(life_bar: &str) -> Vec<(f64, f32)> {
         .split(',')
         .filter_map(|entry| {
             let (time, value) = entry.trim().split_once('|')?;
-            Some((
-                time.parse().ok()?,
-                value.parse::<f32>().ok()?.clamp(0.0, 1.0),
-            ))
+            let time: f64 = time.parse().ok()?;
+            let value: f32 = value.parse().ok()?;
+            if !time.is_finite() || !value.is_finite() {
+                return None;
+            }
+            Some((time, value.clamp(0.0, 1.0)))
         })
         .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));

@@ -342,7 +342,7 @@ impl State {
                 self.asking = asking;
             }
             Message::Cancel => {
-                if self.asking && !self.cancelling {
+                if self.asking && !self.cancelling && !self.paying {
                     self.cancelling = true;
                     self.fault = None;
                     effects.push(Effect::Cancel);
@@ -442,7 +442,7 @@ impl State {
 
     pub fn can_pay(&self) -> bool {
         let free = if self.changing { self.may_change() && self.chosen().is_some_and(|plan| self.step(plan) == Step::Up) } else { self.subscription().is_none_or(|held| !held.access && !self.waiting()) };
-        !self.paying && self.chosen().is_some() && valid_email(&self.email) && free
+        !self.paying && !self.cancelling && self.chosen().is_some() && valid_email(&self.email) && free
     }
 }
 
@@ -627,11 +627,7 @@ pub fn line(state: &State, words: &Words, now: i64) -> (String, Tone) {
 }
 
 fn pill<'a>(said: String, ink: Color, fill: Color) -> Element<'a, Message> {
-    let k = ui::fade();
-    container(text(said).font(theme::SANS_SEMI).size(13.0).color(ui::faded(ink)))
-        .padding([4, 11])
-        .style(move |_| container::Style { background: Some(Background::Color(Color { a: fill.a * k, ..fill })), border: Border { radius: 13.0.into(), ..Border::default() }, ..container::Style::default() })
-        .into()
+    ui::primitives::pill_badge(said, ink, fill)
 }
 
 fn segments<'a>(items: Vec<(String, bool, Message)>) -> Element<'a, Message> {
@@ -673,13 +669,14 @@ fn tier_card<'a>(state: &'a State, tier: &str, name: String, words: &'a Words) -
     let chosen = state.tier.as_deref() == Some(tier);
     let own = state.changing && state.subscription().is_some_and(|held| offer_of(&held.plan) == tier);
     let mut title = row![crate::badge::mark(Some(rank), state.stage(), 18.0), text(name).font(theme::SANS_SEMI).size(16.0).width(Length::Fill).color(ui::faded(INK))].spacing(6).align_y(iced::Center);
+    let p = theme::palette();
     if chosen {
-        title = title.push(container(crate::glyphs::glyph(crate::glyphs::Icon::Check, 12.0, Color::from_rgb(0.07, 0.03, 0.04))).center(20.0).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..tint })), border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default() }));
+        title = title.push(container(crate::glyphs::glyph(crate::glyphs::Icon::Check, 12.0, p.ground)).center(20.0).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..tint })), border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default() }));
     }
     let caption: Element<'a, Message> = if own { container(text(words.t("billing-change-now")).font(theme::SANS).size(13.0).color(ui::faded(MUTED))).padding(Padding::ZERO.left(26.0).top(2.0)).into() } else { Space::new().height(0.0).into() };
     let mut inside = column![title, caption, Space::new().height(Length::Fill), text(price(plan, words)).font(theme::SANS_SEMI).size(26.0).wrapping(text::Wrapping::None).color(ui::faded(INK)), text(period(plan, words)).font(theme::SANS).size(14.0).color(ui::faded(MUTED))].spacing(2);
     if let (Some(months), Ok(amount)) = (months_of(&plan.periodicity).filter(|months| *months > 1.0), plan.amount.parse::<f64>()) {
-        inside = inside.push(container(text(words.with("billing-each-month", &[("price", money((amount / months).round(), &plan.currency, words))])).font(theme::SANS_SEMI).size(14.0).color(ui::faded(Color::from_rgb(0.94, 0.77, 0.77)))).padding(Padding::ZERO.top(6.0)));
+        inside = inside.push(container(text(words.with("billing-each-month", &[("price", money((amount / months).round(), &plan.currency, words))])).font(theme::SANS_SEMI).size(14.0).color(ui::faded(ui::mix(p.accent_light, p.ink, 0.45)))).padding(Padding::ZERO.top(6.0)));
     }
     button(container(inside).padding(16).width(Length::Fill).height(Length::Fill))
         .padding(0)
@@ -707,15 +704,7 @@ fn fault_line<'a>(fault: Fault, said: &str, words: &Words) -> Element<'a, Messag
 }
 
 pub fn bar<'a, M: 'a>(fraction: f32, ink: Color) -> Element<'a, M> {
-    let k = ui::fade();
-    let filled = ((fraction * 1000.0).round() as u16).clamp(1, 999);
-    container(row![
-        container(Space::new().height(6.0)).width(Length::FillPortion(filled)).style(move |_| container::Style { background: Some(Background::Color(Color { a: k, ..ink })), border: Border { radius: 3.0.into(), ..Border::default() }, ..container::Style::default() }),
-        Space::new().width(Length::FillPortion(1000 - filled)),
-    ])
-    .width(Length::Fill)
-    .style(move |_| container::Style { background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.12 * k))), border: Border { radius: 3.0.into(), ..Border::default() }, ..container::Style::default() })
-    .into()
+    ui::primitives::progress_bar(fraction, ink, 6.0)
 }
 
 pub fn badge(held: &Subscription, words: &Words) -> (String, Color, Color) {

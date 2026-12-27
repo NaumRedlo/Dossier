@@ -29,7 +29,7 @@ use crate::sources::Source;
 
 pub const DEFAULT_SERVER: &str = "https://onenineeightfour.ignorelist.com";
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub lang: Lang,
@@ -514,6 +514,7 @@ pub fn looks_like_skin(folder: &Path) -> bool {
 
 pub fn already_unpacked(file: &Path) -> bool {
     let name = skin_name(file);
+    if name.is_empty() { return false; }
     let near = file.parent().map(|folder| folder.join(&name));
     [near, Some(skins_root().join(&name))]
         .into_iter()
@@ -526,7 +527,15 @@ pub fn skin_name(path: &Path) -> String {
         true => path.file_stem(),
         false => path.file_name(),
     };
-    stem.map(|name| name.to_string_lossy().to_string()).unwrap_or_default()
+    let Some(name) = stem.and_then(|n| n.to_str()) else { return String::new() };
+    let mut parts = Path::new(name).components();
+    if name.trim_matches(['.', ' ']).is_empty() || name.eq_ignore_ascii_case(".osk")
+        || name.contains(['/', '\\', ':', '\0']) || name.ends_with(['.', ' '])
+        || !matches!(parts.next(), Some(std::path::Component::Normal(_))) || parts.next().is_some()
+    {
+        return String::new();
+    }
+    name.to_owned()
 }
 
 pub fn unpack_skin(file: &Path) -> Result<PathBuf, String> {
@@ -535,17 +544,26 @@ pub fn unpack_skin(file: &Path) -> Result<PathBuf, String> {
 
 pub fn unpack_skin_into(file: &Path, root: &Path) -> Result<PathBuf, String> {
     let name = skin_name(file);
-    if name.is_empty() {
-        return Err(file.display().to_string());
-    }
     let into = root.join(&name);
-    if into.is_dir() && looks_like_skin(&into) {
-        return Ok(into);
+    if name.is_empty() || into.parent() != Some(root) || !is_skin_file(file) {
+        return Err(crate::unzip::BAD_PATH.to_owned());
     }
-    let bytes = std::fs::read(file).map_err(|why| format!("{}: {why}", file.display()))?;
-    std::fs::create_dir_all(&into).map_err(|why| format!("{}: {why}", into.display()))?;
-    dossier_produce::skin::unpack(&bytes, &into)?;
-    lift_lonely_folder(&into);
+    if let Ok(meta) = into.symlink_metadata() {
+        if meta.is_symlink() || !meta.is_dir() {
+            return Err(crate::unzip::LINK.to_owned());
+        }
+        if looks_like_skin(&into) {
+            return Ok(into);
+        }
+        return Err(crate::unzip::BAD_PATH.to_owned());
+    }
+    std::fs::create_dir_all(root).map_err(|why| why.to_string())?;
+    let staging = tempfile::Builder::new().prefix(".import-").tempdir_in(root).map_err(|why| why.to_string())?;
+    if crate::unzip::unpack(file, staging.path(), crate::unzip::SKIN)? == 0 {
+        return Err(crate::unzip::BAD_PATH.to_owned());
+    }
+    lift_lonely_folder(staging.path());
+    std::fs::rename(staging.path(), &into).map_err(|why| format!("{}: {why}", into.display()))?;
     Ok(into)
 }
 
@@ -690,8 +708,23 @@ fn sprite_of(sprites: &Sprites, element: Element) -> Option<image::DynamicImage>
     Some(image::DynamicImage::ImageRgba8(made))
 }
 
+fn skin_ini(folder: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    const MAX: u64 = 512 * 1024;
+    let path = folder.join("skin.ini");
+    if !path.symlink_metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
+
 pub fn combo_colours(folder: &Path) -> Vec<[u8; 3]> {
-    let Ok(bytes) = std::fs::read(folder.join("skin.ini")) else {
+    let Ok(bytes) = skin_ini(folder) else {
         return Vec::new();
     };
     let mut found = Vec::new();
@@ -714,7 +747,7 @@ pub fn combo_colours(folder: &Path) -> Vec<[u8; 3]> {
 }
 
 pub fn first_combo(folder: &Path) -> Option<[u8; 3]> {
-    let bytes = std::fs::read(folder.join("skin.ini")).ok()?;
+    let bytes = skin_ini(folder).ok()?;
     for line in String::from_utf8_lossy(&bytes).lines() {
         let Some(rest) = line.trim().strip_prefix("Combo1") else {
             continue;
@@ -839,7 +872,7 @@ fn slider_rim(folder: Option<&Path>) -> [u8; 3] {
     let Some(folder) = folder else {
         return [255, 255, 255];
     };
-    let Ok(bytes) = std::fs::read(folder.join("skin.ini")) else {
+    let Ok(bytes) = skin_ini(folder) else {
         return [255, 255, 255];
     };
     for line in String::from_utf8_lossy(&bytes).lines() {
@@ -1183,6 +1216,21 @@ pub fn path() -> PathBuf {
     crate::sources::home().join(".dossier").join("dossier.json")
 }
 
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").field("lang", &self.lang).field("source_count", &self.sources.len())
+            .field("token", &"[redacted]").finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn forget_unread() {
+    forget_unread_at(&path());
+}
+
+fn forget_unread_at(file: &Path) {
+    let _ = std::fs::remove_file(file.with_extension("json.unread"));
+}
+
 pub fn first_run() -> bool {
     !path().is_file()
 }
@@ -1196,10 +1244,17 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(file) else {
             return Settings::default();
         };
-        serde_json::from_str(&text).unwrap_or_else(|_| {
-            let _ = std::fs::copy(file, file.with_extension("json.unread"));
+        let mut settings: Settings = serde_json::from_str(&text).unwrap_or_else(|_| {
+            let _ = crate::private_file::write(&file.with_extension("json.unread"), text.as_bytes());
             Settings::default()
-        })
+        });
+        if crate::net::server(&settings.server).is_err() {
+            settings.server = DEFAULT_SERVER.into();
+            settings.token.clear();
+            settings.linked_as.clear();
+            settings.billing_email.clear();
+        }
+        settings
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -1207,33 +1262,8 @@ impl Settings {
     }
 
     fn save_to(&self, file: &Path) -> Result<(), String> {
-        use std::io::Write;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let (staging, mut output) = loop {
-            let staging = file.with_extension(format!("json.{}.{}.part", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&staging) {
-                Ok(output) => break (staging, output),
-                Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(why) => return Err(why.to_string()),
-            }
-        };
-        let written = output.write_all(text.as_bytes()).and_then(|_| output.sync_all());
-        drop(output);
-        let result = written.and_then(|_| std::fs::rename(&staging, file));
-        if result.is_err() { let _ = std::fs::remove_file(&staging); }
-        result.map_err(|e| e.to_string())
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        crate::private_file::write(file, &bytes).map_err(|e| e.to_string())
     }
 }
 
@@ -1290,6 +1320,48 @@ mod tests {
         assert_eq!(Settings::load_from(&file), Settings::default());
         assert_eq!(std::fs::read_to_string(file.with_extension("json.unread")).unwrap(), "{ not json");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn logout_discards_the_recovery_copy_without_deleting_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dossier.json");
+        let backup = file.with_extension("json.unread");
+        std::fs::write(&file, "{ broken").unwrap();
+        let clean = Settings::load_from(&file);
+        assert!(backup.is_file());
+        clean.save_to(&file).unwrap();
+        forget_unread_at(&file);
+        assert!(!backup.exists());
+        assert!(file.is_file());
+        assert_eq!(Settings::load_from(&file), clean);
+    }
+
+    #[test]
+    fn insecure_stored_addresses_cannot_forward_an_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dossier.json");
+        let s = Settings { server: "http://example.org".into(), token: "secret123".into(),
+            billing_email: "secret@example.org".into(), ..Settings::default() };
+        assert!(!format!("{s:?}").contains("secret"));
+        s.save_to(&file).unwrap();
+        let read = Settings::load_from(&file);
+        assert!(read.token.is_empty() && read.billing_email.is_empty());
+        assert_eq!(read.server, DEFAULT_SERVER);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_copy_is_private_even_when_replacing_a_public_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dossier.json");
+        let backup = file.with_extension("json.unread");
+        std::fs::write(&file, "{ bad").unwrap();
+        std::fs::write(&backup, "").unwrap();
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = Settings::load_from(&file);
+        assert_eq!(backup.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]
@@ -1393,6 +1465,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn osk_folder_is_always_a_single_child() {
+        let root = tempfile::tempdir().unwrap();
+        for path in ["", ".", "..", ".osk", "..osk", "...osk", "....osk", " . .osk", "x:alt.osk"] {
+            assert_eq!(skin_name(Path::new(path)), "", "{path}");
+            assert!(unpack_skin_into(Path::new(path), root.path()).is_err());
+        }
+        #[cfg(unix)]
+        assert!(skin_name(Path::new("x\\escape.osk")).is_empty());
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn invalid_osk_entries_leave_no_partial_install() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("Sample.osk");
+        for bad in ["../other.png", "inner/../../escaped.png", "..\\other", "/outside"] {
+            std::fs::write(&file, packed(&[("skin.ini", b"ok"), (bad, b"no")])).unwrap();
+            assert!(unpack_skin_into(&file, root.path()).is_err());
+            assert_eq!(root.path().read_dir().unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skin_link_cannot_alias_another_install() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("skin.ini"), b"keep").unwrap();
+        std::os::unix::fs::symlink(other.path(), root.path().join("alias")).unwrap();
+        assert!(unpack_skin_into(&root.path().join("alias.osk"), root.path()).is_err());
+    }
+
+    #[test]
+    fn excessive_skin_ini_is_not_parsed() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("skin.ini");
+        std::fs::write(&file, b"Combo1: 1,2,3\nSliderBorder: 1,2,3\n").unwrap();
+        std::fs::File::options().write(true).open(file).unwrap().set_len(512 * 1024 + 1).unwrap();
+        assert_eq!(first_combo(root.path()), None);
+        assert!(combo_colours(root.path()).is_empty());
+        assert_eq!(slider_rim(Some(root.path())), [255; 3]);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod events;
 pub mod font;
 pub mod halt;

@@ -88,6 +88,10 @@ impl Queue {
         self.pending.len() + usize::from(self.broken.is_some())
     }
 
+    pub fn pending_for(&self, owner: &str) -> usize {
+        self.pending.iter().filter(|item| item.owner == owner).count() + usize::from(self.broken.is_some())
+    }
+
     pub fn broken(&self) -> bool {
         self.broken.is_some()
     }
@@ -389,6 +393,21 @@ mod tests {
             queue.ready("first", Instant::now()).unwrap().request,
             Request::Play(_)
         ));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn pending_for_scopes_counts_to_the_active_owner() {
+        let path = path();
+        let mut queue = Queue::load(path.clone());
+        queue
+            .enqueue(Delivery {
+                owner: "first".into(),
+                request: Request::Play(Told { replay: "one".into(), ..Told::default() }),
+            })
+            .unwrap();
+        assert_eq!(queue.pending_for("first"), 1);
+        assert_eq!(queue.pending_for("second"), 0);
         let _ = fs::remove_file(path);
     }
 }

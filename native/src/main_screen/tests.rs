@@ -1198,46 +1198,6 @@ fn the_refresh_button_goes_from_ready_to_running_to_done_and_back_and_a_refused_
 }
 
 #[test]
-fn pasting_a_map_link_outside_the_constructor_opens_a_free_pool() {
-    let mut main = feed_at_rest();
-    main.pools.loaded = true;
-    main.pools.dir = std::env::temp_dir().join(format!("dossier-pool-paste-main-{}", std::process::id()));
-    main.overlay = super::Overlay::None;
-    let _ = main.update(super::Message::PoolClipboard("ordinary text".into()));
-    assert_eq!(main.overlay, super::Overlay::None);
-    let _ = main.update(super::Message::PoolClipboard("https://osu.ppy.sh/beatmaps/123".into()));
-    assert_eq!(main.overlay, super::Overlay::Community);
-    assert_eq!(main.community_section, crate::community_screen::Section::Pools);
-    assert_eq!(main.pools.editing().unwrap().frame, crate::pools::Frame::Free);
-    assert!(matches!(main.pools.finding, Some(crate::pools_screen::Finding::Asking)));
-    let _ = std::fs::remove_dir_all(&main.pools.dir);
-}
-
-#[test]
-fn dropping_a_chart_or_pool_opens_the_constructor() {
-    use crate::community_screen::{Message as C, Section};
-    let mut main = feed_at_rest();
-    main.pools.loaded = true;
-    main.pools.dir = std::env::temp_dir().join(format!("dossier-pool-drop-main-{}", std::process::id()));
-    main.overlay = super::Overlay::None;
-    let _ = main.update(super::Message::Dropped(std::path::PathBuf::from("example.OSU")));
-    assert_eq!(main.overlay, super::Overlay::Community);
-    assert_eq!(main.community_section, Section::Pools);
-    assert!(main.pools.importing.is_some());
-    let _ = main.update(super::Message::Dropped(std::path::PathBuf::from("example.POOL")));
-    assert_eq!(main.overlay, super::Overlay::Community);
-    assert_eq!(main.community_section, Section::Pools);
-    let _ = main.update(super::Message::Community(C::Pools(crate::pools_screen::Message::Back)));
-    main.overlay = super::Overlay::None;
-    let _ = main.update(super::Message::Dropped(std::path::PathBuf::from("example.OSZ")));
-    assert_eq!(main.overlay, super::Overlay::Community);
-    assert!(main.pools.importing.is_some());
-    let _ = main.update(super::Message::Community(C::Pools(crate::pools_screen::Message::Back)));
-    assert!(main.pools.importing.is_none());
-    let _ = std::fs::remove_dir_all(&main.pools.dir);
-}
-
-#[test]
 fn a_late_journal_thumbnail_does_not_replace_a_sharp_pool_cover() {
     let mut main = feed_at_rest();
     let small = iced::widget::image::Handle::from_rgba(176, 100, vec![0; 176 * 100 * 4]);
@@ -1250,18 +1210,33 @@ fn a_late_journal_thumbnail_does_not_replace_a_sharp_pool_cover() {
 }
 
 #[test]
-fn pool_best_plays_follow_the_own_profile_and_clear_when_it_is_removed() {
+fn active_pool_covers_are_never_evicted_when_cache_overflows() {
     let mut main = feed_at_rest();
-    main.osu_card = None;
-    main.community_card = Some(crate::community::wire::Card {
-        top_scores: vec![crate::community::wire::Score { beatmap_id: 42.0, pp: 100.0, ..Default::default() }],
-        ..Default::default()
-    });
-    main.remerge();
-    assert_eq!(main.pools.best.as_ref().unwrap()[0].beatmap_id, 42.0);
-    main.community_card = None;
-    main.remerge();
-    assert!(main.pools.best.is_none());
+    let mut pool = crate::pools::Pool::new(crate::pools::Frame::Free, "Active", 1);
+    let mut active_hashes = Vec::new();
+    for i in 0..8 {
+        let h = format!("{i:032x}");
+        let mut slot = crate::pools::Slot::empty(crate::pools::Mod::Nm);
+        slot.hash = Some(h.clone());
+        pool.slots.push(slot);
+        active_hashes.push(h);
+    }
+    let id = pool.id.clone();
+    main.pools.list.push(pool);
+    main.pools.screen = crate::pools_screen::Screen::PoolEditor(id);
+
+    let big = || iced::widget::image::Handle::from_rgba(768, 432, vec![0; 768 * 432 * 4]);
+    for h in &active_hashes {
+        let _ = main.update(super::Message::Thumb(h.clone(), big()));
+    }
+    // Flood the cache past THUMB_CACHE_BYTES (96 MiB = ~72 covers of 768x432) with unrelated covers.
+    for i in 100..190 {
+        let h = format!("{i:032x}");
+        let _ = main.update(super::Message::Thumb(h, big()));
+    }
+    for h in &active_hashes {
+        assert!(main.thumbs.contains_key(h), "active pool cover {h} must stay pinned");
+    }
 }
 
 #[test]
@@ -2031,27 +2006,6 @@ fn bright_in_the_page(image: &::image::RgbaImage) -> Vec<(u32, u32, [u8; 4])> {
 
 #[cfg(feature = "gpu-tests")]
 #[test]
-fn nothing_of_the_pool_editor_is_shown_before_its_entrance_has_begun() {
-    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-pools-editor").unwrap();
-    if let crate::pools_screen::Screen::Editor(editor) = &mut main.pools.screen {
-        editor.panel = crate::pools_screen::Panel::Closed;
-        editor.selected = None;
-    }
-    main.scenes.clear();
-    main.scene_before = None;
-    main.now = std::time::Instant::now();
-    main.section_at = main.now;
-    let hidden = seen(&main);
-    let lit = bright_in_the_page(&hidden);
-    assert!(lit.is_empty(), "something is drawn at full strength at the first instant: {lit:?}");
-
-    main.section_at = main.now - std::time::Duration::from_secs(5);
-    let settled = seen(&main);
-    assert!(!bright_in_the_page(&settled).is_empty(), "and the settled page is not empty");
-}
-
-#[cfg(feature = "gpu-tests")]
-#[test]
 fn the_week_s_own_tile_comes_in_with_the_others_instead_of_standing_there_already() {
     let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-community-adaptive").unwrap();
     for person in main.community.as_mut().unwrap().people.iter_mut().filter(|person| person.you) {
@@ -2072,49 +2026,6 @@ fn the_week_s_own_tile_comes_in_with_the_others_instead_of_standing_there_alread
     let lower = ((height as f32 * 0.55) as u32, height);
     let own_tile_lit = (lower.0..lower.1).any(|y| ((width as f32 * 0.2) as u32..(width as f32 * 0.9) as u32).any(|x| settled.get_pixel(x, y).0[0] > 60));
     assert!(own_tile_lit, "the own tile is on the page when it has settled");
-}
-
-
-#[test]
-fn the_pool_screens_ask_for_frames_while_they_come_in_and_stop_asking_when_they_are_in() {
-    use crate::community_screen::Message as C;
-    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-pools-shelf").unwrap();
-    main.pools.dir = std::env::temp_dir().join(format!("dossier-main-pools-motion-{}", std::process::id()));
-    let _ = main.update(super::Message::Tick(std::time::Instant::now()));
-    assert!(!main.pools_marks.animating(main.now), "what is on screen when the section is looked at is not moving");
-    let _ = main.update(super::Message::Community(C::Pools(crate::pools_screen::Message::New)));
-    assert!(matches!(main.pools.screen, crate::pools_screen::Screen::Editor(_)));
-    assert!(main.moving(), "a new screen must keep the ticks coming, or its clock stands still and it stays invisible");
-    let clocks = main.pools_marks.clocks(main.now);
-    assert!(clocks.screen < 0.5, "the clock of the new screen is young: {}", clocks.screen);
-    main.now = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    assert!(!main.pools_marks.animating(main.now), "and it stops asking once the screen is in");
-    let _ = std::fs::remove_dir_all(&main.pools.dir);
-}
-
-#[test]
-fn a_closed_pool_panel_keeps_the_frames_coming_until_it_has_faded_and_then_it_is_gone() {
-    use crate::community_screen::Message as C;
-    use crate::pools_screen::Message as P;
-    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-pools-shelf").unwrap();
-    main.pools.dir = std::env::temp_dir().join(format!("dossier-main-pools-leaving-{}", std::process::id()));
-    let _ = main.update(super::Message::Tick(std::time::Instant::now()));
-    let _ = main.update(super::Message::Community(C::Pools(P::New)));
-    let _ = main.update(super::Message::Community(C::Pools(P::AddPanel(true))));
-    assert_eq!(main.pools.panel_key(), "panel");
-    assert_eq!(main.pools_marks.clocks(std::time::Instant::now()).gone, crate::pools_screen::SETTLED);
-    let before = std::time::Instant::now();
-    let _ = main.update(super::Message::Community(C::Pools(P::Select(None))));
-    let after = std::time::Instant::now();
-    assert_eq!(main.pools.panel_key(), "none");
-    assert!(main.moving(), "the fade needs frames, or the panel stays on screen as it was");
-    let fading = main.pools_marks.clocks(after + std::time::Duration::from_millis(150)).gone;
-    assert!(fading >= 0.15 && fading <= 0.15 + after.duration_since(before).as_secs_f32() + 0.001, "the clock of the fade started when the panel was closed: {fading}");
-    assert!(fading < crate::ui::APPEAR);
-    assert!(main.pools_marks.clocks(after + std::time::Duration::from_millis(600)).gone >= crate::ui::APPEAR, "and after its time nothing of it is drawn");
-    assert!(main.pools_marks.animating(after + std::time::Duration::from_millis(600)));
-    assert!(!main.pools_marks.animating(after + std::time::Duration::from_secs(4)), "and the frames stop");
-    let _ = std::fs::remove_dir_all(&main.pools.dir);
 }
 
 #[test]
@@ -3041,6 +2952,91 @@ mod memory {
     fn art() -> Handle {
         // Clones share storage. Each cache key still accounts for its full pixel size.
         Handle::from_rgba(1024, 1024, vec![128; 1024 * 1024 * 4])
+    }
+
+    fn read(main: &mut Main, images: &[&str]) {
+        use crate::community_screen::{Message as Action, Reading};
+        let post = crate::news::Post {
+            images: images.iter().map(|s| (*s).into()).collect(),
+            ..Default::default()
+        };
+        let _ = main.update(Message::Community(Action::Read(Reading::Post(post))));
+        main.read_fade = iced::Animation::new(true).duration(super::super::PANEL_SHOW);
+    }
+
+    #[test]
+    fn reader_releases_full_images_after_the_fade_and_ignores_late_replies() {
+        use crate::community_screen::{wide, Message as Action};
+        let mut main = window();
+        main.overlay = Overlay::Community;
+        let art = art();
+        let cost = super::super::image_bytes(&art);
+        main.picture_arrived("photo".into(), art.clone());
+        read(&mut main, &["photo", "pending"]);
+        let _ = main.update(Message::NewsPicture(wide("photo"), Some(art.clone())));
+        assert_eq!(main.news_picture_bytes, 2 * cost);
+        assert!(main.news_asked.contains(&wide("pending")));
+        let _ = main.update(Message::Community(Action::Unread));
+        let _ = main.update(Message::Tick(Instant::now() + Duration::from_millis(10)));
+        assert!(main.news_pictures.contains_key(&wide("photo")));
+        let _ = main.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert!(main.kept_pictures.wide.is_empty());
+        assert!(!main.news_asked.contains(&wide("pending")));
+        let _ = main.update(Message::NewsPicture(wide("pending"), Some(art)));
+        let _ = main.update(Message::NewsPicture(wide("photo"), None));
+        assert!(!main.news_picture_failures.contains_key(&wide("photo")));
+        assert!(main.news_pictures.contains_key("photo"));
+        assert_eq!(main.news_picture_bytes, cost);
+        assert_eq!(main.news_picture_order.len(), 1);
+        read(&mut main, &["pending"]);
+        assert!(main.news_asked.contains(&wide("pending")));
+    }
+
+    #[test]
+    fn replacing_a_post_reuses_shared_art_and_restarts_shared_pending_requests() {
+        use crate::community_screen::wide;
+        let mut main = window();
+        main.overlay = Overlay::Community;
+        read(&mut main, &["old", "same", "pending"]);
+        let art = art();
+        let _ = main.update(Message::NewsPicture(wide("old"), Some(art.clone())));
+        let _ = main.update(Message::NewsPicture(wide("same"), Some(art.clone())));
+        read(&mut main, &["same", "new", "pending"]);
+        assert_eq!(main.news_pictures[&wide("same")].id(), art.id());
+        assert!(!main.news_pictures.contains_key(&wide("old")));
+        assert_eq!(main.news_picture_order.len(), 1);
+        assert!(!main.news_asked.contains(&wide("same")));
+        assert!(main.news_asked.contains(&wide("pending")));
+        assert!(main.news_asked.contains(&wide("new")));
+        let _ = main.update(Message::Show(Overlay::None));
+        let _ = main.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert_eq!(main.news_picture_bytes, 0);
+        assert!(main.community_reading.is_some());
+        let _ = main.reading_pictures_task();
+        assert!(main.news_asked.contains(&wide("same")));
+    }
+
+    #[test]
+    fn gif_frames_count_once_through_replacement_and_animation_eviction() {
+        use super::super::MOVING_CACHE_LIMIT;
+        let mut main = window();
+        let art = Handle::from_rgba(16, 16, vec![128; 16 * 16 * 4]);
+        let cost = super::super::image_bytes(&art);
+        let moving = Moving { frames: vec![art.clone(); 3], ends_ms: vec![25, 50, 75] };
+        for _ in 0..2 {
+            let _ = main.update(Message::NewsMoving("a".into(), moving.clone()));
+            assert_eq!(main.news_picture_bytes, 3 * cost);
+            assert_eq!(main.moving_order.len(), 1);
+        }
+        let _ = main.update(Message::NewsPicture("a".into(), Some(art)));
+        assert_eq!(main.news_picture_bytes, cost);
+        for i in 0..=MOVING_CACHE_LIMIT {
+            let _ = main.update(Message::NewsMoving(format!("gif-{i}"), moving.clone()));
+        }
+        // The replacement still and the oldest animation's still are both kept.
+        assert_eq!(main.news_picture_bytes, (2 + 3 * MOVING_CACHE_LIMIT) * cost);
+        assert!(main.news_pictures.contains_key("gif-0"));
+        assert!(!main.moving_pictures.contains_key("gif-0"));
     }
 
     #[test]

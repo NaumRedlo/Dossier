@@ -1,5 +1,10 @@
 use super::*;
 
+// The still on the shelf shares the first frame's pixel allocation.
+fn extra_frames(moving: &Moving) -> usize {
+    moving.frames.iter().skip(1).map(image_bytes).fold(0, usize::saturating_add)
+}
+
 fn load_picture(url: String, side: u32, push: &mut dyn FnMut(Message) -> bool) -> bool {
     let bytes = crate::news::picture(crate::community::fetched(&url));
     if side == crate::community::COVER {
@@ -73,6 +78,31 @@ impl Main {
     }
 
     pub(crate) fn cover_arrived(&mut self, url: String, handle: image::Handle, frost: Option<crate::community_screen::Frost>) {
+        self.remove_animation(&url);
+        self.store_picture(url, handle, frost);
+    }
+
+    pub(super) fn animation_arrived(&mut self, url: String, moving: Moving) {
+        let Some(still) = moving.frames.first().cloned() else { return };
+        self.remove_animation(&url);
+        self.news_picture_bytes = self.news_picture_bytes.saturating_add(extra_frames(&moving));
+        self.moving_order.push_back(url.clone());
+        self.moving_pictures.insert(url.clone(), moving);
+        while self.moving_pictures.len() > MOVING_CACHE_LIMIT {
+            let Some(oldest) = self.moving_order.pop_front() else { break };
+            self.remove_animation(&oldest);
+        }
+        self.store_picture(url, still, None);
+    }
+
+    fn remove_animation(&mut self, url: &str) {
+        if let Some(moving) = self.moving_pictures.remove(url) {
+            self.news_picture_bytes = self.news_picture_bytes.saturating_sub(extra_frames(&moving));
+            self.moving_order.retain(|known| known != url);
+        }
+    }
+
+    fn store_picture(&mut self, url: String, handle: image::Handle, frost: Option<crate::community_screen::Frost>) {
         self.news_picture_failures.remove(&url);
         self.feed_pictures.came(&url, Instant::now());
         let old_bytes = self.news_pictures.get(&url).map_or(0, image_bytes)
@@ -113,17 +143,21 @@ impl Main {
                 skipped += 1;
                 continue;
             }
-            if let Some(removed) = self.news_pictures.remove(&oldest) {
-                self.news_picture_bytes = self.news_picture_bytes.saturating_sub(image_bytes(&removed));
-                self.news_asked.remove(&oldest);
-                if let Some(frost) = self.news_frosts.remove(&oldest) {
-                    self.news_picture_bytes = self.news_picture_bytes.saturating_sub(frost.pixels.len());
-                }
-                self.moving_pictures.remove(&oldest);
-                self.moving_order.retain(|known| known != &oldest);
-            }
+            self.remove_picture(&oldest);
             skipped = 0;
         }
+    }
+
+    // The caller removes the matching slots from news_picture_order in one pass.
+    fn remove_picture(&mut self, url: &str) {
+        self.news_asked.remove(url);
+        if let Some(removed) = self.news_pictures.remove(url) {
+            self.news_picture_bytes = self.news_picture_bytes.saturating_sub(image_bytes(&removed));
+        }
+        if let Some(frost) = self.news_frosts.remove(url) {
+            self.news_picture_bytes = self.news_picture_bytes.saturating_sub(frost.pixels.len());
+        }
+        self.remove_animation(url);
     }
 
     pub(super) fn pictures_task(&mut self, wanted: Vec<(String, u32)>) -> Task<Message> {
@@ -236,19 +270,49 @@ impl Main {
         Task::batch(pictures)
     }
 
+    pub(super) fn release_reading_pictures(&mut self) {
+        self.change_reading_pictures(Default::default());
+    }
+
+    fn change_reading_pictures(&mut self, next: std::collections::HashSet<String>) {
+        if self.kept_pictures.wide == next { return; }
+        if let Some(task) = self.kept_pictures.wide_task.take() { task.abort(); }
+        let before = std::mem::replace(&mut self.kept_pictures.wide, next);
+        if before.is_empty() { return; }
+        // Keep full-size art shared with the next post. An aborted request for
+        // that art must be eligible for a retry, even before its first reply.
+        for key in &before {
+            self.news_asked.remove(key);
+            if !self.kept_pictures.wide.contains(key) {
+                self.remove_picture(key);
+                self.news_picture_failures.remove(key);
+            }
+        }
+        self.news_picture_order.retain(|key| !before.contains(key) || self.kept_pictures.wide.contains(key));
+    }
+
+    pub(super) fn reading_pictures_task(&mut self) -> Task<Message> {
+        let Some(reading) = self.community_reading.as_ref().filter(|_| self.read_fade.value()) else {
+            return Task::none();
+        };
+        self.wide_pictures_task(reading.pictures())
+    }
+
     pub(super) fn wide_pictures_task(&mut self, urls: Vec<String>) -> Task<Message> {
-        self.kept_pictures.wide = urls.iter().map(|url| crate::community_screen::wide(url)).collect();
+        self.change_reading_pictures(urls.iter().map(|url| crate::community_screen::wide(url)).collect());
         let wanted: Vec<String> = urls.into_iter().filter(|url| self.ask_picture(&crate::community_screen::wide(url), Instant::now())).collect();
         if wanted.is_empty() {
             return Task::none();
         }
-        ui::streamed(move |push| {
+        let (task, handle) = ui::streamed(move |push| {
             for url in wanted {
                 let handle = crate::news::picture(&url).and_then(|bytes| fitted_bytes(&bytes, 1840));
                 if !push(Message::NewsPicture(crate::community_screen::wide(&url), handle)) {
                     return;
                 }
             }
-        })
+        }).abortable();
+        self.kept_pictures.wide_task = Some(handle);
+        task
     }
 }

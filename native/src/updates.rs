@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+mod verification;
+
 pub const PAGE: &str = "https://github.com/NaumRedlo/Dossier/releases";
 const LIST: &str = "https://api.github.com/repos/NaumRedlo/Dossier/releases?per_page=20";
 const SUMS: &str = "SHA256SUMS";
@@ -166,12 +168,14 @@ fn channels(json: &str, current: &str, platform: &str) -> Result<Channels, Strin
             let wanted = format!("dossier-{shown}-{platform}.zip");
             let archive = release.assets.iter().find(|asset| asset.name == wanted)?;
             let sums = release.assets.iter().find(|asset| asset.name == SUMS)?;
+            verification::asset(&archive.browser_download_url).ok()?;
+            verification::asset(&sums.browser_download_url).ok()?;
             Some((
                 at,
                 Release {
                     version: shown,
                     pre: release.prerelease,
-                    page: release.html_url.clone(),
+                    page: if verification::asset(&release.html_url).is_ok() { release.html_url.clone() } else { PAGE.into() },
                     archive: wanted,
                     url: archive.browser_download_url.clone(),
                     size: archive.size,
@@ -199,6 +203,7 @@ fn client(patience: Duration) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(patience)
+        .redirect(crate::net::redirects(verification::allowed))
         .user_agent(format!("Dossier/{}", crate::bot::BUILD))
         .build()
         .map_err(|e| e.to_string())
@@ -214,15 +219,14 @@ pub fn check_channel(preview: bool) -> Result<Option<Release>, String> {
 
 pub fn check_channels() -> Result<Channels, String> {
     let platform = platform().ok_or("no build for this system")?;
-    let text = client(Duration::from_secs(30))?
+    let response = client(Duration::from_secs(30))?
         .get(LIST)
         .header("Accept", "application/vnd.github+json")
         .send()
         .map_err(|e| e.to_string())?
         .error_for_status()
-        .map_err(|e| e.to_string())?
-        .text()
         .map_err(|e| e.to_string())?;
+    let text = crate::net::text(response, 4 * 1024 * 1024)?;
     channels(&text, crate::bot::BUILD, platform)
 }
 
@@ -280,9 +284,12 @@ fn binary_name() -> &'static str {
 fn payload_in(unpacked: &Path, place: &Place) -> Option<PathBuf> {
     let mut stack = vec![(unpacked.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
+        if !dir.symlink_metadata().ok()?.is_dir() { return None; }
         for entry in std::fs::read_dir(&dir).ok()?.flatten() {
             let path = entry.path();
-            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let kind = entry.file_type().ok()?;
+            if !kind.is_file() && !kind.is_dir() { return None; }
+            let is_dir = kind.is_dir();
             match place {
                 Place::Bundle(_) if is_dir && path.extension().is_some_and(|e| e == "app") => return Some(path),
                 Place::Binary(_) | Place::Source if !is_dir && entry.file_name() == binary_name() => return Some(path),
@@ -307,9 +314,23 @@ fn runnable(payload: &Path) {
     let _ = payload;
 }
 
-fn expected_sum(client: &reqwest::blocking::Client, release: &Release) -> Result<String, String> {
-    let text = client.get(&release.sums).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()).map_err(|e| e.to_string())?;
-    sum_for(&text, &release.archive).ok_or_else(|| "the archive is not in its checksums".to_owned())
+fn expected_sum(client: &reqwest::blocking::Client, release: &Release, pending: &Path) -> Result<String, String> {
+    let get = |url: reqwest::Url, max| {
+        let reply = client.get(url).send().and_then(|r| r.error_for_status()).map_err(|e| e.without_url().to_string())?;
+        crate::net::body(reply, max)
+    };
+    let mut url = verification::asset(&release.sums)?;
+    let manifest = get(url.clone(), verification::MANIFEST_LIMIT)?;
+    if let Some(key) = verification::configured()? {
+        if !url.path().ends_with("/SHA256SUMS") { return Err(DAMAGED.into()); }
+        url.set_path(&format!("{}.sig", url.path()));
+        let signature = get(url, 64)?;
+        verification::verify(&key, &manifest, &signature)?;
+        crate::private_file::write(&pending.join(SUMS), &manifest).map_err(|e| e.to_string())?;
+        crate::private_file::write(&pending.join(verification::SIGNATURE), &signature).map_err(|e| e.to_string())?;
+    }
+    let text = std::str::from_utf8(&manifest).map_err(|_| DAMAGED)?;
+    sum_for(text, &release.archive).ok_or_else(|| "the archive is not in its checksums".to_owned())
 }
 
 pub fn sum_for(sums: &str, name: &str) -> Option<String> {
@@ -317,17 +338,17 @@ pub fn sum_for(sums: &str, name: &str) -> Option<String> {
         let mut parts = line.split_whitespace();
         let sum = parts.next()?;
         let file = parts.next()?.trim_start_matches('*');
-        (file == name && sum.len() == 64).then(|| sum.to_ascii_lowercase())
+        (file == name && sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()) && parts.next().is_none()).then(|| sum.to_ascii_lowercase())
     })
 }
 
 fn download(client: &reqwest::blocking::Client, release: &Release, into: &Path, report: &mut dyn FnMut(Step) -> bool) -> Result<String, String> {
-    let mut response = client.get(&release.url).send().and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
+    let mut response = client.get(verification::asset(&release.url)?).send().and_then(|r| r.error_for_status()).map_err(|e| e.without_url().to_string())?;
     let total = response.content_length().or((release.size > 0).then_some(release.size));
     if total.is_some_and(|t| t > BIGGEST) {
         return Err("too big".to_owned());
     }
-    let mut file = std::fs::File::create(into).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::create_new(into).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut done = 0u64;
     let mut buffer = [0u8; 64 * 1024];
@@ -337,12 +358,12 @@ fn download(client: &reqwest::blocking::Client, release: &Release, into: &Path, 
         if n == 0 {
             break;
         }
-        file.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
-        hasher.update(&buffer[..n]);
         done += n as u64;
         if done > BIGGEST {
             return Err("too big".to_owned());
         }
+        file.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
+        hasher.update(&buffer[..n]);
         if told.elapsed() >= TELL_EVERY {
             told = Instant::now();
             if !report(Step::Downloading { done, total }) {
@@ -375,9 +396,16 @@ fn stage(shelf: &Path, release: &Release, place: &Place, report: &mut dyn FnMut(
     if version(&release.version).is_none() {
         return Err("invalid release version".into());
     }
+    verification::asset(&release.url)?;
+    verification::asset(&release.sums)?;
+    let platform = platform().ok_or("no build for this system")?;
+    if release.archive != format!("dossier-{}-{platform}.zip", release.version) { return Err(DAMAGED.into()); }
     let version_dir = shelf.join(&release.version);
     let dir = version_dir.join(channel(release.pre));
-    if let Some(staged) = ready_in(&dir, &release.version, place) {
+    let cached = || ready_in(&dir, &release.version, place).filter(|staged| {
+        matches!(verification::configured(), Ok(None)) || verification::checked(staged, place).is_ok()
+    });
+    if let Some(staged) = cached() {
         return Ok(staged);
     }
     std::fs::create_dir_all(&version_dir).map_err(|e| format!("{}: {e}", version_dir.display()))?;
@@ -386,7 +414,7 @@ fn stage(shelf: &Path, release: &Release, place: &Place, report: &mut dyn FnMut(
     let pending = tempfile::tempdir_in(&version_dir).map_err(|e| e.to_string())?;
     let unpacked = pending.path().join("unpacked");
     let client = client(Duration::from_secs(1800))?;
-    let expected = expected_sum(&client, release)?;
+    let expected = expected_sum(&client, release, pending.path())?;
     let archive = pending.path().join(&release.archive);
     let got = download(&client, release, &archive, report)?;
     if got != expected {
@@ -396,13 +424,14 @@ fn stage(shelf: &Path, release: &Release, place: &Place, report: &mut dyn FnMut(
         return Err("stopped".to_owned());
     }
     unpack(&archive, &unpacked)?;
-    let _ = std::fs::remove_file(&archive);
+    if verification::configured()?.is_none() { std::fs::remove_file(&archive).map_err(|e| e.to_string())?; }
     let payload = payload_in(&unpacked, place).ok_or(EMPTY)?;
     runnable(&payload);
-    std::fs::write(pending.path().join("ready"), &release.version).map_err(|e| e.to_string())?;
+    verification::seal(pending.path(), &payload)?;
+    crate::private_file::write(&pending.path().join("ready"), release.version.as_bytes()).map_err(|e| e.to_string())?;
     static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _publish = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(staged) = ready_in(&dir, &release.version, place) {
+    if let Some(staged) = cached() {
         return Ok(staged);
     }
     // A previous broken payload must not block a verified retry.
@@ -479,7 +508,14 @@ fn replace_and_start(
 }
 
 pub fn apply_and_launch(staged: &Staged, place: &Place, quiet: bool) -> Result<(), String> {
-    replace_and_start(staged, place, |what| launch(what, quiet)).map(|_| ())
+    if let Some(reason) = refusal(place) { return Err(reason.into()); }
+    let expected = verification::checked(staged, place).inspect_err(|_| {
+        let _ = std::fs::remove_file(staged.dir.join("ready"));
+    })?;
+    replace_and_start(staged, place, |what| {
+        if verification::digest(what)? != expected { return Err(DAMAGED.into()); }
+        launch(what, quiet)
+    }).map(|_| ())
 }
 
 fn launch(what: &Path, quiet: bool) -> Result<(), String> {
@@ -528,11 +564,15 @@ fn channel(preview: bool) -> &'static str {
 }
 
 fn ready_in(dir: &Path, version: &str, place: &Place) -> Option<Staged> {
-    if std::fs::read_to_string(dir.join("ready")).ok()?.trim() != version {
+    if !dir.symlink_metadata().ok()?.is_dir() || verification::read(&dir.join("ready"), 128).ok()? != version.as_bytes() {
         return None;
     }
     let payload = payload_in(&dir.join("unpacked"), place)?;
-    Some(Staged { version: version.into(), payload, dir: dir.to_owned() })
+    let staged = Staged { version: version.into(), payload, dir: dir.to_owned() };
+    // Discovery only. apply_and_launch always verifies the signed release
+    // immediately before moving the chosen payload.
+    verification::intact(&staged).ok()?;
+    Some(staged)
 }
 
 fn staged_newer(shelf: &Path, place: &Place, preview: bool) -> Option<Staged> {
@@ -541,6 +581,7 @@ fn staged_newer(shelf: &Path, place: &Place, preview: bool) -> Option<Staged> {
         .ok()?
         .flatten()
         .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_dir() { return None; }
             let name = entry.file_name().to_string_lossy().into_owned();
             let at = version(&name).filter(|at| *at > now)?;
             // Old shelves have no channel metadata. A fresh check will
@@ -589,18 +630,18 @@ mod tests {
 
     const LISTED: &str = r#"[
         {"tag_name": "v0.91.0", "draft": true, "prerelease": false, "html_url": "d", "assets": [
-            {"name": "dossier-0.91.0-windows-x64.zip", "browser_download_url": "https://x/d.zip", "size": 9},
-            {"name": "SHA256SUMS", "browser_download_url": "https://x/ds", "size": 1}]},
+            {"name": "dossier-0.91.0-windows-x64.zip", "browser_download_url": "https://github.com/NaumRedlo/Dossier/releases/download/test/d.zip", "size": 9},
+            {"name": "SHA256SUMS", "browser_download_url": "https://github.com/NaumRedlo/Dossier/releases/download/test/ds", "size": 1}]},
         {"tag_name": "v0.90.1", "prerelease": true, "html_url": "p", "assets": [
-            {"name": "dossier-0.90.1-windows-x64.zip", "browser_download_url": "https://x/p.zip", "size": 7},
-            {"name": "SHA256SUMS", "browser_download_url": "https://x/ps", "size": 1}]},
+            {"name": "dossier-0.90.1-windows-x64.zip", "browser_download_url": "https://github.com/NaumRedlo/Dossier/releases/download/test/p.zip", "size": 7},
+            {"name": "SHA256SUMS", "browser_download_url": "https://github.com/NaumRedlo/Dossier/releases/download/test/ps", "size": 1}]},
         {"tag_name": "v0.90.2", "prerelease": true, "html_url": "n", "assets": [
-            {"name": "dossier-0.90.2-windows-x64.zip", "browser_download_url": "https://x/n.zip", "size": 7}]},
+            {"name": "dossier-0.90.2-windows-x64.zip", "browser_download_url": "https://github.com/NaumRedlo/Dossier/releases/download/test/n.zip", "size": 7}]},
         {"tag_name": "v0.90.0", "prerelease": false, "html_url": "s", "assets": [
-            {"name": "dossier-0.90.0-windows-x64.zip", "browser_download_url": "https://x/s.zip", "size": 5},
-            {"name": "SHA256SUMS", "browser_download_url": "https://x/ss", "size": 1}]},
+            {"name": "dossier-0.90.0-windows-x64.zip", "browser_download_url": "https://github.com/NaumRedlo/Dossier/releases/download/test/s.zip", "size": 5},
+            {"name": "SHA256SUMS", "browser_download_url": "https://github.com/NaumRedlo/Dossier/releases/download/test/ss", "size": 1}]},
         {"tag_name": "v0.89.4", "prerelease": true, "html_url": "o", "assets": [
-            {"name": "dossier-0.89.4-windows-x64.zip", "browser_download_url": "https://x/o.zip", "size": 5}]}
+            {"name": "dossier-0.89.4-windows-x64.zip", "browser_download_url": "https://github.com/NaumRedlo/Dossier/releases/download/test/o.zip", "size": 5}]}
     ]"#;
 
     #[test]
@@ -626,8 +667,8 @@ mod tests {
         let found = newest(LISTED, "0.89.5", "windows-x64").unwrap().expect("an update");
         assert_eq!(found.version, "0.90.1");
         assert!(found.pre);
-        assert_eq!(found.url, "https://x/p.zip");
-        assert_eq!(found.sums, "https://x/ps");
+        assert_eq!(found.url, "https://github.com/NaumRedlo/Dossier/releases/download/test/p.zip");
+        assert_eq!(found.sums, "https://github.com/NaumRedlo/Dossier/releases/download/test/ps");
         assert_eq!(found.archive, "dossier-0.90.1-windows-x64.zip");
     }
 
@@ -680,6 +721,7 @@ mod tests {
             std::fs::create_dir_all(dir.join("unpacked")).unwrap();
             std::fs::write(dir.join("ready"), version).unwrap();
             std::fs::write(dir.join("unpacked").join(binary_name()), b"payload").unwrap();
+            verification::seal(dir, &dir.join("unpacked").join(binary_name())).unwrap();
         };
         stage(&shelf.join("9.0.2"), "9.0.2"); // older app, unknown channel
         stage(&shelf.join("9.0.1/preview"), "9.0.1");
@@ -690,6 +732,38 @@ mod tests {
         assert_eq!(staged_newer(shelf, &place, false).unwrap().version, "9.0.0");
         stage(&shelf.join("9.0.1/stable"), "9.0.1");
         assert!(staged_newer(shelf, &place, true).unwrap().dir.ends_with("stable"));
+    }
+
+    #[test]
+    fn both_update_assets_are_checked_before_selection() {
+        for name in ["p.zip", "ps"] {
+            let replaced = LISTED.replace(&format!("https://github.com/NaumRedlo/Dossier/releases/download/test/{name}"),
+                                          "https://not-github.example/file");
+            assert!(newest(&replaced, "0.90.0", "windows-x64").unwrap().is_none());
+        }
+        assert!(sum_for(&format!("{}  file", "z".repeat(64)), "file").is_none());
+    }
+
+    #[test]
+    fn a_ready_marker_never_authorizes_a_changed_executable() {
+        let temp = tempfile::tempdir().unwrap();
+        let installed = temp.path().join("current");
+        std::fs::write(&installed, b"current").unwrap();
+        let place = Place::Binary(installed.clone());
+        let dir = temp.path().join("9.0.0/stable");
+        let unpacked = dir.join("unpacked");
+        std::fs::create_dir_all(&unpacked).unwrap();
+        let binary = unpacked.join(binary_name());
+        std::fs::write(dir.join("ready"), "9.0.0").unwrap();
+        std::fs::write(&binary, b"original").unwrap();
+        assert!(staged_newer(temp.path(), &place, true).is_none());
+        verification::seal(&dir, &binary).unwrap();
+        let staged = staged_newer(temp.path(), &place, true).unwrap();
+        std::fs::write(binary, b"tampered").unwrap();
+        assert!(staged_newer(temp.path(), &place, true).is_none());
+        assert_eq!(apply_and_launch(&staged, &place, false), Err(DAMAGED.to_owned()));
+        assert_eq!(std::fs::read(installed).unwrap(), b"current");
+        assert!(!dir.join("ready").exists());
     }
 
     #[test]

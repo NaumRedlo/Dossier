@@ -6,11 +6,21 @@ use hyper_util::client::proxy::matcher::Matcher;
 
 const HEAD_MOST: usize = 8192;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Way {
     Direct,
     Http { host: String, port: u16, auth: Option<String> },
     Socks { host: String, port: u16, login: Option<(String, String)> },
+}
+
+impl std::fmt::Debug for Way {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Direct => f.write_str("Direct"),
+            Self::Http { port, .. } => f.debug_struct("Http").field("port", port).finish_non_exhaustive(),
+            Self::Socks { port, .. } => f.debug_struct("Socks").field("port", port).finish_non_exhaustive(),
+        }
+    }
 }
 
 fn own_machine(host: &str) -> bool {
@@ -53,6 +63,9 @@ fn dial(host: &str, port: u16, patience: Duration) -> Result<TcpStream, String> 
 }
 
 fn through_http(stream: &mut TcpStream, host: &str, port: u16, auth: Option<&str>) -> Result<(), String> {
+    if [host, auth.unwrap_or_default()].iter().any(|value| value.contains(['\r', '\n', '\0'])) {
+        return Err("invalid proxy header".into());
+    }
     let named = if host.contains(':') { format!("[{host}]") } else { host.to_owned() };
     let mut asked = format!("CONNECT {named}:{port} HTTP/1.1\r\nHost: {named}:{port}\r\n");
     if let Some(auth) = auth {
@@ -93,7 +106,7 @@ fn through_socks(stream: &mut TcpStream, host: &str, port: u16, login: Option<&(
             stream.write_all(&asked).map_err(said)?;
             let mut answer = [0u8; 2];
             stream.read_exact(&mut answer).map_err(said)?;
-            if answer[1] != 0 {
+            if answer != [1, 0] {
                 return Err("the proxy refused the login".into());
             }
         }
@@ -105,7 +118,7 @@ fn through_socks(stream: &mut TcpStream, host: &str, port: u16, login: Option<&(
     stream.write_all(&asked).map_err(said)?;
     let mut answer = [0u8; 4];
     stream.read_exact(&mut answer).map_err(said)?;
-    if answer[1] != 0 {
+    if answer[0] != 5 || answer[1] != 0 || answer[2] != 0 {
         return Err(format!("the proxy refused: code {}", answer[1]));
     }
     let rest = match answer[3] {
@@ -186,6 +199,35 @@ mod tests {
         let mut said = [0u8; 4];
         stream.read_exact(&mut said).unwrap();
         assert_eq!(&said, b"ping");
+    }
+
+    #[test]
+    fn the_proxy_never_prints_credentials_or_sends_injected_headers() {
+        let proxy = Way::Http { host: "test".into(), port: 80, auth: Some("secret".into()) };
+        let socks = Way::Socks { host: "test".into(), port: 1, login: Some(("secret".into(), "secret".into())) };
+        assert!(!format!("{proxy:?} {socks:?}").contains("secret"));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        for bad in ["line\n", "a\rb", "a\0b"] {
+            assert!(through_http(&mut stream, bad, 80, None).is_err());
+            assert!(through_http(&mut stream, "test", 80, Some(bad)).is_err());
+        }
+        drop(stream);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn socks_replies_check_both_protocol_versions() {
+        for answer in [&[5, 2, 5, 0][..], &[5, 0, 4, 0, 0, 1, 1, 2, 3, 4, 0, 80]] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            stream.set_read_timeout(Some(PATIENCE)).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.write_all(answer).unwrap();
+            let err = through_socks(&mut stream, "example", 80, Some(&("a".into(), "b".into()))).unwrap_err();
+            assert!(err.contains("refused"));
+        }
     }
 
     #[test]

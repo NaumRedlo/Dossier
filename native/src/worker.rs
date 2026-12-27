@@ -9,7 +9,7 @@ use crate::render;
 
 pub mod journal;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Setup {
     pub server: String,
     pub token: String,
@@ -19,6 +19,12 @@ pub struct Setup {
     pub own_songs: PathBuf,
     pub gpu: bool,
     pub cache_limit_mb: u32,
+}
+
+impl std::fmt::Debug for Setup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Setup").field("gpu", &self.gpu).field("cache_limit_mb", &self.cache_limit_mb).finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +51,7 @@ pub enum Step {
     Stopped,
 }
 
-static ON: AtomicBool = AtomicBool::new(false);
+static ACTIVE_RUN: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 static DRAWING: AtomicBool = AtomicBool::new(false);
 static HOLDING: AtomicBool = AtomicBool::new(false);
 static PREFETCHING: AtomicBool = AtomicBool::new(false);
@@ -61,8 +67,20 @@ const CLAIM_WAIT: Duration = Duration::from_secs(15);
 const SONGS_REFRESH: Duration = Duration::from_secs(300);
 const PREFETCH_BATCH: usize = 3;
 
+fn start_run_token() -> Arc<AtomicBool> {
+    let token = Arc::new(AtomicBool::new(true));
+    let mut active = ACTIVE_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(prev) = active.replace(token.clone()) {
+        prev.store(false, Ordering::SeqCst);
+    }
+    token
+}
+
 pub fn stop() {
-    ON.store(false, Ordering::SeqCst);
+    let mut active = ACTIVE_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(flag) = active.take() {
+        flag.store(false, Ordering::SeqCst);
+    }
 }
 
 pub fn set_cache_limit_mb(mb: u32) {
@@ -95,30 +113,30 @@ pub fn holding() -> bool {
 }
 
 pub fn run(setup: Setup) -> iced::Task<(Instant, Step)> {
-    crate::ui::streamed(move |push| work(&setup, &mut |step| push((Instant::now(), step))))
+    let token = start_run_token();
+    crate::ui::streamed(move |push| work(&setup, &token, &mut |step| push((Instant::now(), step))))
 }
 
-fn nap(for_how_long: Duration) -> bool {
+fn nap(for_how_long: Duration, run: &AtomicBool) -> bool {
     let until = Instant::now() + for_how_long;
     while Instant::now() < until {
-        if !ON.load(Ordering::SeqCst) {
+        if !run.load(Ordering::SeqCst) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    ON.load(Ordering::SeqCst)
+    run.load(Ordering::SeqCst)
 }
 
-fn work(setup: &Setup, push: &mut dyn FnMut(Step) -> bool) {
+fn work(setup: &Setup, run: &Arc<AtomicBool>, push: &mut dyn FnMut(Step) -> bool) {
     set_cache_limit_mb(setup.cache_limit_mb);
-    ON.store(true, Ordering::SeqCst);
-    while ON.load(Ordering::SeqCst) {
+    while run.load(Ordering::SeqCst) {
         if render::busy() {
             let _ = bot::claim(&setup.server, &setup.token, &setup.name, false, Duration::ZERO);
             if let Ok(hello) = bot::hello(&setup.server, &setup.token, &setup.name) {
-                prefetch_upcoming(setup.songs.clone(), hello.upcoming);
+                prefetch_upcoming(setup.songs.clone(), hello.upcoming, run.clone());
             }
-            if !push(Step::Resting) || !nap(RESTING) {
+            if !push(Step::Resting) || !nap(RESTING, run) {
                 break;
             }
             continue;
@@ -133,7 +151,7 @@ fn work(setup: &Setup, push: &mut dyn FnMut(Step) -> bool) {
                     HOLDING.store(false, Ordering::SeqCst);
                     break;
                 }
-                let outcome = one(setup, &job, push);
+                let outcome = one(setup, &job, run, push);
                 HOLDING.store(false, Ordering::SeqCst);
                 match outcome {
                     Ok(()) => {
@@ -153,22 +171,27 @@ fn work(setup: &Setup, push: &mut dyn FnMut(Step) -> bool) {
                 let hello = bot::hello(&setup.server, &setup.token, &setup.name).ok();
                 let waiting = hello.as_ref().map_or(0, |h| h.waiting);
                 if let Some(hello) = hello {
-                    prefetch_upcoming(setup.songs.clone(), hello.upcoming);
+                    prefetch_upcoming(setup.songs.clone(), hello.upcoming, run.clone());
                 }
                 let rest = if asked.elapsed() >= CLAIM_WAIT / 2 { Duration::ZERO } else { RESTING };
-                if !push(Step::Waiting { waiting }) || !nap(rest) {
+                if !push(Step::Waiting { waiting }) || !nap(rest, run) {
                     break;
                 }
             }
             Err(why) => {
-                if !push(Step::Offline(why.to_string())) || !nap(QUIET) {
+                if !push(Step::Offline(why.to_string())) || !nap(QUIET, run) {
                     break;
                 }
             }
         }
     }
     let _ = bot::claim(&setup.server, &setup.token, &setup.name, false, Duration::ZERO);
-    ON.store(false, Ordering::SeqCst);
+    run.store(false, Ordering::SeqCst);
+    let mut active = ACTIVE_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if active.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, run)) {
+        *active = None;
+    }
+    drop(active);
     push(Step::Stopped);
 }
 
@@ -176,28 +199,22 @@ fn place() -> PathBuf {
     crate::sources::own_root().join("cache").join("farm")
 }
 
-fn one(setup: &Setup, job: &bot::Job, push: &mut dyn FnMut(Step) -> bool) -> Result<(), String> {
-    let folder = place().join(&job.id);
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let outcome = draw_and_send(setup, job, &folder, push);
-    let _ = std::fs::remove_dir_all(&folder);
-    outcome
+fn one(setup: &Setup, job: &bot::Job, run: &Arc<AtomicBool>, push: &mut dyn FnMut(Step) -> bool) -> Result<(), String> {
+    bot::check_job_id(&job.id).map_err(|e| e.to_string())?;
+    let root = place();
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let folder = tempfile::Builder::new().prefix("render-").tempdir_in(root).map_err(|e| e.to_string())?;
+    draw_and_send(setup, job, folder.path(), run, push)
+}
+
+fn render_size(width: u32, height: u32) -> (u32, u32) {
+    (width.clamp(640, 3840), height.clamp(360, 2160))
 }
 
 fn record_job(id: &str, stage: &str, event: &str) {
-    use std::io::Write;
     let path = crate::sources::own_root().join("worker-events.log");
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true);
-    if path.metadata().is_ok_and(|m| m.len() >= 1_048_576) {
-        options.truncate(true);
-    } else {
-        options.append(true);
-    }
-    if let Ok(mut file) = options.open(path) {
-        let _ = writeln!(file, "{} job={:?} stage={} {}", jiff::Timestamp::now(), id, stage, event);
-    }
+    let line = format!("{} job={:?} stage={} {}\n", jiff::Timestamp::now(), id, stage, event);
+    crate::crash::append_stream(&path, line.as_bytes());
 }
 
 // The server releases the claim before replying to the upload. A concurrent
@@ -209,7 +226,7 @@ fn job_outcome(outcome: Result<(), String>, lost: bool, stage: &str) -> Result<(
     outcome
 }
 
-fn draw_and_send(setup: &Setup, job: &bot::Job, folder: &Path, push: &mut dyn FnMut(Step) -> bool) -> Result<(), String> {
+fn draw_and_send(setup: &Setup, job: &bot::Job, folder: &Path, run: &Arc<AtomicBool>, push: &mut dyn FnMut(Step) -> bool) -> Result<(), String> {
     let title = job.title.clone();
     let progress = Arc::new(Mutex::new(serde_json::json!({"stage": "getting"})));
     let lost = Arc::new(AtomicBool::new(false));
@@ -241,7 +258,7 @@ fn draw_and_send(setup: &Setup, job: &bot::Job, folder: &Path, push: &mut dyn Fn
             }
         })
     };
-    let outcome = steps(setup, job, folder, &title, &progress, &lost, push);
+    let outcome = steps(setup, job, folder, &title, &progress, &lost, run, push);
     finished.store(true, Ordering::SeqCst);
     let _ = beating.join();
     let progress = progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -262,13 +279,14 @@ fn steps(
     title: &str,
     progress: &Arc<Mutex<serde_json::Value>>,
     lost: &Arc<AtomicBool>,
+    run: &Arc<AtomicBool>,
     push: &mut dyn FnMut(Step) -> bool,
 ) -> Result<(), String> {
     let gone = |push: &mut dyn FnMut(Step) -> bool, step: Step| -> Result<(), String> {
         if lost.load(Ordering::SeqCst) {
             return Err(CLAIM_LOST.to_owned());
         }
-        if !push(step) || !ON.load(Ordering::SeqCst) {
+        if !push(step) || !run.load(Ordering::SeqCst) {
             return Err("the worker was switched off".to_owned());
         }
         Ok(())
@@ -279,9 +297,10 @@ fn steps(
     let replay_bytes = bot::job_file(&setup.server, &setup.token, &setup.name, &job.id, "replay", &replay)
         .map_err(|e| format!("the replay: {e}"))?;
     gone(push, Step::Detail { title: title.into(), key: "worker-getting-replay", detail: format!("{} KiB", replay_bytes.div_ceil(1024)), progress: None })?;
-    let map = map_for(setup, &job.beatmap_md5, job.beatmapset_id, title, lost, push)?;
+    let map = map_for(setup, &job.beatmap_md5, job.beatmapset_id, title, lost, run, push)?;
+    let _active_map_pin = pin_active_map(&map);
     if !job.upcoming.is_empty() {
-        prefetch_upcoming(setup.songs.clone(), job.upcoming.clone());
+        prefetch_upcoming(setup.songs.clone(), job.upcoming.clone(), run.clone());
     }
     let skin = match &job.skin {
         Some(skin) => {
@@ -304,7 +323,7 @@ fn steps(
         map_hash: job.beatmap_md5.clone(),
         ffmpeg: setup.ffmpeg.clone(),
         out: raw.clone(),
-        size: (job.settings.width.max(640), job.settings.height.max(360)),
+        size: render_size(job.settings.width, job.settings.height),
         fps: job.settings.fps.clamp(24, 240),
         crf: 20,
         max_bytes: Some(crate::telegram_video::limit(job.most)),
@@ -328,10 +347,17 @@ fn steps(
         progress: None,
     })?;
     gone(push, stage("worker-read-replay"))?;
+    struct DrawingGuard;
+    impl Drop for DrawingGuard {
+        fn drop(&mut self) {
+            DRAWING.store(false, Ordering::SeqCst);
+        }
+    }
     DRAWING.store(true, Ordering::SeqCst);
+    let _drawing_guard = DrawingGuard;
     let started = Instant::now();
     let mut last: Option<render::Step> = None;
-    render::perform(ask, &mut |step| {
+    let ran = render::try_perform(ask, &mut |step| {
         let next = match &step {
             render::Step::ReplayRead => Some("worker-read-map"),
             render::Step::MapOnDisk => Some("worker-judge"),
@@ -350,14 +376,17 @@ fn steps(
                 *said = serde_json::json!({"stage": "drawing", "done": frames, "total": of, "seconds_left": left_seconds, "fps": fps});
             }
             let keep = push(Step::Drawing { title: title.to_owned(), done: *frames, of: *of, left_seconds: *left_seconds, fps });
-            if !keep || !ON.load(Ordering::SeqCst) || lost.load(Ordering::SeqCst) {
+            if !keep || !run.load(Ordering::SeqCst) || lost.load(Ordering::SeqCst) {
                 render::stop();
             }
         }
         last = Some(step);
         true
     });
-    DRAWING.store(false, Ordering::SeqCst);
+    drop(_drawing_guard);
+    if !ran {
+        return Err("local render started".to_owned());
+    }
     let (raw, drawn_media) = match last {
         Some(render::Step::Saved(path, media)) => (path, media),
         Some(render::Step::Failed(why)) => return Err(why),
@@ -512,6 +541,7 @@ impl CachedSet {
 struct MapCache {
     root: PathBuf,
     manifest: MapCacheManifest,
+    pinned: HashMap<String, usize>,
 }
 
 impl MapCache {
@@ -520,7 +550,31 @@ impl MapCache {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        MapCache { root, manifest }
+        MapCache { root, manifest, pinned: HashMap::new() }
+    }
+
+    fn folder_name_of(&self, path: &Path) -> Option<String> {
+        let relative = path.strip_prefix(&self.root).ok()?;
+        let first = relative.components().next()?;
+        Some(first.as_os_str().to_string_lossy().into_owned())
+    }
+
+    fn pin(&mut self, folder: &str) {
+        *self.pinned.entry(folder.to_owned()).or_insert(0) += 1;
+    }
+
+    fn unpin(&mut self, folder: &str) {
+        if let Some(count) = self.pinned.get_mut(folder) {
+            if *count <= 1 {
+                self.pinned.remove(folder);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    fn is_pinned(&self, folder: &str) -> bool {
+        self.pinned.get(folder).is_some_and(|c| *c > 0)
     }
 
     fn save(&self) {
@@ -612,7 +666,7 @@ impl MapCache {
                 .sets
                 .iter()
                 .enumerate()
-                .filter(|(_, set)| Some(set.folder.as_str()) != keep)
+                .filter(|(_, set)| Some(set.folder.as_str()) != keep && !self.is_pinned(&set.folder))
                 .min_by_key(|(_, set)| (set.retention(), set.last_used, set.hits))
                 .map(|(idx, _)| idx);
             let Some(idx) = victim else {
@@ -696,8 +750,27 @@ fn find_local_song(songs: &[PathBuf], hash: &str) -> Option<PathBuf> {
     SONGS_LOOKUP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).find(songs, hash)
 }
 
-fn prefetch_upcoming(songs: Vec<PathBuf>, upcoming: Vec<bot::QueuedMap>) {
-    if upcoming.is_empty() || !ON.load(Ordering::SeqCst) {
+struct MapPin(Option<String>);
+
+impl Drop for MapPin {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0.take() {
+            with_map_cache(|cache| cache.unpin(&folder));
+        }
+    }
+}
+
+fn pin_active_map(map_path: &Path) -> MapPin {
+    let name = with_map_cache(|cache| {
+        let folder = cache.folder_name_of(map_path)?;
+        cache.pin(&folder);
+        Some(folder)
+    });
+    MapPin(name)
+}
+
+fn prefetch_upcoming(songs: Vec<PathBuf>, upcoming: Vec<bot::QueuedMap>, run: Arc<AtomicBool>) {
+    if upcoming.is_empty() || !run.load(Ordering::SeqCst) {
         return;
     }
     if PREFETCHING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
@@ -713,7 +786,7 @@ fn prefetch_upcoming(songs: Vec<PathBuf>, upcoming: Vec<bot::QueuedMap>) {
         let _guard = Guard;
         let cache_root = map_cache_dir();
         for item in upcoming.into_iter().take(PREFETCH_BATCH) {
-            if !ON.load(Ordering::SeqCst) {
+            if !run.load(Ordering::SeqCst) {
                 break;
             }
             let already_cached = with_map_cache(|cache| cache.has(&item.beatmap_md5));
@@ -725,7 +798,7 @@ fn prefetch_upcoming(songs: Vec<PathBuf>, upcoming: Vec<bot::QueuedMap>) {
                 item.beatmapset_id,
                 &cache_root,
                 &AtomicBool::new(false),
-                &mut |_| ON.load(Ordering::SeqCst),
+                &mut |_| run.load(Ordering::SeqCst),
             ) {
                 if let Some(folder) = map.file.parent() {
                     let limit = cache_limit_bytes();
@@ -756,7 +829,7 @@ fn map_event(title: &str, event: crate::maps::Trace) -> Option<Step> {
     Some(Step::Stage { title: title.into(), key })
 }
 
-fn map_for(setup: &Setup, hash: &str, set: Option<u64>, title: &str, lost: &AtomicBool, push: &mut dyn FnMut(Step) -> bool) -> Result<PathBuf, String> {
+fn map_for(setup: &Setup, hash: &str, set: Option<u64>, title: &str, lost: &AtomicBool, run: &AtomicBool, push: &mut dyn FnMut(Step) -> bool) -> Result<PathBuf, String> {
     let stage = |key| Step::Stage { title: title.to_owned(), key };
     if !push(stage("worker-map-cache")) { return Err("worker stopped".into()); }
     if let Some(cached) = with_map_cache(|cache| cache.lookup(hash, unix_now())) {
@@ -770,7 +843,7 @@ fn map_for(setup: &Setup, hash: &str, set: Option<u64>, title: &str, lost: &Atom
     }
     let cache_root = map_cache_dir();
     match crate::maps::bring_traced(hash, set, &cache_root, lost, &mut |event| {
-        ON.load(Ordering::SeqCst) && map_event(title, event).is_none_or(&mut *push)
+        run.load(Ordering::SeqCst) && map_event(title, event).is_none_or(&mut *push)
     }) {
         crate::maps::Step::Done(map) => {
             push(stage("worker-map-index"));
@@ -818,38 +891,33 @@ fn prepare_skin(cache: &Path, skin: &bot::JobSkin, fetch: impl FnOnce(&Path) -> 
         if let Ok(root) = skin_root(&destination) { return Ok(root); }
     }
     std::fs::create_dir_all(cache).map_err(|e| e.to_string())?;
-    let staging = cache.join(format!(".{hash}.part"));
-    if staging.exists() { std::fs::remove_dir_all(&staging).map_err(|e| e.to_string())?; }
-    std::fs::create_dir(&staging).map_err(|e| e.to_string())?;
-    let result = (|| {
-        let archive = staging.join("skin.osk");
-        fetch(&archive)?;
-        let size = std::fs::metadata(&archive).map_err(|e| e.to_string())?.len();
-        if size == 0 || size > SKIN_ARCHIVE_LIMIT { return Err("the skin archive is empty or too large".into()); }
-        if skin.size > 0 && size != skin.size { return Err("the skin archive size does not match the job".into()); }
-        use sha2::Digest;
-        let mut file = std::fs::File::open(&archive).map_err(|e| e.to_string())?;
-        let actual = if hash.len() == 64 {
-            let mut digest = sha2::Sha256::new();
-            std::io::copy(&mut file, &mut digest).map_err(|e| e.to_string())?;
-            format!("{:x}", digest.finalize())
-        } else {
-            let mut digest = md5::Md5::new();
-            std::io::copy(&mut file, &mut digest).map_err(|e| e.to_string())?;
-            format!("{:x}", digest.finalize())
-        };
-        if actual != hash { return Err("the skin archive checksum does not match the job".into()); }
-        let extracted = staging.join("files");
-        unpack_worker_skin(&archive, &extracted)?;
-        let root = skin_root(&extracted)?;
-        let relative = root.strip_prefix(&extracted).map_err(|e| e.to_string())?.to_path_buf();
-        std::fs::write(extracted.join(SKIN_READY), &hash).map_err(|e| e.to_string())?;
-        if destination.exists() { std::fs::remove_dir_all(&destination).map_err(|e| e.to_string())?; }
-        std::fs::rename(&extracted, &destination).map_err(|e| e.to_string())?;
-        Ok(destination.join(relative))
-    })();
-    let _ = std::fs::remove_dir_all(&staging);
-    result
+    let pending = tempfile::Builder::new().prefix(".skin-").tempdir_in(cache).map_err(|e| e.to_string())?;
+    let staging = pending.path();
+    let archive = staging.join("skin.osk");
+    fetch(&archive)?;
+    let size = std::fs::metadata(&archive).map_err(|e| e.to_string())?.len();
+    if size == 0 || size > SKIN_ARCHIVE_LIMIT { return Err("the skin archive is empty or too large".into()); }
+    if skin.size > 0 && size != skin.size { return Err("the skin archive size does not match the job".into()); }
+    use sha2::Digest;
+    let mut file = std::fs::File::open(&archive).map_err(|e| e.to_string())?;
+    let actual = if hash.len() == 64 {
+        let mut digest = sha2::Sha256::new();
+        std::io::copy(&mut file, &mut digest).map_err(|e| e.to_string())?;
+        format!("{:x}", digest.finalize())
+    } else {
+        let mut digest = md5::Md5::new();
+        std::io::copy(&mut file, &mut digest).map_err(|e| e.to_string())?;
+        format!("{:x}", digest.finalize())
+    };
+    if actual != hash { return Err("the skin archive checksum does not match the job".into()); }
+    let extracted = staging.join("files");
+    unpack_worker_skin(&archive, &extracted)?;
+    let root = skin_root(&extracted)?;
+    let relative = root.strip_prefix(&extracted).map_err(|e| e.to_string())?.to_path_buf();
+    std::fs::write(extracted.join(SKIN_READY), &hash).map_err(|e| e.to_string())?;
+    if destination.exists() { std::fs::remove_dir_all(&destination).map_err(|e| e.to_string())?; }
+    std::fs::rename(&extracted, &destination).map_err(|e| e.to_string())?;
+    Ok(destination.join(relative))
 }
 
 fn unpack_worker_skin(archive: &Path, into: &Path) -> Result<(), String> {
@@ -942,6 +1010,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_jobs_cannot_reach_the_worker_or_read_secrets_from_debug() {
+        let setup = Setup {
+            server: "https://example.net".into(), name: "test".into(), token: "worker-credential".into(),
+            ffmpeg: PathBuf::new(), songs: vec![], own_songs: PathBuf::new(), gpu: false, cache_limit_mb: 1,
+        };
+        assert!(!format!("{setup:?}").contains(&setup.token));
+        let run = Arc::new(AtomicBool::new(true));
+        let mut job: bot::Job = serde_json::from_str(
+            r#"{"id":"job","beatmap_md5":"m","settings":{"width":1280,"height":720,"fps":60}}"#,
+        ).unwrap();
+        for bad in ["../bad", "/absolute", "a/b", r"a\b"] {
+            job.id = bad.to_owned();
+            assert!(one(&setup, &job, &run, &mut |_| panic!("invalid jobs never start")).unwrap_err().contains("invalid job id"));
+        }
+    }
+
+    #[test]
+    fn the_remote_worker_has_a_fixed_render_budget() {
+        assert_eq!(render_size(u32::MAX, u32::MAX), (3840, 2160));
+        assert_eq!(render_size(1920, 1080), (1920, 1080));
+        assert_eq!(render_size(0, 0), (640, 360));
+        assert_eq!(crate::net::REPLAY_LIMIT, 32 * 1024 * 1024);
+    }
+
+    #[test]
     fn body_progress_does_not_imply_server_acceptance() {
         let mut events = Vec::new();
         let result = upload_with_progress(100, "test", &mut |event| { events.push(event); true }, |mut tell| {
@@ -1031,6 +1124,7 @@ mod tests {
         std::fs::write(stale.join("partial.png"), b"partial").unwrap();
         assert!(prepare_skin(&root, &skin, |path| { std::fs::write(path, b"partial").unwrap(); Err("disconnected".into()) }).is_err());
         assert!(!root.join(format!(".{}.part", skin.hash)).exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "failed imports leave only the previous cache");
         let loaded = prepare_skin(&root, &skin, |path| { std::fs::write(path, &bytes).unwrap(); Ok(bytes.len() as u64) }).unwrap();
         assert!(loaded.join("skin.ini").is_file());
         assert!(!loaded.join("partial.png").exists());
@@ -1138,7 +1232,29 @@ mod tests {
         assert!(dir_new.is_dir());
         assert!(!dir_hot.exists());
 
+        // A pinned active set survives when a prefetched set trims the cache.
+        let pinned_name = reopened.folder_name_of(&dir_new.join("a.osu")).expect("folder inside cache");
+        assert_eq!(pinned_name, "3 new");
+        reopened.pin(&pinned_name);
+        let dir_pref = root.join("set-pref");
+        std::fs::create_dir_all(&dir_pref).unwrap();
+        std::fs::write(dir_pref.join("p.osu"), "osu file format v14\n[Metadata]\nTitle:Pref\n").unwrap();
+        std::fs::write(dir_pref.join("blob.bin"), vec![1u8; 4000]).unwrap();
+        reopened.record_folder(&dir_pref, 1_900, 100, false);
+        assert!(dir_new.is_dir(), "pinned active beatmap folder must not be evicted by prefetch");
+        reopened.unpin(&pinned_name);
+        reopened.trim(100, Some("set-pref"));
+        assert!(!dir_new.exists(), "unpinned folder becomes evictable again");
+
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn worker_stop_invalidates_a_freshly_started_token_without_race() {
+        let token = start_run_token();
+        assert!(token.load(Ordering::SeqCst));
+        stop();
+        assert!(!token.load(Ordering::SeqCst));
     }
 
     #[test]

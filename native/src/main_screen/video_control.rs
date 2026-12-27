@@ -224,7 +224,7 @@ impl Main {
                 let level = level.clamp(0.0, 1.0);
                 self.settings.player_level = level;
                 self.settings.player_muted = false;
-                let _ = self.settings.save();
+                self.mark_settings_dirty();
                 if let Some(player) = &self.player {
                     let mut player = player.borrow_mut();
                     player.set_level(level);
@@ -262,7 +262,7 @@ impl Main {
                     return Task::none();
                 }
                 self.settings.player_rate = rate;
-                let _ = self.settings.save();
+                self.mark_settings_dirty();
                 if let Some(player) = &self.player {
                     player.borrow_mut().set_rate(rate);
                 }

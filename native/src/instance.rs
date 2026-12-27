@@ -1,5 +1,5 @@
-use std::hash::{BuildHasher, RandomState};
-use std::io::{BufRead, BufReader, Write};
+use subtle::ConstantTimeEq;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,7 +35,7 @@ impl Said {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Card {
     port: u16,
     key: String,
@@ -51,11 +51,11 @@ pub struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect_timeout(&at(self.card.port), KNOCK);
-        if held(&self.file).is_some_and(|card| card.key == self.card.key) {
+        if self.card.port != 0 && held(&self.file).is_some_and(|card| card.key == self.card.key) {
             let _ = std::fs::remove_file(&self.file);
         }
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect_timeout(&at(self.card.port), KNOCK);
     }
 }
 
@@ -69,12 +69,24 @@ fn at(port: u16) -> SocketAddr {
 }
 
 fn held(file: &Path) -> Option<Card> {
-    serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
+    let bytes = crate::net::limited(std::fs::File::open(file).ok()?, 16 * 1024).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
-fn key() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-    format!("{:016x}{:016x}", RandomState::new().hash_one(std::process::id()), RandomState::new().hash_one(nanos))
+fn key() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn line_from(stream: impl Read) -> Option<String> {
+    let mut line = String::new();
+    BufReader::new(stream.take(128)).read_line(&mut line).ok()?;
+    line.strip_suffix('\n').map(|s| s.trim_end_matches('\r').to_owned())
+}
+
+fn publish(file: &Path, card: &Card) -> std::io::Result<()> {
+    crate::private_file::write(file, &serde_json::to_vec(card)?)
 }
 
 fn ask(card: &Card, said: Said) -> bool {
@@ -86,8 +98,7 @@ fn ask(card: &Card, said: Said) -> bool {
     if writeln!(stream, "{} {}", card.key, said.word()).is_err() {
         return false;
     }
-    let mut answer = String::new();
-    BufReader::new(stream).read_line(&mut answer).is_ok() && answer.trim() == "ok"
+    line_from(stream).as_deref() == Some("ok")
 }
 
 fn gone(card: &Card, within: Duration) -> bool {
@@ -113,16 +124,10 @@ fn serve(listener: TcpListener, key: String, closed: Arc<AtomicBool>, tell: Box<
         };
         let _ = stream.set_read_timeout(Some(ANSWER));
         let _ = stream.set_write_timeout(Some(ANSWER));
-        let mut line = String::new();
-        let Ok(reader) = stream.try_clone() else {
-            continue;
-        };
-        if BufReader::new(reader).read_line(&mut line).is_err() {
-            continue;
-        }
-        let Some(said) = line.trim().split_once(' ').filter(|(given, _)| *given == key).and_then(|(_, word)| Said::read(word)) else {
-            continue;
-        };
+        let Some(line) = line_from(&stream) else { continue; };
+        let Some((given, word)) = line.split_once(' ') else { continue; };
+        if !bool::from(given.as_bytes().ct_eq(key.as_bytes())) { continue; }
+        let Some(said) = Said::read(word) else { continue; };
         tell(said);
         let _ = writeln!(stream, "ok");
     }
@@ -135,20 +140,23 @@ pub fn claim_at(file: &Path, version: &str, program: &str, leaving: Duration, te
             return Claim::Theirs;
         }
     }
-    let Ok(listener) = TcpListener::bind(at(0)) else {
-        return Claim::Ours(Guard { file: file.to_path_buf(), card: Card { port: 0, key: String::new(), version: version.to_owned(), program: program.to_owned() }, closed: Arc::new(AtomicBool::new(true)) });
+    let standalone = || Claim::Ours(Guard {
+        file: file.to_path_buf(),
+        card: Card { port: 0, key: String::new(), version: version.to_owned(), program: program.to_owned() },
+        closed: Arc::new(AtomicBool::new(true)),
+    });
+    let (Ok(listener), Some(key)) = (TcpListener::bind(at(0)), key()) else {
+        return standalone();
     };
-    let card = Card { port: listener.local_addr().map_or(0, |addr| addr.port()), key: key(), version: version.to_owned(), program: program.to_owned() };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(file, serde_json::to_string(&card).unwrap_or_default());
+    let Ok(address) = listener.local_addr() else { return standalone() };
+    let card = Card { port: address.port(), key, version: version.to_owned(), program: program.to_owned() };
+    if publish(file, &card).is_err() { return standalone(); }
     std::thread::sleep(Duration::from_millis(60));
     if let Some(other) = held(file).filter(|other| other.key != card.key) {
         if ask(&other, Said::Show) {
             return Claim::Theirs;
         }
-        let _ = std::fs::write(file, serde_json::to_string(&card).unwrap_or_default());
+        if publish(file, &card).is_err() { return standalone(); }
     }
     let closed = Arc::new(AtomicBool::new(false));
     let (heard, wanted) = (closed.clone(), card.key.clone());
@@ -205,6 +213,32 @@ mod tests {
             let _ = sender.lock().unwrap().send(said);
         }));
         (claim, receiver)
+    }
+
+    #[test]
+    fn both_ipc_directions_require_a_complete_bounded_line() {
+        assert_eq!(line_from(&b"ok\r\n"[..]).as_deref(), Some("ok"));
+        assert!(line_from(&b"ok"[..]).is_none());
+        let mut input = std::io::Cursor::new(format!("ok{}\n", " ".repeat(128)));
+        assert!(line_from(&mut input).is_none());
+        assert_eq!(input.position(), 128);
+        let first = key().unwrap();
+        assert_eq!(first.len(), 64);
+        assert_ne!(first, key().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn instance_file_is_atomic_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("instance.json");
+        let card = Card { key: key().unwrap(), port: 1024, version: "v".into(), program: "app".into() };
+        std::fs::write(&file, "old").unwrap();
+        publish(&file, &card).unwrap();
+        assert!(held(&file).as_ref() == Some(&card));
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 
     #[test]

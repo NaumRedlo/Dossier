@@ -72,6 +72,15 @@ jobs:
         with:
           name: witness
           path: witness-bin
+      - name: Pin update verification key
+        if: vars.DOSSIER_UPDATE_PUBLIC_KEY_HEX != ''
+        shell: bash
+        env:
+          VERIFY_KEY: ${{ vars.DOSSIER_UPDATE_PUBLIC_KEY_HEX }}
+        run: |
+          set -euo pipefail
+          [[ "$VERIFY_KEY" =~ ^[0-9a-fA-F]{64}$ ]]
+          echo "DOSSIER_UPDATE_PUBLIC_KEY_HEX=$VERIFY_KEY" >> "$GITHUB_ENV"
       - run: cargo build --release --target ${{ matrix.target }}
         working-directory: native
         env:
@@ -142,9 +151,16 @@ jobs:
           path: dist
           pattern: "*-*"
           merge-multiple: true
+      - name: Prepare release checksums
+        working-directory: dist
+        run: sha256sum dossier-*.zip > SHA256SUMS
+      - name: Sign release checksums when configured
+        env:
+          DOSSIER_UPDATE_PUBLIC_KEY_HEX: ${{ vars.DOSSIER_UPDATE_PUBLIC_KEY_HEX }}
+          DOSSIER_UPDATE_SIGNING_KEY: ${{ secrets.DOSSIER_UPDATE_SIGNING_KEY }}
+        run: bash tools/sign-update.sh dist/SHA256SUMS
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd dist && sha256sum dossier-*.zip > SHA256SUMS)
           notes="docs/releases/${GITHUB_REF_NAME}.md"
           gh release create "$GITHUB_REF_NAME" dist/* --prerelease --title "Dossier ${GITHUB_REF_NAME}" --notes-file "$notes"

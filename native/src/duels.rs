@@ -21,7 +21,13 @@ const CONNECT_PATIENCE: Duration = Duration::from_secs(5);
 const WRITE_PATIENCE: Duration = Duration::from_secs(5);
 const SILENCE: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(15) };
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account").field("token", &"[redacted]").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
 pub struct Account {
     pub server: String,
     pub token: String,
@@ -303,6 +309,7 @@ pub(crate) fn call_within<T: serde::de::DeserializeOwned>(account: &Account, met
 }
 
 fn call_timed<T: serde::de::DeserializeOwned>(account: &Account, method: reqwest::Method, path: &str, body: Option<Value>, operation: Option<&str>, patience: Option<std::time::Duration>) -> Result<(T, Option<i64>, i64), Failure> {
+    crate::net::server(&account.server).map_err(Failure::Network)?;
     let client = crate::bot::client().map_err(|why| Failure::Network(why.to_string()))?;
     let mut request = client
         .request(method, format!("{}{path}", account.server))
@@ -327,7 +334,7 @@ fn call_timed<T: serde::de::DeserializeOwned>(account: &Account, method: reqwest
         .and_then(|value| value.to_str().ok())
         .and_then(crate::clock::parse_http_date_millis);
     let code = response.status().as_u16();
-    let text = response.text().map_err(|why| Failure::Network(why.to_string()))?;
+    let text = crate::net::text(response, crate::net::JSON_LIMIT).map_err(Failure::Network)?;
     if !(200..300).contains(&code) {
         return Err(refused(code, &text));
     }
@@ -339,20 +346,24 @@ pub fn invite(account: &Account, opponent: i64, client: Client, operation: &str)
     call(account, reqwest::Method::POST, "/render/duels/invitations", Some(json!({ "opponent_id": opponent, "client": client })), Some(operation))
 }
 
+fn parameter(value: &str) -> Result<String, Failure> {
+    crate::net::segment(value).map_err(Failure::Network)
+}
+
 pub fn act(account: &Account, duel: &str, action: &str, body: Value, version: Option<u32>, operation: &str) -> Result<Duel, Failure> {
     let mut body = body;
     if let (Some(version), Some(map)) = (version, body.as_object_mut()) {
         map.insert("expected_version".into(), json!(version));
     }
-    call(account, reqwest::Method::POST, &format!("/render/duels/{duel}/{action}"), Some(body), Some(operation))
+    call(account, reqwest::Method::POST, &format!("/render/duels/{}/{}", parameter(duel)?, parameter(action)?), Some(body), Some(operation))
 }
 
 pub fn feedback(account: &Account, duel: &str, body: Value) -> Result<(), Failure> {
-    call::<Value>(account, reqwest::Method::POST, &format!("/render/duels/{duel}/feedback"), Some(body), Some(&key())).map(|_| ())
+    call::<Value>(account, reqwest::Method::POST, &format!("/render/duels/{}/feedback", parameter(duel)?), Some(body), Some(&key())).map(|_| ())
 }
 
 pub fn read(account: &Account, duel: &str) -> Result<Duel, Failure> {
-    call(account, reqwest::Method::GET, &format!("/render/duels/{duel}"), None, None)
+    call(account, reqwest::Method::GET, &format!("/render/duels/{}", parameter(duel)?), None, None)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -579,7 +590,7 @@ pub fn archive(account: &Account, query: &ArchiveQuery) -> Result<ArchivePage, F
 }
 
 pub fn recorded_rounds(account: &Account, id: &str) -> Result<ResultSheet, Failure> {
-    match call(account, reqwest::Method::GET, &format!("/render/duels/archive/{id}"), None, None) {
+    match call(account, reqwest::Method::GET, &format!("/render/duels/archive/{}", parameter(id)?), None, None) {
         Err(Failure::Status(404)) => read(account, id).map(|duel| ResultSheet {
             duel: None,
             rounds: duel.rounds.into_iter().map(|round| RecordedRound { round, title: None }).collect(),
@@ -653,15 +664,11 @@ pub fn socket_address(server: &str) -> String {
 }
 
 pub fn socket_at(server: &str, path: &str) -> String {
-    let base = server.trim_end_matches('/');
-    let swapped = if let Some(rest) = base.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = base.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else {
-        base.to_owned()
-    };
-    format!("{swapped}{path}")
+    let Ok(mut url) = crate::net::server(server) else { return String::new() };
+    if !path.starts_with('/') || path.starts_with("//") { return String::new(); }
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    if url.set_scheme(scheme).is_err() { return String::new(); }
+    format!("{}{path}", url.as_str().trim_end_matches('/'))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -697,6 +704,7 @@ fn open(account: &Account) -> Result<Socket, String> {
 }
 
 pub(crate) fn open_at(account: &Account, path: &str) -> Result<Socket, String> {
+    crate::net::server(&account.server)?;
     let mut request = socket_at(&account.server, path).into_client_request().map_err(|why| why.to_string())?;
     let headers = request.headers_mut();
     headers.insert("Authorization", format!("Bearer {}", account.token).parse().map_err(|_| "bad token".to_owned())?);
@@ -751,12 +759,12 @@ fn session(account: &Account, held: &mut Held, orders: &Receiver<Order>, cursor:
                     return Ok(false);
                 }
                 Ok(Order::Watch(duel)) => {
+                    held.watched.insert(duel.clone());
                     say(&mut socket, json!({ "type": "watch", "duel": duel }))?;
-                    held.watched.insert(duel);
                 }
                 Ok(Order::Unwatch(duel)) => {
-                    say(&mut socket, json!({ "type": "unwatch", "duel": duel }))?;
                     held.watched.remove(&duel);
+                    say(&mut socket, json!({ "type": "unwatch", "duel": duel }))?;
                 }
                 Ok(Order::Playing(now)) => held.playing = now,
                 Ok(Order::Witness(duel, state)) => say(&mut socket, json!({ "type": "witness", "duel": duel, "state": state }))?,
@@ -1085,6 +1093,17 @@ mod tests {
         let keys: BTreeSet<String> = (0..1000).map(|_| key()).collect();
         assert_eq!(keys.len(), 1000);
         assert!(keys.iter().all(|key| (8..=64).contains(&key.len())));
+    }
+
+    #[test]
+    fn duel_tokens_do_not_leave_over_plain_http_or_ws() {
+        let account = Account { server: "http://remote.invalid".into(), token: "private-token".into(), device: "test".into() };
+        assert!(!format!("{account:?}").contains("private-token"));
+        assert!(socket_address(&account.server).is_empty());
+        assert!(open(&account).is_err());
+        assert!(matches!(read(&account, "game"), Err(Failure::Network(msg)) if msg.contains("secure")));
+        assert!(parameter("..").is_err());
+        assert_eq!(parameter("1/2").unwrap(), "1%2F2");
     }
 
     #[test]

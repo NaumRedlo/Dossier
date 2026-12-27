@@ -96,6 +96,8 @@ impl Outcome {
 pub struct Map {
     #[serde(default)]
     pub set_id: Option<u64>,
+    #[serde(default)]
+    pub mode: u8,
     pub file: PathBuf,
     pub artist: String,
     pub title: String,
@@ -235,7 +237,7 @@ pub fn open_replay(path: &Path) -> Option<Entry> {
     }
     let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let source = crate::sources::folder_at(parent)?;
-    let index = Index::scan(source.songs.as_slice(), &mut |_, _| {}, false);
+    let index = Index::scan(source.songs.as_slice(), &mut |_, _| {}, &cache_path(), false);
     entry(path, source.kind, &index)
 }
 
@@ -274,9 +276,9 @@ pub fn read_with(sources: &[Source], report: &mut dyn FnMut(Reading)) -> Library
             report(Reading { maps, replays: (done, total) });
         }
     };
-    for (kind, list) in &files {
+    for (kind, list) in files {
         for path in list {
-            if let Some(entry) = entry(path, *kind, &index) {
+            if let Some(entry) = entry(&path, kind, &index) {
                 if seen.insert(entry.replay_hash.clone()) {
                     entries.push(entry);
                 }
@@ -285,9 +287,9 @@ pub fn read_with(sources: &[Source], report: &mut dyn FnMut(Reading)) -> Library
             tell(done, report);
         }
     }
-    for (kind, list) in &scores {
+    for (kind, list) in scores {
         for (path, replay) in list {
-            if let Some(entry) = entry_of(replay, path, *kind, &index) {
+            if let Some(entry) = entry_of(&replay, &path, kind, &index) {
                 if seen.insert(entry.replay_hash.clone()) {
                     entries.push(entry);
                 }
@@ -368,13 +370,15 @@ fn entry_of(replay: &dossier_replay::Replay, path: &Path, kind: Kind, index: &In
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs() as i64),
     };
+    let map_hash = replay.beatmap_hash.to_ascii_lowercase();
+    let map = index.by_hash.get(&map_hash).cloned();
     Some(Entry {
         path: path.to_path_buf(),
         kind,
         client: if kind == Kind::Lazer || replay.game_version >= crate::sources::LAZER_VERSIONS || replay.score_info.is_some() { Client::Lazer } else { Client::Stable },
         player: replay.player.clone(),
         replay_hash: if replay.replay_hash.is_empty() { path.display().to_string() } else { replay.replay_hash.clone() },
-        map_hash: replay.beatmap_hash.to_ascii_lowercase(),
+        map_hash,
         mods,
         combo: replay.max_combo,
         counts,
@@ -384,7 +388,7 @@ fn entry_of(replay: &dossier_replay::Replay, path: &Path, kind: Kind, index: &In
         outcome,
         played_at,
         named: path.file_stem().and_then(|s| named(&s.to_string_lossy())),
-        map: index.by_hash.get(&replay.beatmap_hash.to_ascii_lowercase()).cloned(),
+        map,
     })
 }
 
@@ -429,7 +433,7 @@ pub fn named(stem: &str) -> Option<Named> {
     Some(Named { artist: artist.trim().to_owned(), title: title.trim().to_owned(), version })
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct Remembered {
     modified: u64,
     hash: String,
@@ -438,7 +442,7 @@ struct Remembered {
     sought: u32,
 }
 
-const SOUGHT: u32 = 4;
+const SOUGHT: u32 = 5;
 
 #[derive(Debug, Default)]
 pub struct Index {
@@ -449,54 +453,63 @@ fn cache_path() -> PathBuf {
     crate::sources::own_root().join("maps.json")
 }
 
+// Keep the on-disk path keys even if several files share the same hash.
+// Borrow descriptions for the write, then move them into the playback index.
+fn save_maps(path: &Path, maps: &[Remembered]) -> std::io::Result<()> {
+    use std::io::{BufWriter, Write};
+
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    let by_file: HashMap<_, _> = maps.iter().map(|m| (&m.map.file, m)).collect();
+    {
+        let mut writer = BufWriter::with_capacity(64 * 1024, temp.as_file_mut());
+        serde_json::to_writer(&mut writer, &by_file)?;
+        writer.flush()?;
+    }
+    temp.persist(path)?;
+    Ok(())
+}
+
 impl Index {
     pub fn load(songs: &[PathBuf]) -> Index {
         Index::load_with(songs, &mut |_, _| {})
     }
 
     pub fn load_with(songs: &[PathBuf], report: &mut dyn FnMut(usize, usize)) -> Index {
-        Self::scan(songs, report, true)
+        Self::scan(songs, report, &cache_path(), true)
     }
 
-    fn scan(songs: &[PathBuf], report: &mut dyn FnMut(usize, usize), save: bool) -> Index {
-        let mut remembered: HashMap<PathBuf, Remembered> = std::fs::read_to_string(cache_path())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        let mut fresh: HashMap<PathBuf, Remembered> = HashMap::new();
-        let mut by_hash = HashMap::new();
-        let mut unknown = Vec::new();
-        let mut known = 0;
+    fn scan(songs: &[PathBuf], report: &mut dyn FnMut(usize, usize), cache: &Path, save: bool) -> Index {
         let found: Vec<(PathBuf, u64)> = songs.iter().flat_map(|root| osu_files(root)).collect();
         let total = found.len();
         report(0, total);
-        {
-            for (file, modified) in found {
-                match remembered.remove(&file) {
-                    Some(seen) if seen.modified == modified && seen.sought >= SOUGHT => {
-                        by_hash.insert(seen.hash.clone(), seen.map.clone());
-                        fresh.insert(file, seen);
-                        known += 1;
-                    }
-                    _ => unknown.push((file, modified)),
+        if total == 0 && !save {
+            return Index::default();
+        }
+        let cached: Option<HashMap<PathBuf, Remembered>> = std::fs::File::open(cache)
+            .ok().and_then(|file| serde_json::from_reader(std::io::BufReader::with_capacity(64 * 1024, file)).ok());
+        let mut dirty = cached.is_none();
+        let mut remembered = cached.unwrap_or_default();
+        let mut maps = Vec::with_capacity(total);
+        let mut unknown = Vec::new();
+        for (file, modified) in found {
+            match remembered.remove(&file) {
+                Some(seen) if seen.modified == modified && seen.sought >= SOUGHT && seen.map.file == file => {
+                    maps.push(seen);
                 }
+                _ => unknown.push((file, modified)),
             }
         }
+        dirty |= !remembered.is_empty() || !unknown.is_empty();
+        drop(remembered);
+        let known = maps.len();
         report(known, total);
-        for (file, modified, described) in described_all(unknown, &mut |done| report(known + done, total)) {
-            if let Some((hash, map)) = described {
-                by_hash.insert(hash.clone(), map.clone());
-                fresh.insert(file, Remembered { modified, hash, map, sought: SOUGHT });
-            }
+        describe_into(unknown, &mut maps, &mut |done| report(known + done, total));
+        if save && dirty {
+            let _ = save_maps(cache, &maps);
         }
-        if save {
-            if let Ok(text) = serde_json::to_string(&fresh) {
-                if let Some(dir) = cache_path().parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(cache_path(), text);
-            }
-        }
+        let by_hash = maps.into_iter().map(|item| (item.hash, item.map)).collect();
         Index { by_hash }
     }
 }
@@ -533,9 +546,9 @@ fn osu_files(root: &Path) -> Vec<(PathBuf, u64)> {
     out
 }
 
-fn described_all(unknown: Vec<(PathBuf, u64)>, report: &mut dyn FnMut(usize)) -> Vec<(PathBuf, u64, Option<(String, Map)>)> {
+fn describe_into(unknown: Vec<(PathBuf, u64)>, maps: &mut Vec<Remembered>, report: &mut dyn FnMut(usize)) {
     if unknown.is_empty() {
-        return Vec::new();
+        return;
     }
     let lanes = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
     let share = unknown.len().div_ceil(lanes);
@@ -548,10 +561,11 @@ fn described_all(unknown: Vec<(PathBuf, u64)>, report: &mut dyn FnMut(usize)) ->
                 scope.spawn(move || {
                     chunk
                         .iter()
-                        .map(|(file, modified)| {
+                        .filter_map(|(file, modified)| {
                             let described = describe(file);
                             done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            (file.clone(), *modified, described)
+                            let (hash, map) = described?;
+                            Some(Remembered { modified: *modified, hash, map, sought: SOUGHT })
                         })
                         .collect::<Vec<_>>()
                 })
@@ -562,7 +576,9 @@ fn described_all(unknown: Vec<(PathBuf, u64)>, report: &mut dyn FnMut(usize)) ->
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         report(done.load(std::sync::atomic::Ordering::Relaxed));
-        lanes.into_iter().flat_map(|lane| lane.join().unwrap_or_default()).collect()
+        for lane in lanes {
+            maps.extend(lane.join().unwrap_or_default());
+        }
     })
 }
 
@@ -572,6 +588,7 @@ pub fn describe(file: &Path) -> Option<(String, Map)> {
     let text = String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes));
     let (mut artist, mut title, mut version, mut background) = (String::new(), String::new(), String::new(), None);
     let mut set_id = None;
+    let mut mode: u8 = 0;
     let mut section = "";
     for line in text.lines() {
         let line = line.trim();
@@ -583,6 +600,13 @@ pub fn describe(file: &Path) -> Option<(String, Map)> {
             continue;
         }
         match section {
+            "[General]" => {
+                if let Some((key, value)) = line.split_once(':') {
+                    if key.trim() == "Mode" {
+                        mode = value.trim().parse::<u8>().unwrap_or(0);
+                    }
+                }
+            }
             "[Metadata]" => {
                 if let Some((key, value)) = line.split_once(':') {
                     match key.trim() {
@@ -606,7 +630,7 @@ pub fn describe(file: &Path) -> Option<(String, Map)> {
         return None;
     }
     let background = background.or_else(|| file.parent().and_then(largest_picture));
-    Some((hash, Map { set_id, file: file.to_path_buf(), artist, title, version, background }))
+    Some((hash, Map { set_id, mode, file: file.to_path_buf(), artist, title, version, background }))
 }
 
 fn found_in(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -650,6 +674,66 @@ pub fn md5_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn scan_keeps_both_paths_for_one_hash_and_skips_an_unchanged_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache/maps.json");
+        let songs = dir.path().join("Songs");
+        std::fs::create_dir(&songs).unwrap();
+        let first = songs.join("one.osu");
+        let second = songs.join("two.osu");
+        for path in [&first, &second] {
+            std::fs::write(path, "[Metadata]\nTitle:Same\nArtist:A\nVersion:Normal\n").unwrap();
+        }
+        let roots = [songs];
+        let cold = Index::scan(&roots, &mut |_, _| {}, &cache, true);
+        assert_eq!(cold.by_hash.len(), 1);
+        let saved: HashMap<PathBuf, Remembered> = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[&first].map.file, first);
+        assert_eq!(saved[&second].map.file, second);
+
+        // A trailing newline is valid JSON and survives only when the file is left alone.
+        let mut original = std::fs::read(&cache).unwrap();
+        original.push(b'\n');
+        std::fs::write(&cache, &original).unwrap();
+        let mut progress = Vec::new();
+        let warm = Index::scan(&roots, &mut |done, total| progress.push((done, total)), &cache, true);
+        assert_eq!(progress, [(0, 2), (2, 2)]);
+        assert_eq!(warm.by_hash, cold.by_hash);
+        assert_eq!(std::fs::read(&cache).unwrap(), original);
+
+        std::fs::remove_file(first).unwrap();
+        let left = Index::scan(&roots, &mut |_, _| {}, &cache, true);
+        assert_eq!(left.by_hash.values().next().unwrap().file, second);
+        let saved: HashMap<PathBuf, Remembered> = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[&second].map.file, second);
+    }
+
+    #[test]
+    fn partial_scans_leave_the_cache_alone_and_full_scans_repair_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("maps.json");
+        let songs = dir.path().join("Songs");
+        std::fs::create_dir(&songs).unwrap();
+        let map = songs.join("song.osu");
+        std::fs::write(&map, "[Metadata]\nTitle:New\nVersion:Hard\n").unwrap();
+        std::fs::write(songs.join("invalid.osu"), b"").unwrap();
+        std::fs::write(&cache, b"{").unwrap();
+        let roots = [songs];
+        let partial = Index::scan(&roots, &mut |_, _| {}, &cache, false);
+        assert_eq!(partial.by_hash.len(), 1);
+        assert_eq!(std::fs::read(&cache).unwrap(), b"{");
+        let mut progress = Vec::new();
+        let full = Index::scan(&roots, &mut |done, total| progress.push((done, total)), &cache, true);
+        assert_eq!(progress.last(), Some(&(2, 2)));
+        assert_eq!(full.by_hash, partial.by_hash);
+        let saved: HashMap<PathBuf, Remembered> = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[&map].map.title, "New");
+        assert_eq!(saved[&map].sought, SOUGHT);
+    }
 
     #[test]
     fn grades_follow_the_game_s_table() {

@@ -10,8 +10,8 @@ pub struct Allocator {
 impl Allocator {
     const PADDING: u32 = 1;
 
-    pub fn new(size: u32) -> Allocator {
-        let raw = AtlasAllocator::new(Size::new(size as i32, size as i32));
+    pub fn new(size: core::Size<u32>) -> Allocator {
+        let raw = AtlasAllocator::new(Size::new(size.width as i32, size.height as i32));
 
         Allocator {
             raw,
@@ -21,6 +21,9 @@ impl Allocator {
 
     pub fn allocate(&mut self, width: u32, height: u32) -> Option<Region> {
         let size = self.raw.size();
+        if width as i32 > size.width || height as i32 > size.height {
+            return None;
+        }
 
         let padded_width = width + Self::PADDING * 2;
         let padded_height = height + Self::PADDING * 2;
@@ -29,18 +32,22 @@ impl Allocator {
         let pad_height = padded_height as i32 <= size.height;
 
         let mut allocation = self.raw.allocate(Size::new(
-            if pad_width { padded_width } else { width } as i32,
-            if pad_height { padded_height } else { height } as i32,
+            if pad_width { padded_width as i32 } else { size.width },
+            if pad_height { padded_height as i32 } else { size.height },
         ))?;
 
         if pad_width {
             allocation.rectangle.min.x += Self::PADDING as i32;
             allocation.rectangle.max.x -= Self::PADDING as i32;
+        } else {
+            allocation.rectangle.max.x = allocation.rectangle.min.x + width as i32;
         }
 
         if pad_height {
             allocation.rectangle.min.y += Self::PADDING as i32;
             allocation.rectangle.max.y -= Self::PADDING as i32;
+        } else {
+            allocation.rectangle.max.y = allocation.rectangle.min.y + height as i32;
         }
 
         self.allocations += 1;

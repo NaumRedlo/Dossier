@@ -814,9 +814,11 @@ impl<'a> Scene<'a> {
     }
 
     pub fn frame(&self, time_ms: f64, layout: &Layout) -> Pixmap {
-        let mut pixmap = Pixmap::new(layout.width, layout.height)
-            .expect("a frame with a zero dimension was requested");
-        self.draw_into(&mut pixmap, time_ms, layout, None);
+        let mut pixmap = Pixmap::new(layout.width.max(1), layout.height.max(1))
+            .expect("non-zero pixmap");
+        if layout.width > 0 && layout.height > 0 {
+            self.draw_into(&mut pixmap, time_ms, layout, None);
+        }
         pixmap
     }
 
@@ -841,10 +843,12 @@ impl<'a> Scene<'a> {
                 .ending()
                 .map_or(time_ms, |end| end.time_ms.min(time_ms));
 
-            let mut field = Pixmap::new(layout.width, layout.height)
-                .expect("a frame with a zero dimension was requested");
-            let mut overlay = Pixmap::new(layout.width, layout.height)
-                .expect("a frame with a zero dimension was requested");
+            let (Some(mut field), Some(mut overlay)) = (
+                Pixmap::new(layout.width, layout.height),
+                Pixmap::new(layout.width, layout.height),
+            ) else {
+                return;
+            };
 
             self.draw_field(&mut field, frozen, layout, layout);
             let break_presence = self.hud_presence(time_ms);
@@ -861,8 +865,9 @@ impl<'a> Scene<'a> {
             .intro_presence(time_ms)
             .min(self.outro_presence(time_ms));
         if intro < 1.0 {
-            let mut frame = Pixmap::new(layout.width, layout.height)
-                .expect("a frame with a zero dimension was requested");
+            let Some(mut frame) = Pixmap::new(layout.width, layout.height) else {
+                return;
+            };
             self.draw_play(&mut frame, time_ms, layout, close);
             pixmap.fill(self.skin.background);
             let paint = tiny_skia::PixmapPaint {
@@ -911,8 +916,9 @@ impl<'a> Scene<'a> {
         if interface <= 0.0 {
             return;
         }
-        let mut over = Pixmap::new(layout.width, layout.height)
-            .expect("a frame with a zero dimension was requested");
+        let Some(mut over) = Pixmap::new(layout.width, layout.height) else {
+            return;
+        };
         self.draw_particles(&mut over, time_ms, layout);
         self.draw_verdicts(&mut over, time_ms, layout, None);
         self.draw_break_warning(&mut over, time_ms, layout);

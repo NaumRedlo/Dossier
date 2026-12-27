@@ -10,7 +10,7 @@ use crate::glyphs::{glyph, Icon};
 use crate::lanes::{self, Lane};
 use crate::news::{self, News};
 use crate::theme::{self, ACCENT, FAINT, INK, MUTED};
-use crate::ui;
+use crate::ui::{self, collection};
 
 pub const FRESH_GLOW: f32 = 4.0;
 pub const READING_BELOW: f32 = 90.0;
@@ -250,12 +250,11 @@ impl Event<'_> {
         }
     }
 
-    fn found(&self, catalog: &Catalog, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
+    fn found(&self, catalog: &Catalog, query: &collection::Query) -> bool {
         if query.is_empty() {
             return true;
         }
-        let has = |words: &str| words.to_lowercase().contains(&query);
+        let has = |words: &str| query.matches(words);
         let map_has = |map: Option<usize>| catalog.map(map).is_some_and(|map| has(&map.line));
         match self.item {
             Item::Play(play) => catalog.people.get(play.who).is_some_and(|person| has(&person.name)) || map_has(Some(play.map)),
@@ -815,7 +814,7 @@ fn at_the_top<'a>(ground: &Ground<'a>, (at, full): (f32, f32), build: &dyn Fn() 
 
 const DAY_DIVIDER_EST: f32 = 36.0;
 
-fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from: usize, row_est: f32, draw: impl Fn(&Event<'a>) -> Option<Element<'a, Message>>) -> Vec<Element<'a, Message>> {
+fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from: usize, row_est: f32, filters_high: f32, draw: impl Fn(&Event<'a>) -> Option<Element<'a, Message>>) -> Vec<Element<'a, Message>> {
     let day_of = |at: i64| ground.words.days_back(at, ground.now_unix);
     let shown = &list[..list.len().min(rows)];
     let days: Vec<_> = list.iter().map(|event| day_of(event.at)).collect();
@@ -825,7 +824,7 @@ fn by_day<'a>(ground: &Ground<'a>, list: &[Event<'a>], rows: usize, t: f32, from
     let mut last: Option<i64> = None;
     let mut out = Vec::new();
     let mut pending_space = 0.0f32;
-    let mut estimated_y = FILTERS_HIGH + PAGE_GAP;
+    let mut estimated_y = filters_high + PAGE_GAP;
     let mut item_index = 0usize;
     let flush = |out: &mut Vec<Element<'a, Message>>, pending: &mut f32| {
         if *pending > 0.0 {
@@ -953,7 +952,7 @@ fn refresh_button<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
     };
     let mark: Element<'a, Message> = match pulse {
         screen::Pulse::Idle => glyph(Icon::Refresh, 16.0, MUTED),
-        screen::Pulse::Running => glyph(Icon::Refresh, 16.0, INK),
+        screen::Pulse::Running => ui::loading(16.0),
         screen::Pulse::Done => glyph(Icon::Check, 16.0, ACCENT),
         screen::Pulse::Failed(screen::Fault::Denied) => glyph(Icon::Send, 16.0, Color::WHITE),
         screen::Pulse::Failed(_) => glyph(Icon::Warn, 16.0, ACCENT),
@@ -978,38 +977,6 @@ fn refresh_button<'a>(ground: &Ground<'a>) -> Option<Element<'a, Message>> {
     Some(tip.into())
 }
 
-fn empty_card<'a>(ground: &Ground<'a>, icon: Icon, title: String, said: String, action: Option<(String, Message, bool)>) -> Element<'a, Message> {
-    let k = ui::fade();
-    let disc = container(glyph(icon, 22.0, MUTED)).center(52.0).style(move |_| container::Style {
-        background: Some(Background::Color(Color { a: 0.9 * k, ..theme::GLASS })),
-        border: crate::theme::edge(Color { a: theme::GLASS_EDGE.a * k, ..theme::GLASS_EDGE }, 1.0, 26.0),
-        ..container::Style::default()
-    });
-    let mut inside = column![
-        disc,
-        text(title).font(theme::SANS_SEMI).size(15.0).color(ui::faded(INK)),
-        container(text(said).font(theme::SANS).size(12.0).color(ui::faded(MUTED)).align_x(iced::alignment::Horizontal::Center)).max_width(260.0),
-    ]
-    .spacing(10)
-    .align_x(iced::Center);
-    if let Some((label, press, strong)) = action {
-        inside = inside.push(if strong { ui::primary(label, Some(press)) } else { ui::small_button(label, press) });
-    }
-    let _ = ground;
-    container(
-        container(inside)
-            .padding([28, 36])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(Color { a: theme::workspace::PANEL.a * k, ..theme::workspace::PANEL })),
-                border: crate::theme::edge(Color { a: theme::GLASS_EDGE.a * k, ..theme::GLASS_EDGE }, 1.0, theme::CARD_RADIUS),
-                ..container::Style::default()
-            }),
-    )
-    .center_x(Length::Fill)
-    .padding(Padding { top: 18.0, right: 0.0, bottom: 18.0, left: 0.0 })
-    .into()
-}
-
 fn empty_rows<'a>(ground: &Ground<'a>, everything: bool, table: Table) -> Element<'a, Message> {
     let w = ground.words;
     let query = ground.query.trim();
@@ -1020,19 +987,33 @@ fn empty_rows<'a>(ground: &Ground<'a>, everything: bool, table: Table) -> Elemen
                 screen::Fault::Server => (w.t("feed-failed-server"), (w.t("community-retry"), Message::Again, false)),
                 screen::Fault::Denied => (w.t("community-denied"), (w.t("community-connect"), Message::Reconnect, true)),
             };
-            return empty_card(ground, Icon::Warn, w.t("feed-failed-title"), said, Some(action));
+            let (label, press, primary) = action;
+            let button = if primary { ui::primary(label, Some(press)) } else { ui::small_button(label, press) };
+            return collection::Notice::Error.view(w.t("feed-failed-title"), Some(said), Some(button));
         }
         if matches!(ground.fetch, screen::Fetch::Loading) {
             return skeleton_rows(ground, table);
         }
     }
     if !query.is_empty() {
-        return empty_card(ground, Icon::Search, w.t("feed-search-title"), w.with("feed-search-text", &[("query", query.to_owned())]), Some((w.t("feed-search-action"), Message::Search(String::new()), false)));
+        return collection::Notice::Empty(Icon::Search).view(
+            w.t("feed-search-title"),
+            Some(w.with("feed-search-text", &[("query", query.to_owned())])),
+            Some(ui::small_button(w.t("feed-search-action"), Message::Search(String::new()))),
+        );
     }
     if ground.filter != Filter::All && !everything {
-        return empty_card(ground, Icon::Chart, w.t("feed-filter-title"), w.t("feed-filter-text"), Some((w.t("feed-filter-action"), Message::Filter(Filter::All), false)));
+        return collection::Notice::Empty(Icon::Chart).view(
+            w.t("feed-filter-title"),
+            Some(w.t("feed-filter-text")),
+            Some(ui::small_button(w.t("feed-filter-action"), Message::Filter(Filter::All))),
+        );
     }
-    empty_card(ground, Icon::News, w.t("feed-quiet-title"), w.t("feed-quiet-text"), Some((w.t("refresh-idle"), Message::Again, false)))
+    collection::Notice::Empty(Icon::News).view(
+        w.t("feed-quiet-title"),
+        Some(w.t("feed-quiet-text")),
+        Some(ui::small_button(w.t("refresh-idle"), Message::Again)),
+    )
 }
 
 fn skeleton_rows<'a>(ground: &Ground<'a>, table: Table) -> Element<'a, Message> {
@@ -1064,61 +1045,48 @@ fn skeleton_rows<'a>(ground: &Ground<'a>, table: Table) -> Element<'a, Message> 
 
 fn timeline<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
     let w = ground.words;
-    let everything = events(ground.catalog, ground.news, ground.channels, ground.live_shown);
-    let (all, waiting): (Vec<Event<'a>>, usize) = if ground.held.is_empty() {
-        (everything, 0)
-    } else {
-        let before = everything.len();
-        let kept: Vec<Event<'a>> = everything.into_iter().filter(|event| !ground.held.contains(&event.key(ground.catalog))).collect();
-        let waiting = before - kept.len();
-        (kept, waiting)
-    };
-    let mut list: Vec<Event<'a>> = all.iter().copied().filter(|event| event.found(ground.catalog, ground.query) && event.admitted(ground.filter)).collect();
+    let mut list = events(ground.catalog, ground.news, ground.channels, ground.live_shown);
+    let before = list.len();
+    if !ground.held.is_empty() {
+        list.retain(|event| !ground.held.contains(&event.key(ground.catalog)));
+    }
+    let waiting = before - list.len();
+    let empty_feed = list.is_empty();
+    let query = collection::Query::new(ground.query);
+    list.retain(|event| event.admitted(ground.filter) && event.found(ground.catalog, &query));
     if let Some(leave) = ground.leaving {
         let frozen = leave.frozen;
         let leaving = events(&frozen.catalog, &frozen.news, &frozen.channels, frozen.live_shown)
             .into_iter()
-            .filter(|event| leave.keys.contains(&event.key(&frozen.catalog)) && event.admitted(ground.filter) && event.found(&frozen.catalog, ground.query))
+            .filter(|event| event.admitted(ground.filter) && leave.keys.contains(&event.key(&frozen.catalog)) && event.found(&frozen.catalog, &query))
             .map(|event| Event { ghost: true, ..event });
         list.extend(leaving);
         list.sort_by(|a, b| b.at.cmp(&a.at));
     }
 
-    let filters_k = 1.0 - (ground.feed_offset / ui::TOP_FADE_ONSET).clamp(0.0, 1.0) * (1.0 - ((FILTERS_HIGH - ground.feed_offset) / FILTERS_HIGH).clamp(0.0, 1.0));
-    let top: Element<'a, Message> = ui::fading(filters_k, || {
-    let filters = screen::segmented_compact(Filter::ALL.iter().map(|filter| (w.t(filter.key()), ground.filter == *filter, Message::Filter(*filter))).collect());
-    let mut top = row![filters, ui::grow()].spacing(10).align_y(iced::Center);
-    if let Some(refresh) = refresh_button(ground) {
-        top = top.push(refresh);
-    }
-    top = top.push(
-        container(
-            row![
-                glyph(Icon::Search, 13.0, FAINT),
-                iced::widget::text_input(&w.t(if wide < 640.0 { "feed-search-short" } else { "feed-search" }), ground.query).on_input(Message::Search).size(12.0).padding(0).style(ui::bare_input(ui::fade())).width(Length::Fill),
-            ]
-            .spacing(8)
-            .align_y(iced::Center),
-        )
-        .padding([0, 12])
-        .center_y(36.0)
-        .width(if wide < 640.0 { 140.0 } else { 220.0 })
-        .style(ui::box_faded(|_| container::Style {
-            background: Some(Background::Color(theme::workspace::PANEL)),
-            border: crate::theme::edge(theme::GLASS_EDGE, 1.0, theme::CARD_RADIUS),
-            ..container::Style::default()
-        })),
-    );
-    top.into()
+    let stacked = wide < 735.;
+    let filters_high = if stacked { FILTERS_HIGH + 8. + theme::workspace::CONTROL } else { FILTERS_HIGH };
+    let filters_k = 1.0 - (ground.feed_offset / ui::TOP_FADE_ONSET).clamp(0.0, 1.0) * (ground.feed_offset / filters_high).clamp(0.0, 1.0);
+    let top = ui::appearing(ui::appear(ground.section_t, 0), || {
+        ui::fading(filters_k, || {
+            let filters = collection::tabs(Filter::ALL.map(|filter| (w.t(filter.key()), ground.filter == filter, Message::Filter(filter))));
+            let search = collection::search(w, "community-feed-search", "feed-search", ground.query, Message::Search);
+            let mut tools = row![].spacing(10).align_y(iced::Center);
+            if let Some(refresh) = refresh_button(ground) {
+                tools = tools.push(refresh);
+            }
+            let tools = tools.push(container(search).width(220.));
+            collection::toolbar(filters, tools.into(), stacked)
+        })
     });
     let lately = ground.section_t.min(ground.stream_t);
     let below = |made: Element<'a, Message>| -> Element<'a, Message> { container(made).padding(Padding::ZERO.bottom(PAGE_GAP)).into() };
-    let mut page = column![below(ui::appearing(ui::appear(ground.section_t, 0), || top))];
+    let mut page = column![below(top)];
 
     let table = Table::for_width(wide - 12.0);
-    let loading = all.is_empty() && matches!(ground.fetch, screen::Fetch::Loading);
+    let loading = empty_feed && matches!(ground.fetch, screen::Fetch::Loading);
     if list.is_empty() && !loading {
-        let empty = ui::appearing(ui::appear(lately, 1), || empty_rows(ground, all.is_empty(), table));
+        let empty = ui::appearing(ui::appear(lately, 1), || empty_rows(ground, empty_feed, table));
         return column![page, container(empty).center_x(Length::Fill).center_y(Length::Fill).padding(Padding { top: 0.0, right: 10.0, bottom: 96.0, left: 2.0 })]
             .padding(Padding { top: 2.0, right: 0.0, bottom: 0.0, left: 0.0 })
             .width(Length::Fill)
@@ -1127,9 +1095,9 @@ fn timeline<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
     }
     let mut rows = column![];
     if list.is_empty() {
-        rows = rows.push(empty_rows(ground, all.is_empty(), table));
+        rows = rows.push(empty_rows(ground, empty_feed, table));
     } else {
-        for made in by_day(ground, &list, ground.feed_rows, lately, 2, table.high() + ROW_GAP, |event| {
+        for made in by_day(ground, &list, ground.feed_rows, lately, 2, table.high() + ROW_GAP, filters_high, |event| {
             let on = if event.ghost { ground.ghost.as_deref().unwrap_or(ground) } else { ground };
             match event.item {
                 Item::Play(_) | Item::Happened(_) => journal_row(on, event, table),
@@ -1150,7 +1118,7 @@ fn timeline<'a>(ground: &Ground<'a>, wide: f32) -> Element<'a, Message> {
                 Message::FeedScrolled(offset)
             }
         })
-        .style(ui::thin_scroll)
+        .style(ui::thin_scroll())
         .direction(ui::hidden_bar())
         .width(Length::Fill)
         .height(Length::Fill);
@@ -1577,14 +1545,16 @@ mod tests {
         let catalog = Catalog::staged(Vec::new(), "", 1_790_000_000);
         let news = News::default();
         let all = events(&catalog, &news, &[], catalog.live.len());
-        let found: Vec<&Event> = all.iter().filter(|event| event.found(&catalog, "KOTO")).collect();
+        let query = collection::Query::new("KOTO");
+        let found: Vec<&Event> = all.iter().filter(|event| event.found(&catalog, &query)).collect();
         assert!(!found.is_empty());
         assert!(found.iter().all(|event| match event.item {
             Item::Play(play) => catalog.people[play.who].name == "kotofey",
             Item::Happened(happened) => catalog.people[happened.who].name == "kotofey",
             _ => false,
         }));
-        assert_eq!(all.iter().filter(|event| event.found(&catalog, "  ")).count(), all.len());
+        let empty = collection::Query::new("  ");
+        assert_eq!(all.iter().filter(|event| event.found(&catalog, &empty)).count(), all.len());
     }
 
     #[test]

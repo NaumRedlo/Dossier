@@ -422,8 +422,8 @@ fn sample_pack(play: &Play, skin: Option<&Path>, map_samples: Option<&Path>, cli
         None => dossier_audio::SamplePack::default(),
     };
     match map_samples.filter(|_| play.map_sounds) {
-        Some(folder) if play.skin_sounds => pack.with_beatmap(folder).with_the_skin_before_the_map(),
-        Some(folder) => pack.with_beatmap(folder),
+        Some(folder) if play.skin_sounds => pack.with_beatmap_using(folder, ffmpeg).with_the_skin_before_the_map(),
+        Some(folder) => pack.with_beatmap_using(folder, ffmpeg),
         None => pack,
     }
 }
@@ -467,6 +467,29 @@ pub fn run(ask: Ask) -> iced::Task<Step> {
 
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CPU: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+static RENDER_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+
+fn render_lock() -> &'static Mutex<()> {
+    RENDER_LOCK.get_or_init(Mutex::default)
+}
+
+struct BusyGuard;
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+struct ListenerGuard;
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        events::unlisten();
+        notes::unlisten();
+        halt::clear();
+    }
+}
 
 pub fn share_cpu(percent: u32) {
     CPU.store(percent.clamp(10, 100), std::sync::atomic::Ordering::SeqCst);
@@ -513,42 +536,53 @@ fn staged_render<T>(target: &Path, encode: impl FnOnce(&Path) -> Result<T, Strin
     Err("No free video name".to_owned())
 }
 
-pub fn perform(mut ask: Ask, push: &mut dyn FnMut(Step) -> bool) {
+pub fn perform(ask: Ask, push: &mut dyn FnMut(Step) -> bool) {
+    let _lock = render_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    perform_locked(ask, push);
+}
+
+pub fn try_perform(ask: Ask, push: &mut dyn FnMut(Step) -> bool) -> bool {
+    let _lock = match render_lock().try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    perform_locked(ask, push);
+    true
+}
+
+fn perform_locked(mut ask: Ask, push: &mut dyn FnMut(Step) -> bool) {
     BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
-    {
-        let (tell, heard) = std::sync::mpsc::channel::<Step>();
-        let worker = std::thread::spawn(move || {
-            halt::clear();
-            let sink = Mutex::new(tell.clone());
-            events::listen(move |line| {
-                if let Some(step) = step_of(line) {
-                    let _ = sink.lock().expect("the render's steps").send(step);
-                }
-            });
-            notes::listen(|_| {});
-            let target = ask.out.clone();
-            let outcome = staged_render(&target, |path| {
-                ask.out = path.to_owned();
-                draw(&ask, &tell)?;
-                let media = crate::videos::probe(&ask.ffmpeg, path)
-                    .ok_or("Could not read the rendered video's duration and dimensions")?;
-                if halt::asked() { return Err("Render stopped".into()); }
-                Ok(media)
-            });
-            events::unlisten();
-            notes::unlisten();
-            let last = match outcome {
-                Ok((path, media)) => Step::Saved(path, media),
-                Err(why) if halt::was_it(&why) || halt::asked() => Step::Stopped,
-                Err(why) => Step::Failed(why),
-            };
-            halt::clear();
-            let _ = tell.send(last);
+    let _busy = BusyGuard;
+    let (tell, heard) = std::sync::mpsc::channel::<Step>();
+    let worker = std::thread::spawn(move || {
+        halt::clear();
+        let _cleanup = ListenerGuard;
+        let sink = Mutex::new(tell.clone());
+        events::listen(move |line| {
+            if let Some(step) = step_of(line) {
+                let _ = sink.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send(step);
+            }
         });
-        forward(heard, push);
-        let _ = worker.join();
-    }
-    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        notes::listen(|_| {});
+        let target = ask.out.clone();
+        let outcome = staged_render(&target, |path| {
+            ask.out = path.to_owned();
+            draw(&ask, &tell)?;
+            let media = crate::videos::probe(&ask.ffmpeg, path)
+                .ok_or("Could not read the rendered video's duration and dimensions")?;
+            if halt::asked() { return Err("Render stopped".into()); }
+            Ok(media)
+        });
+        let last = match outcome {
+            Ok((path, media)) => Step::Saved(path, media),
+            Err(why) if halt::was_it(&why) || halt::asked() => Step::Stopped,
+            Err(why) => Step::Failed(why),
+        };
+        let _ = tell.send(last);
+    });
+    forward(heard, push);
+    let _ = worker.join();
 }
 
 const EVERY: Duration = Duration::from_millis(120);
@@ -619,8 +653,11 @@ fn draw(ask: &Ask, tell: &Sender<Step>) -> Result<PathBuf, String> {
     ask.play.dress(&mut skin);
     let layering = skin.sprites.as_ref().is_none_or(|s| s.ini().layered_hit_sounds);
 
-    let scratch = std::env::temp_dir().join(format!("dossier-native-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let scratch_dir = tempfile::Builder::new()
+        .prefix("dossier-native-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let scratch = scratch_dir.path().to_path_buf();
     if let Some(dir) = ask.out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -716,14 +753,15 @@ fn draw(ask: &Ask, tell: &Sender<Step>) -> Result<PathBuf, String> {
         Some(path)
     };
 
-    let drawn = render::render(job, &sounds);
-    let _ = std::fs::remove_dir_all(&scratch);
-    drawn
+    render::render(job, &sounds)
 }
 
 fn draw_mania(ask: &Ask, tell: &Sender<Step>, replay: &dossier_replay::Replay, beatmap: &dossier_beatmap::Beatmap, found: &locate::FoundMap) -> Result<PathBuf, String> {
-    let scratch = std::env::temp_dir().join(format!("dossier-native-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let scratch_dir = tempfile::Builder::new()
+        .prefix("dossier-native-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let scratch = scratch_dir.path().to_path_buf();
     if let Some(dir) = ask.out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -772,9 +810,7 @@ fn draw_mania(ask: &Ask, tell: &Sender<Step>, replay: &dossier_replay::Replay, b
         },
         settings,
     };
-    let drawn = render::render_mania(job);
-    let _ = std::fs::remove_dir_all(&scratch);
-    drawn
+    render::render_mania(job)
 }
 
 #[cfg(test)]

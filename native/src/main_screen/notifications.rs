@@ -230,7 +230,7 @@ impl Main {
         };
         let tint = match notice.mark { notices::Mark::Bad => ACCENT, notices::Mark::Done => theme::NOTICE_SUCCESS, notices::Mark::Plain => theme::NOTICE_INFO };
         if notice.map_hash.is_empty() || !self.thumbs.contains_key(&notice.map_hash) {
-            let sign: Element<'_, Message> = if notice.mark == notices::Mark::Done { crate::glyphs::glyph(crate::glyphs::Icon::Check, 20.0, ui::faded(tint)) } else { text(glyph).font(theme::MONO_BOLD).size(20.0).color(ui::faded(tint)).into() };
+            let sign: Element<'_, Message> = if notice.mark == notices::Mark::Done { crate::glyphs::glyph(crate::glyphs::Icon::Check, 20.0, tint) } else { text(glyph).font(theme::MONO_BOLD).size(20.0).color(ui::faded(tint)).into() };
             return container(sign)
                 .width(side).height(side).center(side)
                 .style(ui::box_faded(move |_| container::Style {
@@ -247,7 +247,7 @@ impl Main {
                 .opacity(ui::fade() * 0.9)),
             _ => container(Space::new().width(side).height(side)).style(ui::box_faded(theme::chip)).into(),
         };
-        let sign: Element<'_, Message> = if notice.mark == notices::Mark::Done { crate::glyphs::glyph(crate::glyphs::Icon::Check, 11.0, ui::faded(INK)) } else { text(glyph).font(theme::MONO_BOLD).size(11.0).color(ui::faded(INK)).into() };
+        let sign: Element<'_, Message> = if notice.mark == notices::Mark::Done { crate::glyphs::glyph(crate::glyphs::Icon::Check, 11.0, INK) } else { text(glyph).font(theme::MONO_BOLD).size(11.0).color(ui::faded(INK)).into() };
         let badge = container(sign)
             .width(BADGE)
             .height(BADGE)

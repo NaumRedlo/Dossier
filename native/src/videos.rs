@@ -67,6 +67,27 @@ impl Video {
             format!("{} [{}]", self.song, self.version)
         }
     }
+
+    pub fn thumb_key(&self) -> String {
+        if !self.map_hash.is_empty() {
+            self.map_hash.clone()
+        } else {
+            format!("video:{}", self.path.display())
+        }
+    }
+
+    pub fn set_id_hint(&self) -> Option<u64> {
+        let dir = self.background.as_deref()?.parent()?.file_name()?.to_str()?;
+        let digits: String = dir.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            return None;
+        }
+        let rest = &dir[digits.len()..];
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        digits.parse::<u64>().ok().filter(|id| *id > 0)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -114,14 +135,22 @@ impl Store {
     }
 
     pub fn save(&self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+
         if self.at.as_os_str().is_empty() {
             return;
         }
-        if let Some(dir) = self.at.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
+        let Some(dir) = self.at.parent() else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(&self.at, text);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!("videos.json.{}.{}.part", std::process::id(), seq));
+            if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &self.at)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 
@@ -154,12 +183,30 @@ impl Store {
     }
 
     pub fn marry(&mut self, entries: &[Entry]) {
+        let clean = |s: &str| -> String {
+            s.chars()
+                .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+                .collect()
+        };
         let mut changed = false;
         for video in &mut self.videos {
             if !video.replay_hash.is_empty() {
+                if !video.map_hash.is_empty() && video.background.as_deref().is_none_or(|p| !p.is_file()) {
+                    if let Some(bg) = entries
+                        .iter()
+                        .filter(|e| e.map_hash == video.map_hash)
+                        .find_map(|e| e.map.as_ref().and_then(|m| m.background.as_ref()).filter(|p| p.is_file()))
+                    {
+                        video.background = Some(bg.clone());
+                        changed = true;
+                    }
+                }
                 continue;
             }
-            let Some(entry) = entries.iter().find(|e| e.player == video.player && e.song().as_deref() == Some(video.song.as_str())) else {
+            let Some(entry) = entries.iter().find(|e| {
+                (e.player == video.player || clean(&e.player) == video.player)
+                    && e.song().is_some_and(|song| song == video.song || clean(&song) == video.song)
+            }) else {
                 continue;
             };
             video.replay = entry.path.clone();
@@ -452,6 +499,99 @@ mod tests {
         let again = Store::at(index);
         assert_eq!((again.deliveries.count, again.deliveries.bytes), (2, 1284));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn set_id_hint_and_thumb_key_cover_cached_and_adopted_videos() {
+        let mut video = Video {
+            path: PathBuf::from("/renders/a.mp4"),
+            replay: PathBuf::new(),
+            replay_hash: String::new(),
+            map_hash: "abc123".into(),
+            player: "p".into(),
+            song: "s".into(),
+            version: String::new(),
+            mods: Vec::new(),
+            length_ms: 0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            size: 1,
+            made_at: 0,
+            sent_at: None,
+            background: Some(PathBuf::from("/Users/none/.dossier/Songs/2639302/bg.jpg")),
+            remote: None,
+            look: None,
+        };
+        assert_eq!(video.set_id_hint(), Some(2639302));
+        assert_eq!(video.thumb_key(), "abc123");
+
+        video.background = Some(PathBuf::from("/Songs/2283475 Dj Grimoire - Astral/bg.jpg"));
+        assert_eq!(video.set_id_hint(), Some(2283475));
+
+        video.background = Some(PathBuf::from("/Songs/2026-custom/bg.jpg"));
+        assert_eq!(video.set_id_hint(), None);
+
+        video.background = None;
+        video.map_hash.clear();
+        assert_eq!(video.set_id_hint(), None);
+        assert_eq!(video.thumb_key(), "video:/renders/a.mp4");
+    }
+
+    #[test]
+    fn marry_repairs_stale_background_for_existing_renders() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh_bg = dir.path().join("bg.jpg");
+        std::fs::write(&fresh_bg, b"img").unwrap();
+        let entry = Entry {
+            path: dir.path().join("r.osr"),
+            kind: crate::sources::Kind::Own,
+            client: crate::library::Client::Stable,
+            player: "p".into(),
+            replay_hash: "rh".into(),
+            map_hash: "mh".into(),
+            mods: Vec::new(),
+            combo: 1,
+            counts: [1, 0, 0, 0],
+            mania: None,
+            accuracy: 100.0,
+            grade: crate::library::Grade::Ss,
+            outcome: crate::library::Outcome::FullCombo,
+            played_at: 0,
+            named: None,
+            map: Some(crate::library::Map {
+                set_id: Some(42),
+                mode: 0,
+                file: dir.path().join("m.osu"),
+                artist: "A".into(),
+                title: "T".into(),
+                version: "V".into(),
+                background: Some(fresh_bg.clone()),
+            }),
+        };
+        let mut store = Store::default();
+        store.videos.push(Video {
+            path: dir.path().join("v.mp4"),
+            replay: dir.path().join("r.osr"),
+            replay_hash: "rh".into(),
+            map_hash: "mh".into(),
+            player: "p".into(),
+            song: "A — T".into(),
+            version: "V".into(),
+            mods: Vec::new(),
+            length_ms: 1000,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            size: 10,
+            made_at: 1,
+            sent_at: None,
+            background: Some(dir.path().join("deleted/bg.jpg")),
+            remote: None,
+            look: None,
+        });
+        store.marry(&[entry]);
+        assert_eq!(store.videos[0].background.as_deref(), Some(fresh_bg.as_path()));
     }
 
 }

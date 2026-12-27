@@ -73,6 +73,22 @@ pub fn owner(found: &Value) -> Option<i64> {
         .filter(|id| *id > 0)
 }
 
+pub(crate) fn fetch_user_picture(user_id: i64) -> Option<image::Handle> {
+    if user_id <= 0 {
+        return None;
+    }
+    let key = Face::Player(user_id);
+    if let Some((Some(found), _)) = store().lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return Some(found.clone());
+    }
+    if QUIET.load(Ordering::Relaxed) {
+        return None;
+    }
+    let found = picture(user_id);
+    store().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, (found.clone(), Instant::now()));
+    found
+}
+
 fn picture(user: i64) -> Option<image::Handle> {
     let client = crate::bot::client().ok()?;
     let picture = client.get(format!("https://a.ppy.sh/{user}")).header("User-Agent", crate::desk::MIRROR_AGENT).send().ok()?;

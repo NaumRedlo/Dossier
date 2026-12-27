@@ -92,6 +92,13 @@ impl TimedObject {
         tick_times_ms.iter().map(|after| self.start_ms + after).collect()
     }
 
+    pub fn tick_count(&self) -> usize {
+        match &self.kind {
+            TimedKind::Slider { tick_times_ms, .. } => tick_times_ms.len(),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn translate(&mut self, dx: f64, dy: f64) {
         self.pos.x += dx;
         self.pos.y += dy;
@@ -252,10 +259,10 @@ impl Tuning {
                     seed: seed as i32,
                     angle_sharpness: stat("RD", "angle_sharpness").unwrap_or(7.0).clamp(1.0, 10.0) as f32,
                 }),
-            circle_size: stat("DA", "circle_size"),
-            approach_rate: stat("DA", "approach_rate"),
-            overall_difficulty: stat("DA", "overall_difficulty"),
-            drain_rate: stat("DA", "drain_rate"),
+            circle_size: stat("DA", "circle_size").filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 11.0)),
+            approach_rate: stat("DA", "approach_rate").filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 11.0)),
+            overall_difficulty: stat("DA", "overall_difficulty").filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 11.0)),
+            drain_rate: stat("DA", "drain_rate").filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 11.0)),
         }
     }
 
@@ -309,7 +316,7 @@ fn resolve(
         ObjectKind::Hold { .. } | ObjectKind::Circle => (TimedKind::Circle, obj.time_ms),
         ObjectKind::Spinner { end_time_ms } => {
             let end_ms = if end_time_ms.is_finite() {
-                end_time_ms.min(obj.time_ms + MAX_OBJECT_DURATION_MS)
+                end_time_ms.clamp(obj.time_ms, obj.time_ms + MAX_OBJECT_DURATION_MS)
             } else {
                 obj.time_ms
             };
@@ -530,5 +537,21 @@ mod tests {
         assert_eq!(turn_times_ms.len(), *slides as usize);
         assert!(objects[0].duration_ms() <= MAX_OBJECT_DURATION_MS + 1.0);
         assert!(objects[1].duration_ms() <= MAX_OBJECT_DURATION_MS + 1.0);
+    }
+
+    #[test]
+    fn inverted_spinner_end_time_is_clamped_to_start() {
+        let map = Beatmap::parse(
+            "osu file format v14\n\
+             [Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n\
+             [TimingPoints]\n0,500,4,2,0,100,1,0\n\
+             [HitObjects]\n256,192,5000,12,0,1000\n",
+        )
+        .expect("map parses");
+        let timeline = Timeline::build(&map, Mods::default());
+        assert_eq!(timeline.objects.len(), 1);
+        assert_eq!(timeline.objects[0].start_ms, 5000.0);
+        assert_eq!(timeline.objects[0].end_ms, 5000.0);
+        assert_eq!(timeline.objects[0].duration_ms(), 0.0);
     }
 }

@@ -236,7 +236,7 @@ pub fn shade<'a, Message: 'a>(open: f32) -> Element<'a, Message> {
     if k < 0.001 {
         return Space::new().width(Length::Shrink).height(Length::Shrink).into();
     }
-    let ground = theme::GROUND;
+    let ground = theme::ground();
     container(Space::new().width(440.0).height(Length::Fill))
         .style(move |_| container::Style {
             background: Some(Background::Gradient(iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))

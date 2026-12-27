@@ -65,14 +65,22 @@ impl Queue {
     }
 
     pub fn save(&self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+
         if self.at.as_os_str().is_empty() {
             return;
         }
-        if let Some(dir) = self.at.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
+        let Some(dir) = self.at.parent() else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(&self.at, text);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!("notices.json.{}.{}.part", std::process::id(), seq));
+            if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &self.at)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 

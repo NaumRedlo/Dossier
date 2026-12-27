@@ -251,6 +251,10 @@ impl Pane {
             return None;
         }
         let memory = unsafe { CreateCompatibleDC(screen) };
+        if memory == 0 {
+            unsafe { DestroyWindow(window) };
+            return None;
+        }
         Some(Pane { window, memory, bitmap: 0, bits: std::ptr::null_mut(), size: (0, 0), at: (0, 0), pixels: Vec::new(), base: (0, 0), cross: None, shown: false })
     }
 
@@ -274,14 +278,24 @@ impl Pane {
     }
 
     fn show(&mut self, screen: isize, at: (i32, i32), sprite: &Sprite) -> bool {
-        if sprite.width == 0 || sprite.height == 0 || !self.sized(sprite.width, sprite.height) {
+        let Some(expected_len) = (sprite.width as usize)
+            .checked_mul(sprite.height as usize)
+            .and_then(|px| px.checked_mul(4))
+        else {
+            return false;
+        };
+        if sprite.width == 0
+            || sprite.height == 0
+            || sprite.pixels.len() != expected_len
+            || !self.sized(sprite.width, sprite.height)
+        {
             return false;
         }
         if self.shown && self.at == at && self.pixels == sprite.pixels {
             return false;
         }
         if self.pixels != sprite.pixels {
-            let into = unsafe { std::slice::from_raw_parts_mut(self.bits, sprite.pixels.len()) };
+            let into = unsafe { std::slice::from_raw_parts_mut(self.bits, expected_len) };
             for (to, from) in into.chunks_exact_mut(4).zip(sprite.pixels.chunks_exact(4)) {
                 to.copy_from_slice(&[from[2], from[1], from[0], from[3]]);
             }

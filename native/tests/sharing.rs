@@ -212,12 +212,13 @@ fn the_replays_of_other_players_are_a_source_with_a_name_and_a_switch() {
 }
 
 #[test]
-fn the_sign_in_sheet_offers_osu_beside_telegram() {
+fn sign_in_offers_osu_and_keeps_telegram_for_linking_afterwards() {
     for lang in Lang::ALL {
         let main = staged(lang, "main-signing");
         let said = clicked(&main, &main.words.t("sign-in-osu"));
         assert!(said.iter().any(|message| message.contains("OpenOsu")), "{lang:?}: {said:?}");
-        assert!(shows(&main, &main.words.t("open-telegram")));
+        assert!(!shows(&main, &main.words.t("open-telegram")));
+        assert!(!shows(&main, &main.words.t("copy-link")));
     }
     assert_eq!(bot::osu_link("https://bot.example", "K7QN-M4XZ"), "https://bot.example/render/pair/K7QNM4XZ/osu");
 }
@@ -238,6 +239,8 @@ fn an_account_without_telegram_is_asked_to_link_it_before_sending() {
         let _ = main.update(M::TelegramAsked(Ok(("K7QNM4XZ".into(), "https://t.me/bot?start=pair-K7QNM4XZ".into()))));
         assert!(matches!(main.pairing, Pairing::Linking { .. }));
         assert!(shows(&main, &main.words.t("link-telegram-how")));
+        assert!(clicked(&main, &main.words.t("open-telegram")).iter().any(|message| message.contains("OpenTelegram")));
+        assert!(clicked(&main, &main.words.t("copy-link")).iter().any(|message| message.contains("CopyLink")));
         assert!(!shows(&main, &main.words.t("sign-in-osu")));
         let linked = bot::Me { telegram_id: 7, name: "Naum".into(), username: "naumredlo".into(), avatar: false, telegram: true, player: Some(1) };
         let _ = main.update(M::Known(Ok(linked)));

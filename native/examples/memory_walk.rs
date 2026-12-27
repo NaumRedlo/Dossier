@@ -1,12 +1,18 @@
 //! A single-window memory walk. No gallery of cloned screens, downloads or login.
 //! By default use fixtures. --local reads existing community artwork, --stress
-//! also cycles the entire cached catalogue. --client DIR [--songs DIR] instead
+//! also cycles the entire cached catalogue. --group ID selects a cached group
+//! for the current account when the app uses a server-side pin. No login or
+//! network request is made. --client DIR [--songs DIR] instead
 //! steps through replays with local maps. --resize exercises Retina downsizing.
+//! --articles opens and closes large offline posts with eight wide images each.
 //! --cycles N and --interval MS control the duration. Output is CSV.
+#[path = "support/local.rs"]
+mod local;
+
 use std::{collections::HashSet, path::PathBuf, time::{Duration, Instant}};
 
 use dossier_native::{
-    community::{self, Catalog}, community_screen::Section, dossier_cache::CommunityFiles, gallery, lang::{Lang, Words},
+    community::{self, Catalog}, community_screen::Section, gallery, lang::{Lang, Words},
     library, main_screen::{backdrop_bytes, covered_bytes, fitted_bytes, poster_bytes, Main, Message, Overlay},
     mapper_faces, news, settings::Settings, soak::memory, sources, ui,
 };
@@ -38,7 +44,7 @@ struct Walk {
 }
 
 #[derive(Clone, Copy)]
-enum Mode { Community, Replays, Resize }
+enum Mode { Community, Replays, Resize, Articles }
 
 #[derive(Clone, Debug)]
 enum Event { Frame(Instant), Result(Box<Message>), Ignore }
@@ -47,15 +53,17 @@ impl Walk {
     fn new() -> (Self, Task<Event>) {
         let start = Instant::now();
         let client = value("--client").map(PathBuf::from);
-        let mode = if client.is_some() { Mode::Replays } else if flag("--resize") { Mode::Resize } else { Mode::Community };
+        let mode = if client.is_some() { Mode::Replays }
+            else if flag("--resize") { Mode::Resize }
+            else if flag("--articles") { Mode::Articles }
+            else { Mode::Community };
         let mut players = Vec::new();
         let mut images = Vec::new();
         let mut catalog = None;
         let mut card = None;
         if matches!(mode, Mode::Community) && (flag("--local") || flag("--stress")) {
-            let local_settings = Settings::load();
-            let files = CommunityFiles::new(&sources::own_root(), &local_settings, local_settings.chat_id.filter(|id| *id < 0));
-            let local = Catalog::from_wire(files.feed().expect("No local community cache"));
+            let files = local::community_files();
+            let local = Catalog::from_wire(files.feed().expect("No community cache for this account and group. Supply --group ID for a pinned group."));
             card = files.card();
             let mut wanted = if flag("--stress") { local.pictures_with(usize::MAX) } else { local.front_pictures(60) };
             for (at, player) in local.people.iter().enumerate() {
@@ -131,6 +139,27 @@ impl Walk {
     fn advance(&mut self) -> Task<Event> {
         let at = (self.step - 1) % STEPS.len();
         match self.mode {
+            Mode::Articles => {
+                use dossier_native::community_screen::{self, Message as Action, Reading};
+                if at == STEPS.len() - 1 {
+                    return self.drive(Message::Show(Overlay::None));
+                }
+                if at % 2 == 1 {
+                    return self.drive(Message::Community(Action::Unread));
+                }
+                self.main.overlay = Overlay::Community;
+                self.main.overlay_drawn = Overlay::Community;
+                self.main.overlay_fade = iced::Animation::new(true);
+                let images: Vec<_> = (0..8).map(|i| format!("test://post/{}/{i}", self.step)).collect();
+                let post = news::Post { images: images.clone(), ..Default::default() };
+                // drive discards network work. Supply the same decoded images to each run.
+                let open = self.drive(Message::Community(Action::Read(Reading::Post(post))));
+                for (i, url) in images.iter().enumerate() {
+                    let handle = iced::widget::image::Handle::from_rgba(1840, 1035, vec![96 + i as u8; 1840 * 1035 * 4]);
+                    let _ = self.main.update(Message::NewsPicture(community_screen::wide(url), Some(handle)));
+                }
+                return open;
+            }
             Mode::Resize => {
                 let size = if at == STEPS.len() - 1 { WINDOW } else { SMALL };
                 self.main.width = size.width;
@@ -174,6 +203,9 @@ impl Walk {
             Mode::Resize if self.main.width == SMALL.width => "small",
             Mode::Resize => "large",
             Mode::Replays => "replay",
+            Mode::Articles if self.main.overlay == Overlay::None => "replays",
+            Mode::Articles if self.main.community_reading.is_some() => "article",
+            Mode::Articles => "close",
             Mode::Community if self.step == 0 => "replays",
             Mode::Community => STEPS[(self.step - 1) % STEPS.len()],
         };

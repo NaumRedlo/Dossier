@@ -333,6 +333,7 @@ fn mock_map(key: &str, artist: &str, title: &str, version: &str) -> crate::libra
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("mockups").join("main");
     crate::library::Map {
         set_id: None,
+        mode: 0,
         file: docs.join(format!("{key}.osu")),
         artist: artist.to_owned(),
         title: title.to_owned(),
@@ -442,7 +443,7 @@ pub fn pool_sample() -> (Vec<crate::pools::Pool>, std::collections::HashMap<Stri
     let mut hashes = Vec::new();
     for (at, (title, artist, version, ..)) in titles.iter().enumerate() {
         let hash = format!("{at:032x}");
-        maps.insert(hash.clone(), crate::library::Map { set_id: None, file: PathBuf::from(format!("/songs/{at}/{version}.osu")), artist: (*artist).to_owned(), title: (*title).to_owned(), version: (*version).to_owned(), background: None });
+        maps.insert(hash.clone(), crate::library::Map { set_id: None, mode: 0, file: PathBuf::from(format!("/songs/{at}/{version}.osu")), artist: (*artist).to_owned(), title: (*title).to_owned(), version: (*version).to_owned(), background: None });
         covers.push((hash.clone(), pool_tint(at)));
         hashes.push(hash);
     }
@@ -490,20 +491,6 @@ pub fn pool_sample() -> (Vec<crate::pools::Pool>, std::collections::HashMap<Stri
     }
     speed.changed_at = NOON - 5 * DAY;
     (vec![spring, stage, weak, warm, speed], maps, covers)
-}
-
-fn pools_state(main: &mut crate::main_screen::Main, with: bool) {
-    let (list, maps, covers) = pool_sample();
-    let mut state = crate::pools_screen::State::new(std::env::temp_dir().join("dossier-gallery-pools"));
-    state.loaded = true;
-    if with {
-        state.list = list;
-        state.songs = Some(std::sync::Arc::new(maps));
-        for (hash, handle) in covers {
-            main.thumbs.insert(hash, handle);
-        }
-    }
-    main.pools = state;
 }
 
 macro_rules! frames {
@@ -2023,6 +2010,11 @@ fn duel_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
             main
         }),
     ];
+    // Gallery frames represent settled pages, independent of how fast the
+    // machine can construct the remaining fixtures before the first draw.
+    for (_, main) in &mut states {
+        main.duels.archive.reveal = Default::default();
+    }
     states
 }
 
@@ -2076,364 +2068,16 @@ fn feed_states(community: &dyn Fn(crate::community_screen::Section, Option<usize
             main.feed_query = "zzzqx".to_owned();
             main
         }),
-        ("main-pools-empty".to_owned(), {
+        ("main-pools".to_owned(), {
             let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, false);
-            main
-        }),
-        ("main-pools-shelf".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.list[0].authors = vec!["NaumRedlo".into(), "kotofey".into()];
-            main.pools.list[0].compiler = "NaumRedlo".into();
-            main.pools.faces.insert("naumredlo".into(), iced::widget::image::Handle::from_rgba(96, 96, [80, 130, 210, 255].repeat(96 * 96)));
-            main.pools.faces.insert("kotofey".into(), iced::widget::image::Handle::from_rgba(96, 96, [160, 80, 190, 255].repeat(96 * 96)));
-            main
-        }),
-        ("main-pools-new".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, false);
-            let mut pool = crate::pools::Pool::new(crate::pools::Frame::Free, "", NOON);
-            pool.slots = vec![crate::pools::Slot::empty(crate::pools::Mod::Nm); 4];
-            let id = pool.id.clone();
-            main.pools.list.push(pool);
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor::at(id));
-            main
-        }),
-        ("main-pools-start".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, false);
-            let mut pool = crate::pools::Pool::new(crate::pools::Frame::Free, "", NOON);
-            pool.slots = vec![crate::pools::Slot::empty(crate::pools::Mod::Nm); 4];
-            let id = pool.id.clone();
-            main.pools.list.push(pool);
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { untouched: true, starting: true, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-catalogue".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, false);
-            let mut pool = pool_sample().0.remove(0);
-            pool.authors = vec!["NaumRedlo".into()];
-            main.pools.faces.insert("naumredlo".into(), iced::widget::image::Handle::from_rgba(96, 96, [80, 130, 210, 255].repeat(96 * 96)));
-            pool.compiler = "NaumRedlo".into();
-            let content: serde_json::Value = serde_json::from_slice(&crate::pool_share::to_file(&pool)).unwrap();
-            main.pools.publications.push(crate::bot::Publication { code: "XQIS43GB".into(), id: "published-pool".into(), kind: "pool".into(), local_id: "draft".into(), revision: 3, name: pool.name.clone(), content: content.clone(), mine: false });
-            main.pools.publications.push(crate::bot::Publication { code: "K7M2PD4T".into(), id: "published-own".into(), kind: "pool".into(), local_id: "own".into(), revision: 2, name: "Autumn stage".into(), content, mine: true });
-            main.pools.shelf = crate::pools_screen::Shelf::Published;
-            main
-        }),
-        ("main-pools-saved".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.list.truncate(3);
-            for (at, pool) in main.pools.list.iter_mut().enumerate() {
-                pool.compiler = "kotofey".into();
-                pool.saved = Some(crate::pools::Saved { id: format!("saved-{at}"), code: ["R9F3WQ6H", "B2T8LX5C", "H4N6VZ1J"][at].into(), revision: at as u64 + 1, publisher: "kotofey".into(), collected: at == 0 });
+            let (list, maps, covers) = pool_sample();
+            main.pools = crate::pools_screen::State::new(std::env::temp_dir().join("dossier-gallery-pools"));
+            main.pools.loaded = true;
+            main.pools.list = list;
+            main.pools.songs = Some(std::sync::Arc::new(maps));
+            for (hash, handle) in covers {
+                main.thumbs.insert(hash, handle);
             }
-            if let Some(songs) = main.pools.songs.as_mut() {
-                let songs = std::sync::Arc::make_mut(songs);
-                for hash in main.pools.list[2].slots.iter().filter_map(|slot| slot.hash.clone()).take(2) {
-                    songs.remove(&hash);
-                }
-            }
-            let newer = main.pools.list[1].clone();
-            main.pools.publications.push(crate::bot::Publication { code: "B2T8LX5C".into(), id: "saved-1".into(), kind: "pool".into(), local_id: "x".into(), revision: 4, name: newer.name.clone(), content: serde_json::from_slice(&crate::pool_share::to_file(&newer)).unwrap(), mine: false });
-            main.pools.shelf = crate::pools_screen::Shelf::Saved;
-            main
-        }),
-        ("main-pools-collections".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.collection_shelf = true;
-            main.pools.list[0].collection = true;
-            main.pools.list[0].name = "Favorites".into();
-            main.pools.publications.push(crate::bot::Publication { code: String::new(), id: "published-collection".into(), kind: "collection".into(), local_id: "favorites".into(), revision: 2, name: "Weekend practice".into(), content: serde_json::json!({"name": "Weekend practice", "hashes": []}), mine: true });
-            main
-        }),
-        ("main-pools-category".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let pool = &mut main.pools.list[0];
-            pool.authors = vec!["NaumRedlo".into(), "kotofey".into()];
-            pool.compiler = "NaumRedlo".into();
-            let id = pool.id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(0), panel: crate::pools_screen::Panel::Slot, category_creator: true, category_draft: "AI".into(), colour_draft: "#5ec2d0".into(), editing_authors: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-editor".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(4), panel: crate::pools_screen::Panel::Slot, query: String::new(), untouched: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-tools".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { palette: true, untouched: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-slot-menu".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { menu: Some(1), find: "a".into(), untouched: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-backdrop".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.guide.on = false;
-            let id = main.pools.list[0].id.clone();
-            let hash = main.pools.list[0].slots.iter().filter_map(|slot| slot.hash.clone()).nth(2).unwrap_or_default();
-            main.pools.list[0].backdrop = Some(crate::pools::Backdrop::of(crate::pools::BackdropFrom::Map(hash.clone())));
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { backdrop: true, untouched: false, ..crate::pools_screen::Editor::at(id) });
-            if let Some(songs) = main.pools.songs.as_mut() {
-                if let Some(map) = std::sync::Arc::make_mut(songs).get_mut(&hash) {
-                    map.background = Some(std::path::PathBuf::from("backdrop.png"));
-                }
-            }
-            if let (Some((key, _)), Some(picture)) = (main.pools.backdrop_key(), main.thumbs.get(&hash).cloned()) {
-                main.pools.backdrop = Some((key, picture));
-            }
-            main
-        }),
-        ("main-pools-guide".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.guide = crate::pools::Guide::default();
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { grouped: true, editing_authors: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-errors".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.guide.on = false;
-            let id = main.pools.list[0].id.clone();
-            let hashes: Vec<String> = main.pools.list[0].slots.iter().filter_map(|slot| slot.hash.clone()).collect();
-            if let Some(songs) = main.pools.songs.as_mut() {
-                let songs = std::sync::Arc::make_mut(songs);
-                songs.remove(&hashes[1]);
-                songs.remove(&hashes[2]);
-            }
-            main.thumbs.remove(&hashes[1]);
-            main.thumbs.remove(&hashes[2]);
-            main.pools.fetching = Some((1, hashes[2].clone()));
-            main.pools.finding = Some(crate::pools_screen::Finding::Fetching(crate::pools_screen::Fetching {
-                queue: Vec::new(),
-                total: 1,
-                step: Some(crate::maps::Step::Downloading { from: "osu.direct", done: 4_300_000, total: Some(10_276_000) }),
-                place: None,
-                stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            }));
-            let mods = main.pools.list[0].slots[3].mods;
-            main.pools.list[0].slots[1].measure = None;
-            main.pools.list[0].slots[2].measure = None;
-            main.pools.list[0].slots[3].measure = None;
-            main.pools.measures.put(&hashes[3], mods, Err("broken".into()));
-            main.pools.stray = Some("osu.ppy.sh/users/12345678".into());
-            main.pools.catalogue_error = Some("503".into());
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { untouched: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-conflict".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.list[0].compiler = "NaumRedlo".into();
-            main.pools.list[0].published_revision = 3;
-            let id = main.pools.list[0].id.clone();
-            main.pools.publications = vec![crate::bot::Publication { code: String::new(), id: "remote".into(), kind: "pool".into(), local_id: id.clone(), revision: 4, name: "Spring duel".into(), content: serde_json::json!({}), mine: true }];
-            main.pools.conflict = Some(id.clone());
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { grouped: true, editing_authors: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-balance".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            for slot in &mut main.pools.list[0].slots {
-                if let Some(measure) = &mut slot.measure {
-                    measure.aim *= 2.4;
-                }
-            }
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { grouped: true, editing_authors: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-publish".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.list[0].compiler = "NaumRedlo".into();
-            main.pools.list[0].published_revision = 3;
-            main.pools.list[0].slots.push(crate::pools::Slot::empty(crate::pools::Mod::Tb));
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { publish: true, editing_authors: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-grouped".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { grouped: true, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-head".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.list[0].authors = vec!["Lopuhh".to_owned(), "-legusshhka-".to_owned()];
-            main.pools.list[0].compiler = "NaumRedlo".to_owned();
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: None, panel: crate::pools_screen::Panel::Closed, query: String::new(), untouched: false, editing_authors: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-collected".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            main.pools.collection_shelf = true;
-            main.pools.list[0].collection = true;
-            main.pools.list[0].authors = vec!["Lopuhh".to_owned()];
-            main.pools.list[0].compiler = "NaumRedlo".to_owned();
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: None, panel: crate::pools_screen::Panel::Closed, query: String::new(), untouched: false, editing_authors: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-delete".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let pool = &mut main.pools.list[0];
-            pool.saved = Some(crate::pools::Saved { id: "shared".into(), code: "ABC123".into(), revision: 1, publisher: "Lopuhh".into(), collected: true });
-            let id = pool.id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { asking_delete: true, ..crate::pools_screen::Editor::at(id) });
-            main.pools.uncollect_refused = true;
-            main
-        }),
-        ("main-pools-link".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            let url = "https://osu.ppy.sh/beatmapsets/2370103".to_owned();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(5), panel: crate::pools_screen::Panel::Add, query: url, untouched: false, ..crate::pools_screen::Editor::at(id) });
-            let found = crate::pool_links::Found {
-                set: 2370103,
-                artist: "Nova Tide".to_owned(),
-                title: "Glass Orchard".to_owned(),
-                difficulties: [("Easy", 1.21), ("Normal", 2.04), ("Hard", 3.38), ("Insane", 4.52), ("Expert", 5.31), ("Extra", 6.02)]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(at, (version, stars))| crate::pool_links::Difficulty { id: 100 + at as u64, hash: format!("{:032x}", 900 + at), version: version.to_owned(), stars })
-                    .collect(),
-                picked: None,
-            };
-            main.pools.finding = Some(crate::pools_screen::Finding::Found(crate::pools_screen::Candidate { found, choice: Some(4), place: crate::pools_screen::Place::Slot(5), cover: Some(pool_tint(1)) }));
-            main
-        }),
-        ("main-pools-fetching".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(5), panel: crate::pools_screen::Panel::Add, query: "https://osu.ppy.sh/beatmapsets/2370103#osu/5114204".to_owned(), untouched: false, ..crate::pools_screen::Editor::at(id) });
-            main.pools.finding = Some(crate::pools_screen::Finding::Fetching(crate::pools_screen::Fetching {
-                queue: vec!["x".to_owned()],
-                total: 3,
-                step: Some(crate::maps::Step::Downloading { from: "osu.direct", done: 3_250_000, total: Some(5_200_000) }),
-                place: None,
-                stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            }));
-            main
-        }),
-        ("main-pools-refused".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: None, panel: crate::pools_screen::Panel::Add, query: "https://osu.ppy.sh/beatmapsets/5#taiko/6".to_owned(), untouched: false, ..crate::pools_screen::Editor::at(id) });
-            main.pools.finding = Some(crate::pools_screen::Finding::Refused("taiko".to_owned()));
-            main
-        }),
-        ("main-pools-choose".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { choosing: true, marked: vec![1, 2, 3], bulk: Some(crate::pools_screen::Bulk::Mod), ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-share".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: None, panel: crate::pools_screen::Panel::Closed, query: String::new(), untouched: false, share: true, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-open".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let mut draft = main.pools.list[0].clone();
-            draft.name = "Spring duel".to_owned();
-            for at in [2, 4] {
-                draft.slots[at].hash = Some(format!("{:032x}", 700 + at));
-                draft.slots[at].measure = None;
-            }
-            main.pools.screen = crate::pools_screen::Screen::Open(crate::pools_screen::Opening {
-                pool: draft,
-                queue: Vec::new(),
-                total: 0,
-                step: None,
-                stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                running: false,
-                lost: 0,
-            });
-            main
-        }),
-        ("main-pools-add".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(5), panel: crate::pools_screen::Panel::Add, query: "o".to_owned(), untouched: false, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-collection".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            let mut hashes: Vec<String> = main.pools.songs.as_ref().unwrap().keys().cloned().collect();
-            hashes.sort();
-            hashes.truncate(8);
-            hashes.push("0123456789abcdef0123456789abcdef".to_owned());
-            main.pools.collections = Some(vec![crate::pool_collections::Collection { origin: None, name: "Tournament picks".to_owned(), hashes }]);
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(5), panel: crate::pools_screen::Panel::Add, source: crate::pools_screen::SourceTab::Collections, collection: Some(0), ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-suggest".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let pool = &main.pools.list[0];
-            let id = pool.id.clone();
-            let fingerprint = pool.fingerprint();
-            let used: std::collections::HashSet<String> = pool.slots.iter().filter_map(|slot| slot.hash.clone()).collect();
-            let mut hashes: Vec<String> = main.pools.songs.as_ref().unwrap().keys().filter(|hash| !used.contains(*hash)).cloned().collect();
-            hashes.sort();
-            let maps = hashes.into_iter().take(4).enumerate().map(|(at, hash)| {
-                let mut measure = pool.slots[0].measure.unwrap();
-                measure.stars = 4.76 + at as f64 * 0.13;
-                (hash, measure)
-            }).collect();
-            main.pools.suggestions = Some(crate::pools_screen::Suggestions { request: 1, pool: id.clone(), fingerprint, slot: 5, mods: crate::pools::Mod::Fm, target: Some(4.9), maps: Some(maps), offered: Some(Ok(Vec::new())), stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)) });
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(5), panel: crate::pools_screen::Panel::Add, source: crate::pools_screen::SourceTab::Suggest, ..crate::pools_screen::Editor::at(id) });
-            main
-        }),
-        ("main-pools-best".to_owned(), {
-            let mut main = community(crate::community_screen::Section::Pools, None);
-            pools_state(&mut main, true);
-            let id = main.pools.list[0].id.clone();
-            let mut maps: Vec<_> = main.pools.songs.as_ref().unwrap().iter().collect();
-            maps.sort_by_key(|(hash, _)| *hash);
-            let mut scores: Vec<_> = maps.into_iter().take(6).enumerate().map(|(at, (hash, map))| crate::community::wire::Score {
-                hash: hash.clone(), artist: map.artist.clone(), title: map.title.clone(), version: map.version.clone(), pp: 410.0 - at as f64 * 23.0, beatmap_id: 1000.0 + at as f64, ..Default::default()
-            }).collect();
-            scores.push(crate::community::wire::Score { title: "FREEDOM DiVE".into(), artist: "xi".into(), version: "FOUR DIMENSIONS".into(), beatmap_id: 129891.0, pp: 239.0, ..Default::default() });
-            main.pools.set_best(Some(&scores));
-            main.pools.screen = crate::pools_screen::Screen::Editor(crate::pools_screen::Editor { selected: Some(5), panel: crate::pools_screen::Panel::Add, source: crate::pools_screen::SourceTab::Best, ..crate::pools_screen::Editor::at(id) });
             main
         }),
     ];
@@ -2505,11 +2149,11 @@ pub fn every_main_frame() -> Vec<(String, crate::main_screen::Main, Size)> {
     for lang in Lang::ALL {
         for (name, main) in main_states(lang) {
             for (label, size) in SIZES {
-                if label != SIZES[0].0 && name != "main-rest" && name != "main-idle" && name != "main-notifications" && name != "main-player-mini" && name != "main-community-clip-mini" && name != "main-community-feed-wide" && name != "main-pools-best" && name != "main-pools-backdrop" && name != "main-pools-errors" && name != "main-pools-tools" && name != "main-pools-slot-menu" && name != "main-pools-editor" && name != "main-pools-head" && name != "main-pools-grouped" && name != "main-pools-new" && name != "main-pools-start" && name != "main-billing-plans" && name != "main-billing-active" && name != "main-menu-feed" && name != "main-pools-conflict" && name != "main-pools-guide" && name != "main-pools-balance" && name != "main-pools-publish" && name != "main-prefs-device" && name != "main-hover" && name != "main-community-duels-calibrating" {
+                if label != SIZES[0].0 && name != "main-rest" && name != "main-idle" && name != "main-notifications" && name != "main-player-mini" && name != "main-community-clip-mini" && name != "main-community-feed-wide" && name != "main-billing-plans" && name != "main-billing-active" && name != "main-menu-feed" && name != "main-prefs-device" && name != "main-hover" && name != "main-community-duels-calibrating" {
                     continue;
                 }
                 let mut frame = main.clone();
-                if name == "main-idle" || name == "main-notifications" || name == "main-player-mini" || name == "main-community-clip-mini" || name == "main-community-feed-wide" || name == "main-pools-best" || name == "main-pools-editor" || name == "main-pools-head" || name == "main-pools-grouped" || name == "main-pools-new" || name == "main-pools-start" || name == "main-pools-backdrop" || name == "main-pools-errors" || name == "main-pools-tools" || name == "main-pools-slot-menu" || name == "main-billing-plans" || name == "main-billing-active" || name == "main-menu-feed" || name == "main-pools-conflict" || name == "main-pools-guide" || name == "main-pools-balance" || name == "main-pools-publish" || name == "main-prefs-device" || name == "main-hover" || name == "main-community-duels-calibrating" { frame.width = size.width; frame.height = size.height; }
+                if name == "main-idle" || name == "main-notifications" || name == "main-player-mini" || name == "main-community-clip-mini" || name == "main-community-feed-wide" || name == "main-billing-plans" || name == "main-billing-active" || name == "main-menu-feed" || name == "main-prefs-device" || name == "main-hover" || name == "main-community-duels-calibrating" { frame.width = size.width; frame.height = size.height; }
                 out.push((format!("{name}-{}-{label}", lang.tag()), frame, size));
             }
         }
@@ -2733,7 +2377,7 @@ mod tests {
 
 fn stage_archive(state: &mut crate::duels_screen::State, detail: bool) {
     use crate::duels::{ArchivePage, Change, Overview, RecordedRound, ResultSheet, Running, Seat, Wins, WinsBySlot};
-    use crate::duels_screen::{archive::Message as A, Message::Archive};
+    use crate::duels_screen::{archive::Message as A, Effect, Message::Archive};
     let mut rating = 1647;
     let calibrating = state.me.as_ref().is_some_and(|me| me.rating.calibrating);
     let rows: Vec<_> = [("hmosha",3,1,24), ("kazak1865",2,3,-17), ("Lopuhh",3,0,0), ("aeseunx",3,2,18), ("hmosha",3,1,20), ("Lopuhh",1,3,-15)]
@@ -2757,8 +2401,8 @@ fn stage_archive(state: &mut crate::duels_screen::State, detail: bool) {
         overview = Overview { player: 1, total: 2, won: 1, ..Default::default() };
     }
     let first=rows[0].clone();
-    state.update(Archive(A::Open),0);
-    state.update(Archive(A::Loaded(Default::default(), Ok(ArchivePage { duels:rows,overview:Some(overview),..Default::default() }))),0);
+    let Effect::ArchivePage(request, _) = state.update(Archive(A::Open), 0)[0] else { unreachable!() };
+    state.update(Archive(A::Loaded(request, Ok(ArchivePage { duels:rows,overview:Some(overview),..Default::default() }))),0);
     if detail {
         let game=staged_duel("COMPLETED");
         let mut pool=game.pool.unwrap().entries;
@@ -2781,8 +2425,8 @@ fn stage_archive(state: &mut crate::duels_screen::State, detail: bool) {
             }
             RecordedRound { round, title: map.title.clone() }
         }).collect();
-        state.update(Archive(A::Select(first.clone())),0);
-        state.update(Archive(A::Result(first.id,Ok(ResultSheet{duel:None,rounds,pool}))),0);
+        let Effect::ArchiveResult(request, _) = state.update(Archive(A::Select(first)), 0)[0] else { unreachable!() };
+        state.update(Archive(A::Result(request,Ok(ResultSheet{duel:None,rounds,pool}))),0);
 
     }
 }

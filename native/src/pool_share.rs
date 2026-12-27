@@ -159,6 +159,9 @@ pub fn is_text(text: &str) -> bool {
 
 pub fn from_text(text: &str, now: i64) -> Result<Pool, Refused> {
     let body = text.trim().strip_prefix(PREFIX).ok_or(Refused::NotAPool)?;
+    if body.len() > (BIGGEST + 1024).div_ceil(3) * 4 {
+        return Err(Refused::NotAPool);
+    }
     let packed = decode(body).ok_or(Refused::Damaged)?;
     let mut json = Vec::new();
     flate2::read::ZlibDecoder::new(packed.as_slice()).take(BIGGEST as u64 + 1).read_to_end(&mut json).map_err(|_| Refused::Damaged)?;
@@ -173,6 +176,11 @@ pub fn from_text(text: &str, now: i64) -> Result<Pool, Refused> {
 mod tests {
     use super::*;
     use crate::pools::Measure;
+
+    #[test]
+    fn oversized_text_is_refused_before_decoding() {
+        assert!(matches!(from_text(&format!("{PREFIX}{}", "!".repeat(BIGGEST * 2)), 1), Err(Refused::NotAPool)));
+    }
 
     fn sample() -> Pool {
         let mut pool = Pool::new(Frame::Duel, "Spring duel", 1_790_000_000);

@@ -241,6 +241,9 @@ impl Plan {
         fail_at_ms: Option<f64>,
     ) -> Result<Self, String> {
         let (width, height) = settings.size;
+        if width == 0 || height == 0 {
+            return Err(format!("{width}x{height}: both sides have to be positive"));
+        }
         if width % 2 != 0 || height % 2 != 0 {
             return Err(format!("{width}x{height}: both sides have to be even"));
         }
@@ -450,24 +453,8 @@ pub fn encode(
         .map(|nc| nc.render(&plan))
         .transpose()
         .map_err(|e| format!("Nightcore percussion: {e}"))?;
-    let mut child = spawn(
-        settings,
-        sync,
-        stall_at_seconds,
-        warp.as_deref(),
-        plan.video_seconds,
-        plan.from_ms,
-        drums.as_ref().map(|file| file.path()),
-    )?;
-    let drained = drain_stderr(&mut child);
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or("ffmpeg gave us no pipe to write to")?;
-
     let layout = Layout::new(width, height);
     let workers = settings.threads.unwrap_or_else(default_workers).max(1);
-    let started = std::time::Instant::now();
 
     const OWNED: usize = 2;
     let mut returns = Vec::with_capacity(workers);
@@ -482,6 +469,22 @@ pub fn encode(
         returns.push(tx);
         inboxes.push(rx);
     }
+
+    let mut child = spawn(
+        settings,
+        sync,
+        stall_at_seconds,
+        warp.as_deref(),
+        plan.video_seconds,
+        plan.from_ms,
+        drums.as_ref().map(|file| file.path()),
+    )?;
+    let drained = drain_stderr(&mut child);
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or("ffmpeg gave us no pipe to write to")?;
+    let started = std::time::Instant::now();
 
     let (done_tx, done_rx) = std::sync::mpsc::channel::<(u64, usize, Frame)>();
     let next = std::sync::atomic::AtomicU64::new(0);
@@ -582,7 +585,9 @@ pub fn encode(
         drop(stdin);
 
         if crate::halt::was_it(&message) {
+            let _ = child.kill();
             let _ = child.wait();
+            let _ = ffmpeg_said(drained);
             close_progress();
             return Err(message);
         }
@@ -852,6 +857,17 @@ fn spawn(
 
 const FFMPEG_STDERR_KEPT: usize = 8 * 1024;
 
+fn append_stderr_tail(kept: &mut String, bytes: &[u8]) {
+    kept.push_str(&String::from_utf8_lossy(bytes));
+    if kept.len() > FFMPEG_STDERR_KEPT {
+        let mut from = kept.len() - FFMPEG_STDERR_KEPT;
+        while !kept.is_char_boundary(from) {
+            from += 1;
+        }
+        kept.drain(..from);
+    }
+}
+
 fn drain_stderr(child: &mut Child) -> Option<std::thread::JoinHandle<String>> {
     let mut stderr = child.stderr.take()?;
     Some(std::thread::spawn(move || {
@@ -862,11 +878,7 @@ fn drain_stderr(child: &mut Child) -> Option<std::thread::JoinHandle<String>> {
             if read == 0 {
                 break;
             }
-            kept.push_str(&String::from_utf8_lossy(&chunk[..read]));
-            if kept.len() > FFMPEG_STDERR_KEPT {
-                let from = kept.len() - FFMPEG_STDERR_KEPT;
-                kept = kept[from..].to_owned();
-            }
+            append_stderr_tail(&mut kept, &chunk[..read]);
         }
         kept
     }))
@@ -1026,6 +1038,13 @@ mod tests {
             slow_at_ms: None,
             slow_focus: None,
         }
+    }
+
+    #[test]
+    fn plan_rejects_zero_dimensions() {
+        let mut s = settings();
+        s.size = (0, 1080);
+        assert!(Plan::new((0.0, 1000.0), 1.0, &s, None).is_err());
     }
 
     #[test]
@@ -1699,6 +1718,17 @@ mod filter_tests {
 
         let refused = AudioSync::new(-1500.0, 3.0);
         assert!(refused.filter().unwrap().starts_with("adelay=500:all=1"));
+    }
+
+    #[test]
+    fn stderr_tail_trims_safely_on_multibyte_utf8_boundaries() {
+        let mut kept = String::new();
+        let piece = "Ошибка кодирования 🎬\n".repeat(200);
+        for _ in 0..4 {
+            append_stderr_tail(&mut kept, piece.as_bytes());
+        }
+        assert!(kept.len() <= FFMPEG_STDERR_KEPT);
+        assert!(kept.ends_with("Ошибка кодирования 🎬\n"));
     }
 }
 

@@ -1,5 +1,22 @@
 use super::*;
 
+fn payment_url(value: &str) -> bool {
+    crate::net::clean_url(value).is_some_and(|url| {
+        url.scheme() == "https" && url.port().is_none()
+            && matches!(url.host_str(), Some("app.lava.top" | "pay.lava.top" | "lava.top"))
+    })
+}
+
+#[test]
+fn only_checkout_pages_at_the_payment_provider_can_open() {
+    assert!(payment_url("https://app.lava.top/checkout?token=123"));
+    for bad in ["http://app.lava.top/", "https://app.lava.top.bad/", "https://app.lava.top@bad/",
+                "https://x@app.lava.top", "https://app.lava.top:9443", "https://127.0.0.1"] {
+        assert!(!payment_url(bad));
+    }
+}
+
+
 impl Main {
     pub(super) fn can_animate_badge(&self) -> bool {
         !self.minimized && self.focus_lost.is_none() && !self.resting.value()
@@ -17,7 +34,7 @@ impl Main {
             let width = if wide { (self.width - 80.0).clamp(theme::COLUMN, BILLING_SHEET) } else { theme::COLUMN };
             let scale = (self.width / BILLING_WIDE).clamp(1.0, BILLING_GROWTH);
             let card = crate::billing::sheet(&self.billing, &self.words, self.signed_in(), self.now_unix, animate_badge, wide && width < 960.0).map(Message::Billing);
-            let card = iced::widget::scrollable(card).style(ui::thin_scroll);
+            let card = iced::widget::scrollable(card).style(ui::thin_scroll());
             let window = iced::Size::new(self.width, self.height);
             let panel = if crate::billing::warm(&self.billing, self.signed_in()) {
                 ui::glass_warm(card, self.glass_picture(), window)
@@ -139,19 +156,31 @@ impl Main {
                     let (server, token, device) = (server.clone(), token.clone(), device.clone());
                     tasks.push(ui::in_thread(move || Message::BillingReply(epoch, B::Paid(crate::bot::checkout(&server, &token, &device, &plan, &email, change)))));
                 }
+                E::Checkout(..) => {
+                    let epoch = self.billing_epoch;
+                    tasks.push(Task::done(Message::BillingReply(epoch, B::Paid(Err(crate::bot::Trouble { status: 0, reason: "offline".into(), subscription: None })))));
+                }
                 E::Wear(show_badge, show_title, title) if online => {
                     self.title_pending = true;
                     let epoch = self.billing_epoch;
                     let (server, token, device) = (server.clone(), token.clone(), device.clone());
                     tasks.push(ui::in_thread(move || Message::BillingReply(epoch, B::Worn(crate::bot::wear(&server, &token, &device, show_badge, show_title, title).map_err(|e| e.to_string())))));
                 }
+                E::Wear(..) => {
+                    let epoch = self.billing_epoch;
+                    tasks.push(Task::done(Message::BillingReply(epoch, B::Worn(Err("offline".into())))));
+                }
                 E::Cancel if online => {
                     let epoch = self.billing_epoch;
                     let (server, token, device) = (server.clone(), token.clone(), device.clone());
                     tasks.push(ui::in_thread(move || Message::BillingReply(epoch, B::Cancelled(crate::bot::cancel(&server, &token, &device)))));
                 }
+                E::Cancel => {
+                    let epoch = self.billing_epoch;
+                    tasks.push(Task::done(Message::BillingReply(epoch, B::Cancelled(Err(crate::bot::Trouble { status: 0, reason: "offline".into(), subscription: None })))));
+                }
                 E::Browse(url) => {
-                    if url.starts_with("https://") {
+                    if payment_url(&url) {
                         crate::links::open(&url);
                     }
                 }
@@ -183,12 +212,13 @@ impl Main {
             return Task::none();
         }
         let (server, token, device) = (self.settings.server.clone(), self.settings.token.clone(), self.settings.device.clone());
-        ui::streamed(move |push| {
+        let task = ui::streamed(move |push| {
             let _ = crate::donate::give(&server, &token, &device, &plays, &crate::donate::ledger(), |count| {
                 push(count);
             });
         })
-        .map(Message::Donated)
+        .map(Message::Donated);
+        self.for_account(task)
     }
 
     pub(super) fn handle_billing(&mut self, message: Message) -> Task<Message> {

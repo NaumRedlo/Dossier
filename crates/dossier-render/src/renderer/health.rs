@@ -17,6 +17,7 @@ const SHOW_AFTER_MS: f64 = 800.0;
 #[derive(Debug)]
 pub(super) struct HealthShow {
     from_ms: f64,
+    step_ms: f64,
     shown: Vec<f32>,
     filling: (f64, f64),
     bulges: Vec<f64>,
@@ -43,7 +44,7 @@ impl HealthShow {
             -lead
         };
         let until = last + TAIL_MS;
-        let (shown, filled) = followed(
+        let (shown, filled, step_ms) = followed_stepped(
             |time_ms| f64::from(state.health_at(time_ms).unwrap_or(1.0)),
             (from_ms, first, until),
             rate,
@@ -73,6 +74,7 @@ impl HealthShow {
 
         Some(Self {
             from_ms,
+            step_ms,
             shown,
             filling: (from_ms, filled),
             bulges,
@@ -83,7 +85,7 @@ impl HealthShow {
     }
 
     pub(super) fn shown_at(&self, time_ms: f64) -> f32 {
-        let at = (time_ms - self.from_ms) / STEP_MS;
+        let at = (time_ms - self.from_ms) / self.step_ms;
         if at <= 0.0 {
             return 0.0;
         }
@@ -128,16 +130,33 @@ impl HealthShow {
     }
 }
 
+#[cfg(test)]
 fn followed(
+    real: impl Fn(f64) -> f64,
+    span: (f64, f64, f64),
+    rate: f64,
+) -> (Vec<f32>, f64) {
+    let (shown, filled, _) = followed_stepped(real, span, rate);
+    (shown, filled)
+}
+
+fn followed_stepped(
     real: impl Fn(f64) -> f64,
     (from_ms, first, until): (f64, f64, f64),
     rate: f64,
-) -> (Vec<f32>, f64) {
-    let steps = ((until - from_ms) / STEP_MS).ceil().max(1.0) as usize;
+) -> (Vec<f32>, f64, f64) {
+    const MAX_HEALTH_STEPS: usize = 200_000;
+    let span = (until - from_ms).max(STEP_MS);
+    let step_ms = if span.is_finite() {
+        (span / MAX_HEALTH_STEPS as f64).max(STEP_MS)
+    } else {
+        STEP_MS
+    };
+    let steps = ((span / step_ms).ceil() as usize).clamp(1, MAX_HEALTH_STEPS);
     let mut shown = Vec::with_capacity(steps + 1);
     let (mut value, mut filling, mut filled) = (0.0f64, true, first);
     for step in 0..=steps {
-        let time_ms = from_ms + step as f64 * STEP_MS;
+        let time_ms = from_ms + step as f64 * step_ms;
         let real = real(time_ms);
         if filling {
             let fill = ((time_ms - from_ms) / (first - from_ms).max(1.0)).clamp(0.0, 1.0);
@@ -150,11 +169,11 @@ fn followed(
             }
         } else {
             let frames = if real > value { RISE_FRAMES } else { FALL_FRAMES };
-            value = real + (value - real) * (-STEP_MS / (frames * FRAME_MS * rate)).exp();
+            value = real + (value - real) * (-step_ms / (frames * FRAME_MS * rate)).exp();
         }
         shown.push(value as f32);
     }
-    (shown, filled)
+    (shown, filled, step_ms)
 }
 
 pub(super) fn tint_for(health: f32) -> tiny_skia::Color {

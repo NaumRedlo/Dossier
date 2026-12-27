@@ -9,6 +9,7 @@ pub const MAX_BREAKS: usize = 20_000;
 pub const MAX_SLIDER_CONTROL_POINTS: usize = 16_384;
 pub const MAX_SLIDER_SLIDES: u32 = 4_096;
 pub const MAX_SLIDER_LENGTH: f64 = 100_000.0;
+pub const MAX_TIME_MS: f64 = 1_000_000_000_000_000.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Metadata {
@@ -260,7 +261,12 @@ fn parse_break(line: &str) -> Option<(f64, f64)> {
     }
     let start: f64 = parts.next()?.trim().parse().ok()?;
     let end: f64 = parts.next()?.trim().parse().ok()?;
-    (start.is_finite() && end.is_finite() && end > start).then_some((start, end))
+    (start.is_finite()
+        && end.is_finite()
+        && start.abs() <= MAX_TIME_MS
+        && end.abs() <= MAX_TIME_MS
+        && end > start)
+        .then_some((start, end))
 }
 
 pub fn parse_background(line: &str) -> Option<String> {
@@ -296,7 +302,10 @@ fn parse_timing_point(line: &str, line_no: usize, timing: &mut Timing) -> Result
         .and_then(|s| s.parse::<i32>().ok())
         .map_or(beat_length > 0.0, |v| v != 0);
     let disables_ticks = beat_length.is_nan() && parts.get(6) == Some(&"0");
-    if !time.is_finite() || (!beat_length.is_finite() && !disables_ticks) {
+    if !time.is_finite()
+        || time.abs() > MAX_TIME_MS
+        || (!beat_length.is_finite() && !disables_ticks)
+    {
         return Err(bad());
     }
     let effects = parts
@@ -366,7 +375,7 @@ fn parse_hit_object(line: &str, line_no: usize, format_version: u32) -> Result<H
     let pos = Point { x: coordinate(parts[0])?, y: coordinate(parts[1])? }
         .at_format_precision(format_version);
     let time_ms: f64 = parts[2].parse().map_err(|_| bad())?;
-    if !time_ms.is_finite() {
+    if !time_ms.is_finite() || time_ms.abs() > MAX_TIME_MS {
         return Err(bad());
     }
     let type_field: u32 = parts[3].parse().map_err(|_| bad())?;
@@ -426,14 +435,18 @@ fn parse_hit_object(line: &str, line_no: usize, format_version: u32) -> Result<H
         .into()
     } else if type_field & type_bits::SPINNER != 0 {
         let end_time_ms: f64 = parts.get(5).and_then(|s| s.parse().ok()).ok_or_else(bad)?;
-        if !end_time_ms.is_finite() {
+        if !end_time_ms.is_finite() || end_time_ms.abs() > MAX_TIME_MS {
             return Err(bad());
         }
         ObjectKind::Spinner { end_time_ms }
     } else if type_field & type_bits::MANIA_HOLD != 0 {
         let end_time_ms: f64 = parts.get(5).and_then(|s| s.split(':').next())
             .and_then(|s| s.parse().ok()).ok_or_else(bad)?;
-        if !time_ms.is_finite() || !end_time_ms.is_finite() || end_time_ms < time_ms {
+        if !time_ms.is_finite()
+            || !end_time_ms.is_finite()
+            || end_time_ms.abs() > MAX_TIME_MS
+            || end_time_ms < time_ms
+        {
             return Err(bad());
         }
         ObjectKind::Hold { end_time_ms }

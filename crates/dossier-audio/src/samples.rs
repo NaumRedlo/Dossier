@@ -91,12 +91,18 @@ const BANKLESS: [(Voice, &str); 5] = [
 const SPINNER: [(Voice, &str); 2] = [(Voice::Bonus, "spinnerbonus"), (Voice::Spin, "spinnerspin")];
 
 const SOUND_ENDINGS: [&str; 3] = ["wav", "ogg", "mp3"];
+const MIN_WAV_RATE: u32 = 4_000;
+const MAX_WAV_RATE: u32 = 384_000;
+const MAX_SAMPLE_SECONDS: usize = 60;
+const MAX_SAMPLE_COUNT: usize = SAMPLE_RATE as usize * MAX_SAMPLE_SECONDS;
 
 fn decode_through_ffmpeg(path: &Path, ffmpeg: &Path) -> Option<Vec<f32>> {
     let done = crate::quiet(ffmpeg)
         .args(["-v", "error", "-i"])
         .arg(path)
         .args([
+            "-t",
+            "60",
             "-f",
             "f32le",
             "-ac",
@@ -113,6 +119,7 @@ fn decode_through_ffmpeg(path: &Path, ffmpeg: &Path) -> Option<Vec<f32>> {
     Some(
         done.stdout
             .chunks_exact(4)
+            .take(MAX_SAMPLE_COUNT)
             .map(|four| f32::from_le_bytes([four[0], four[1], four[2], four[3]]))
             .collect(),
     )
@@ -221,8 +228,13 @@ impl SamplePack {
     }
 
     #[must_use]
-    pub fn with_beatmap(mut self, folder: &Path) -> Self {
-        for (name, samples) in banked_in(folder) {
+    pub fn with_beatmap(self, folder: &Path) -> Self {
+        self.with_beatmap_using(folder, Path::new("ffmpeg"))
+    }
+
+    #[must_use]
+    pub fn with_beatmap_using(mut self, folder: &Path, ffmpeg: &Path) -> Self {
+        for (name, samples) in banked_in(folder, ffmpeg) {
             self.beatmap.insert(name, samples);
         }
         self
@@ -341,12 +353,12 @@ fn unfiled_in(folder: &Path) -> Vec<String> {
     out
 }
 
-fn banked_in(folder: &Path) -> Vec<((SampleSet, Voice, u32), Vec<f32>)> {
+fn banked_in(folder: &Path, ffmpeg: &Path) -> Vec<((SampleSet, Voice, u32), Vec<f32>)> {
     index_of(folder)
         .into_iter()
         .filter_map(|(stem, path)| {
             let key = parse_sample_name(&stem)?;
-            Some((key, SamplePack::read(&path, Path::new("ffmpeg"))?))
+            Some((key, SamplePack::read(&path, ffmpeg)?))
         })
         .collect()
 }
@@ -457,7 +469,7 @@ pub fn decode_wav(bytes: &[u8]) -> Option<Vec<f32>> {
     }
 
     let data = data?;
-    if format != 1 || channels == 0 {
+    if format != 1 || channels == 0 || !(MIN_WAV_RATE..=MAX_WAV_RATE).contains(&rate) {
         return None;
     }
 
@@ -488,12 +500,13 @@ pub fn decode_wav(bytes: &[u8]) -> Option<Vec<f32>> {
     Some(resample(mono, rate))
 }
 
-fn resample(samples: Vec<f32>, from_rate: u32) -> Vec<f32> {
+fn resample(mut samples: Vec<f32>, from_rate: u32) -> Vec<f32> {
     if from_rate == SAMPLE_RATE || from_rate == 0 || samples.is_empty() {
+        samples.truncate(MAX_SAMPLE_COUNT);
         return samples;
     }
     let ratio = f64::from(SAMPLE_RATE) / f64::from(from_rate);
-    let out_len = (samples.len() as f64 * ratio) as usize;
+    let out_len = ((samples.len() as f64 * ratio) as usize).min(MAX_SAMPLE_COUNT);
 
     (0..out_len)
         .map(|i| {
@@ -1008,5 +1021,30 @@ mod tests {
         assert_eq!(parse_sample_name("audio"), None);
         assert_eq!(parse_sample_name("bg"), None);
         assert_eq!(parse_sample_name("taiko-normal-hitclap"), None);
+    }
+
+    #[test]
+    fn decode_wav_rejects_extreme_sample_rates() {
+        let make = |rate: u32| {
+            let mut out = Vec::new();
+            let data = [0u8; 4];
+            out.extend_from_slice(b"RIFF");
+            out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+            out.extend_from_slice(b"WAVEfmt ");
+            out.extend_from_slice(&16u32.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&rate.to_le_bytes());
+            out.extend_from_slice(&(rate * 2).to_le_bytes());
+            out.extend_from_slice(&2u16.to_le_bytes());
+            out.extend_from_slice(&16u16.to_le_bytes());
+            out.extend_from_slice(b"data");
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&data);
+            out
+        };
+        assert!(decode_wav(&make(1)).is_none());
+        assert!(decode_wav(&make(1_000_000)).is_none());
+        assert!(decode_wav(&make(44_100)).is_some());
     }
 }

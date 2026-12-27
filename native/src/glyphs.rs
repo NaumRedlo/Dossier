@@ -58,6 +58,8 @@ pub enum Icon {
     Help,
     Gamepad,
     Brush,
+    Trash,
+    Lock,
 }
 
 fn drawn(icon: Icon) -> &'static [u8] {
@@ -117,6 +119,8 @@ fn drawn(icon: Icon) -> &'static [u8] {
         Icon::Help => include_bytes!("../assets/icons/circle-question-mark.svg"),
         Icon::Gamepad => include_bytes!("../assets/icons/gamepad-2.svg"),
         Icon::Brush => include_bytes!("../assets/icons/paintbrush.svg"),
+        Icon::Trash => include_bytes!("../assets/icons/trash-2.svg"),
+        Icon::Lock => include_bytes!("../assets/icons/lock.svg"),
     }
 }
 

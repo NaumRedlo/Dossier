@@ -75,26 +75,11 @@ fn head<'a>(w: &Words, state: &State, duel: &Duel, now: i64, caption: String, ch
 }
 
 pub(crate) fn slot_colour(slot: &str) -> Color {
-    let rgb = match slot.get(..2).unwrap_or_default() {
-        "NM" => [0x4f, 0xd0, 0xe2],
-        "HD" => [0xe0, 0x86, 0x32],
-        "HR" => [0xe6, 0x2c, 0x30],
-        "DT" => [0x86, 0x4a, 0xe6],
-        "FM" => [0xe0, 0x3c, 0x80],
-        "EZ" => [0x76, 0xbd, 0x62],
-        "FL" => [0xa0, 0x8c, 0xc5],
-        _ => [0xd8, 0xd0, 0xcc],
-    };
-    Color::from_rgb8(rgb[0], rgb[1], rgb[2])
+    theme::slot_color(slot)
 }
 
 pub(crate) fn slot_tag<'a, M: 'a>(slot: &str) -> Element<'a, M> {
-    let base = slot_colour(slot);
-    container(strong(slot.to_owned(), 12.0, ui::mix(base, Color::WHITE, 0.45)))
-        .center_x(42.0)
-        .padding([3, 0])
-        .style(plate(ui::mix(base, theme::GROUND, 0.74), 6.0))
-        .into()
+    ui::primitives::slot_badge_code(slot)
 }
 
 fn slot_tag_tipped<'a, M: 'a>(w: &Words, slot: &str) -> Element<'a, M> {
@@ -113,44 +98,18 @@ fn format_len(seconds: Option<f32>) -> Option<String> {
 }
 
 fn inline_bar<'a>(fraction: f32, colour: Color, high: f32) -> Element<'a, Message> {
-    let track = fa(Color::from_rgba(1.0, 1.0, 1.0, 0.08));
-    let fill = fa(colour);
-    let share = (fraction.clamp(0.0, 1.0) * 1000.0).round() as u16;
-    let inner: Element<'a, Message> = if share == 0 {
-        Space::new().width(Length::Fill).height(high).into()
-    } else if share >= 1000 {
-        container(Space::new().width(Length::Fill).height(high))
-            .style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 999.0.into(), ..Border::default() }, ..container::Style::default() })
-            .into()
-    } else {
-        row![
-            container(Space::new().width(Length::Fill).height(high))
-                .width(Length::FillPortion(share))
-                .style(move |_| container::Style { background: Some(Background::Color(fill)), border: Border { radius: 999.0.into(), ..Border::default() }, ..container::Style::default() }),
-            Space::new().width(Length::FillPortion(1000 - share)),
-        ]
-        .height(high)
-        .into()
-    };
-    container(inner)
-        .width(Length::Fill)
-        .height(high)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(track)),
-            border: Border { radius: 999.0.into(), ..Border::default() },
-            ..container::Style::default()
-        })
-        .into()
+    ui::primitives::progress_bar(fraction, colour, high)
 }
 
-fn stars<'a>(entry: &Entry, size: f32) -> Element<'a, Message> {
+fn stars<'a>(w: &Words, entry: &Entry, size: f32) -> Element<'a, Message> {
     let value = entry.stars.unwrap_or_default();
-    crate::dossier::star_pill(format!("{value:.2}").replace('.', ","), value, size)
+    ui::primitives::star_pill(w, value, size)
 }
 
 pub(crate) fn veil_fill() -> Background {
     let k = ui::fade();
-    let tint = |a: f32| Color::from_rgba(0.04, 0.016, 0.027, a * k);
+    let base = theme::palette().room_ground;
+    let tint = |a: f32| Color { a: a * k, ..base };
     Background::Gradient(iced::gradient::Linear::new(iced::Radians(PI))
         .add_stop(0.0, tint(0.56))
         .add_stop(0.26, tint(0.44))
@@ -227,7 +186,7 @@ fn moving_card<'a>(w: &Words, state: &State, entry: &Entry, frame: Option<(Color
     if let Some(len) = format_len(entry.song_seconds) {
         top_right = top_right.push(container(strong(len, 11.0, color!(0xe8d8d6))).padding([2, 6]).style(plate(Color::from_rgba(0.04, 0.02, 0.03, 0.72), 6.0)));
     }
-    top_right = top_right.push(stars(entry, 12.0));
+    top_right = top_right.push(stars(w, entry, 12.0));
     let mut bottom_row = row![
         crate::duels_screen::mapper_face(&mapper, entry.beatmap_id, 20.0),
         container(iced::widget::text(mapper).font(theme::SANS).size(12.0).color(fa(color!(0xd8c4c1))).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
@@ -237,7 +196,7 @@ fn moving_card<'a>(w: &Words, state: &State, entry: &Entry, frame: Option<(Color
     if let Some((label, colour, is_ban)) = badge {
         let b_fill = fa(Color::from_rgba(colour.r, colour.g, colour.b, 0.22));
         let b_edge = fa(Color::from_rgba(colour.r, colour.g, colour.b, 0.55));
-        let b_ink = fa(ui::mix(colour, Color::WHITE, 0.35));
+        let b_ink = ui::mix(colour, Color::WHITE, 0.35);
         let mark: Element<'a, Message> = glyph(if is_ban { Icon::Ban } else { Icon::Check }, 11.0, b_ink);
         bottom_row = bottom_row.push(
             container(row![mark, strong(label, 11.0, b_ink)].spacing(4).align_y(Alignment::Center))
@@ -328,7 +287,7 @@ fn tb_banner<'a>(w: &Words, state: &State, entry: &Entry, dim: bool, glare: f32)
     }
     right_col = right_col.push(sub_right);
     let inside = row![
-        column![slot_tag_tipped(w, &entry.slot), stars(entry, 12.0)].spacing(6).align_x(Alignment::Start),
+        column![slot_tag_tipped(w, &entry.slot), stars(w, entry, 12.0)].spacing(6).align_x(Alignment::Start),
         left_info,
         right_col,
     ]
@@ -474,7 +433,7 @@ fn generating_view<'a>(w: &Words, state: &State, duel: &Duel) -> Element<'a, Mes
     for (idx, slot) in slots.iter().enumerate() {
         let pulse = (0.5 + 0.5 * (phase * 3.4 - idx as f32 * 0.55).sin()).clamp(0.0, 1.0);
         let base = slot_colour(slot);
-        let fill = fa(ui::mix(base, theme::GROUND, 0.86 - 0.28 * pulse));
+        let fill = fa(ui::mix(base, theme::ground(), 0.86 - 0.28 * pulse));
         let edge = fa(Color { a: 0.16 + 0.42 * pulse, ..base });
         let ink = ui::mix(base, Color::WHITE, 0.35 + 0.35 * pulse);
         wave = wave.push(
@@ -624,11 +583,11 @@ fn draft_view<'a>(w: &Words, state: &State, duel: &Duel, _now: i64) -> (Element<
         let done = duel.draft.get(index);
         let label = done.map(|turn| turn.slot.clone()).unwrap_or_else(|| w.t(if *kind == "ban" { "duels-ban" } else { "duels-pick" }));
         let (fill, ink) = if done.is_some() {
-            (ui::mix(colour, theme::GROUND, 0.8), INK)
+            (ui::mix(colour, theme::ground(), 0.8), INK)
         } else if index == at {
             (colour, Color::WHITE)
         } else {
-            (ui::mix(colour, theme::GROUND, 0.92), FAINT)
+            (ui::mix(colour, theme::ground(), 0.92), FAINT)
         };
         container(strong(label, 13.0, ink)).center_x(Length::Fill).padding([7, 0]).style(plate(fill, 9.0)).into()
     }).collect::<Vec<Element<'a, Message>>>()).spacing(6);
@@ -646,7 +605,7 @@ fn draft_view<'a>(w: &Words, state: &State, duel: &Duel, _now: i64) -> (Element<
         let banned = taken.is_some_and(|turn| turn.kind == "ban") || entry.banned_by.is_some();
         let frame = match mark {
             Some(colour) => Some((colour, !banned)),
-            None if free && acting.is_some() => Some((ui::mix(actor_colour, theme::GROUND, 0.45), false)),
+            None if free && acting.is_some() => Some((ui::mix(actor_colour, theme::ground(), 0.45), false)),
             None => None,
         };
         let moments = &state.moments;
@@ -704,7 +663,7 @@ fn hero<'a>(w: &Words, state: &State, duel: &Duel) -> Element<'a, Message> {
         bottom = bottom.push(row![glyph(Icon::Clock, 13.0, color!(0xd8c4c1)), strong(len, 13.5, color!(0xe8d8d6))].spacing(5).align_y(Alignment::Center));
     }
     let inside = column![
-        row![slot_tag_tipped(w, &entry.slot), stars(&entry, 14.0), Space::new().width(Length::Fill), words(note, 14.0, color!(0xd8c4c1))].spacing(10).align_y(Alignment::Center),
+        row![slot_tag_tipped(w, &entry.slot), stars(w, &entry, 14.0), Space::new().width(Length::Fill), words(note, 14.0, color!(0xd8c4c1))].spacing(10).align_y(Alignment::Center),
         Space::new().height(Length::Fill),
         words(entry.version.clone().unwrap_or_default(), 15.0, color!(0xd8c4c1)),
         strong(ui::fitted(&entry.title.clone().unwrap_or_default(), theme::SANS_SEMI, 30.0, 640.0), 30.0, INK),
@@ -1000,25 +959,27 @@ fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'
         rows = rows.push(made);
     }
     if let Some((mc_mine, mc_theirs)) = match_costs(duel, seat(duel, &mine).map(|p| p.player), seat(duel, theirs).map(|p| p.player)) {
-        let mc_label = ui::tip(
-            row![strong(w.t("duels-match-cost"), 13.0, MUTED), glyph(Icon::Help, 13.0, FAINT)].spacing(6).align_y(Alignment::Center),
-            w.t("duels-match-cost-tip"),
-        );
-        let a_col = if mc_mine > mc_theirs + 0.005 { GOLD } else { MUTED };
-        let b_col = if mc_theirs > mc_mine + 0.005 { GOLD } else { MUTED };
-        let mc_line = row![
-            mc_label,
-            Space::new().width(Length::Fill),
-            container(strong(w.decimal(mc_mine, 2), 15.0, a_col)).width(128).align_x(iced::alignment::Horizontal::Right),
-            container(strong(w.decimal(mc_theirs, 2), 15.0, b_col)).width(128).align_x(iced::alignment::Horizontal::Right),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center)
-        .padding(Padding { top: 8.0, right: 14.0, bottom: 2.0, left: 14.0 });
-        let rule_col = fa(Color::from_rgba(1.0, 1.0, 1.0, 0.07));
-        let rule = container(Space::new().width(Length::Fill).height(1.0))
-            .style(move |_| container::Style { background: Some(Background::Color(rule_col)), ..container::Style::default() });
-        rows = rows.push(ui::fading(span(0.68, 0.8), || column![rule, mc_line].spacing(4)));
+        rows = rows.push(ui::fading(span(0.68, 0.8), || {
+            let mc_label = ui::tip(
+                row![strong(w.t("duels-match-cost"), 13.0, MUTED), glyph(Icon::Help, 13.0, FAINT)].spacing(6).align_y(Alignment::Center),
+                w.t("duels-match-cost-tip"),
+            );
+            let a_col = if mc_mine > mc_theirs + 0.005 { GOLD } else { MUTED };
+            let b_col = if mc_theirs > mc_mine + 0.005 { GOLD } else { MUTED };
+            let mc_line = row![
+                mc_label,
+                Space::new().width(Length::Fill),
+                container(strong(w.decimal(mc_mine, 2), 15.0, a_col)).width(128).align_x(iced::alignment::Horizontal::Right),
+                container(strong(w.decimal(mc_theirs, 2), 15.0, b_col)).width(128).align_x(iced::alignment::Horizontal::Right),
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .padding(Padding { top: 8.0, right: 14.0, bottom: 2.0, left: 14.0 });
+            let rule_col = fa(Color::from_rgba(1.0, 1.0, 1.0, 0.07));
+            let rule = container(Space::new().width(Length::Fill).height(1.0))
+                .style(move |_| container::Style { background: Some(Background::Color(rule_col)), ..container::Style::default() });
+            column![rule, mc_line].spacing(4)
+        }));
     }
     let verdict_wide = ui::text_width(&verdict, theme::SANS_SEMI, 64.0) + 4.0;
     let wiped = container(iced::widget::text(verdict.clone()).size(64.0).font(theme::SANS_SEMI).color(fa(colour)).wrapping(iced::widget::text::Wrapping::None)).width(verdict_wide * span(0.38, 0.56)).clip(true);
@@ -1123,13 +1084,13 @@ fn result_view<'a>(w: &Words, state: &State, duel: &Duel, now: i64) -> Element<'
 
 fn meeting_half_banner(handle: &iced::widget::image::Handle, left: bool, wide: f32, high: f32) -> Option<iced::widget::image::Handle> {
     use iced::widget::image::Handle;
-    type Key = (iced::advanced::image::Id, bool, u32, u32);
+    type Key = (iced::advanced::image::Id, bool, u32, u32, bool);
     thread_local! {
         static HALF_BANNERS: std::cell::RefCell<Vec<(Key, Handle)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let w = (wide.max(4.0) / 2.0).round().max(2.0) as u32;
     let h = (high.max(4.0) / 2.0).round().max(2.0) as u32;
-    let key = (handle.id(), left, w, h);
+    let key = (handle.id(), left, w, h, theme::winter());
     HALF_BANNERS.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some((_, cached)) = cache.iter().find(|(old, _)| *old == key) {
@@ -1145,7 +1106,7 @@ fn meeting_half_banner(handle: &iced::widget::image::Handle, left: bool, wide: f
             / count;
         let base_shade = (1.0 - 40.0 / bright.max(1.0)).clamp(0.66, 0.86);
         let side_col = if left { SIDE_A } else { SIDE_B };
-        let ground = theme::GROUND;
+        let ground = theme::ground();
         let radius = (18.0_f32.min(high / 2.0) / 2.0).max(1.0);
         let (top_x, bot_x) = (0.57 * w as f32, 0.43 * w as f32);
         let x_start = if left { 0 } else { w.saturating_sub(half_w) };
@@ -1381,7 +1342,7 @@ fn meeting_view<'a>(w: &Words, state: &State, duel: &Duel, t: f32, wide: f32) ->
     } else {
         Space::new().into()
     };
-    let vs_bg = fa(Color { a: 0.92 * seam_k, ..theme::GROUND });
+    let vs_bg = fa(Color { a: 0.92 * seam_k, ..theme::ground() });
     let vs_edge = fa(Color { a: 0.35 * seam_k, ..INK });
     let vs = ui::fading(seam_k, || {
         container(bold("VS".to_owned(), 18.0, INK))
@@ -1427,9 +1388,9 @@ fn meeting_view<'a>(w: &Words, state: &State, duel: &Duel, t: f32, wide: f32) ->
 
 const GRID_FROM_HERO: f32 = 105.0;
 
-fn grow_card<'a>(state: &State, entry: &Entry, wide: f32, high: f32, title: f32, note: Option<(String, f32)>, edge: Color) -> Element<'a, Message> {
+fn grow_card<'a>(w: &Words, state: &State, entry: &Entry, wide: f32, high: f32, title: f32, note: Option<(String, f32)>, edge: Color) -> Element<'a, Message> {
     let size = |small: f32, large: f32| small + (large - small) * ((title - 15.0) / 15.0).clamp(0.0, 1.0);
-    let mut top = row![slot_tag(&entry.slot), stars(entry, size(12.0, 14.0)), Space::new().width(Length::Fill)].spacing(10).align_y(Alignment::Center);
+    let mut top = row![slot_tag(&entry.slot), stars(w, entry, size(12.0, 14.0)), Space::new().width(Length::Fill)].spacing(10).align_y(Alignment::Center);
     if let Some((said, k)) = note {
         top = top.push(ui::fading(k, || words(said, 14.0, color!(0xd8c4c1))));
     }
@@ -1496,7 +1457,7 @@ fn round_transition<'a>(w: &Words, state: &State, duel: &Duel, now: i64, t: f32,
         None => w.t("duels-decider"),
     };
     let edge = picker.and_then(|player| side_of_player(duel, Some(player))).map(|side| side_colour(&side)).unwrap_or(GOLD);
-    let grower = grow_card(state, &current, lerp(grown_from.2, width), lerp(grown_from.3, HERO_HIGH), lerp(15.0, 30.0), Some((note, ease((t - 1.6) / 0.4))), Color { a: 1.0 - g, ..edge });
+    let grower = grow_card(w, state, &current, lerp(grown_from.2, width), lerp(grown_from.3, HERO_HIGH), lerp(15.0, 30.0), Some((note, ease((t - 1.6) / 0.4))), Color { a: 1.0 - g, ..edge });
     layers.push(iced::widget::pin(grower).x(lerp(grown_from.0, 0.0)).y(lerp(grown_from.1, 0.0)).into());
     let players_k = ease((t - 1.65) / 0.5);
     let status_k = ease((t - 1.85) / 0.5);
@@ -1528,28 +1489,29 @@ pub fn view<'a>(state: &State, duel: &Duel, w: &Words, now: i64, wide: f32) -> E
         Phase::Generating | Phase::Room => {
             let met = state.moments.frozen_met.unwrap_or_else(|| crate::duels_screen::since(state.moments.met_at));
             let inner_k = if met < crate::duels_screen::MEET { ease((met - 3.65) / 0.65) } else { 1.0 };
-            let content: Element<'a, Message> = if phase == Phase::Generating {
-                generating_view(w, state, duel)
-            } else {
-                room_view(w, state, duel, now)
+            let build_room = || {
+                let content: Element<'a, Message> = if phase == Phase::Generating {
+                    generating_view(w, state, duel)
+                } else {
+                    room_view(w, state, duel, now)
+                };
+                column![head(w, state, duel, now, caption.clone(), true), Space::new().height(Length::Fill), content, Space::new().height(Length::Fill)].spacing(14)
             };
             if met < crate::duels_screen::MEET {
                 if inner_k <= 0.001 {
                     meeting_view(w, state, duel, met, wide)
                 } else {
-                    let room: Element<'a, Message> = container(
-                        ui::fading(inner_k, || column![head(w, state, duel, now, caption, true), Space::new().height(Length::Fill), content, Space::new().height(Length::Fill)].spacing(14))
-                    )
-                    .width(Length::Fill)
-                    .max_width(1200)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .into();
+                    let room: Element<'a, Message> = container(ui::fading(inner_k, build_room))
+                        .width(Length::Fill)
+                        .max_width(1200)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .into();
                     // Room reveals underneath while the red/blue halves slide back apart
                     stack![room, meeting_view(w, state, duel, met, wide)].width(Length::Fill).height(Length::Fill).into()
                 }
             } else {
-                ui::fading(inner_k, || column![head(w, state, duel, now, caption, true), Space::new().height(Length::Fill), content, Space::new().height(Length::Fill)].spacing(14)).into()
+                ui::fading(inner_k, build_room).into()
             }
         }
         Phase::Reveal => column![head(w, state, duel, now, caption, true), reveal_view(w, state, duel, now)].spacing(14).into(),
@@ -1654,6 +1616,8 @@ pub fn away_strip<'a>(state: &State, w: &Words, now: i64, dock: Option<f32>) -> 
 }
 
 pub fn leaving<'a>(w: &Words) -> Element<'a, Message> {
+    let p = theme::palette();
+    let card_bg = ui::mix(p.slab_solid, p.accent, 0.06);
     let dialog = container(column![
         row![glyph(Icon::Warn, 24.0, WAIT), strong(w.t("duels-leaving"), 22.0, INK)].spacing(12).align_y(Alignment::Center),
         words(w.t("duels-leaving-note"), 16.0, MUTED),
@@ -1661,13 +1625,10 @@ pub fn leaving<'a>(w: &Words) -> Element<'a, Message> {
     ].spacing(16))
     .padding(26)
     .width(480)
-    .style(|theme| {
+    .style(move |theme| {
         let mut style = theme::slab(theme);
-        style.background = Some(Background::Color(Color::from_rgb(0.086, 0.04, 0.055)));
+        style.background = Some(Background::Color(card_bg));
         style
     });
-    container(iced::widget::opaque(dialog))
-        .center(Length::Fill)
-        .style(|_| container::Style { background: Some(Background::Color(Color::from_rgba(0.02, 0.008, 0.016, 0.62))), ..container::Style::default() })
-        .into()
+    ui::patterns::modal_shell(dialog, Color { a: 0.62, ..p.scrim }, Message::Stay)
 }

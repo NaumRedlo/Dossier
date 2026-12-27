@@ -38,8 +38,9 @@ existing screen follows the contract yet.
 - Avoid visibly grey button fills and keep dark neutral tones. Use
   `workspace::ITEM` and `HOVER`, not a white translucent fill: on the GPU it can
   look much lighter.
-- Tabs and toggles: `workspace::choice`. The choice is always visible, hover
-  gives a light highlight, pressing does not change the element's size.
+- Use `ui::collection::tabs` for list filters and `workspace::choice` for
+  standalone choices. Show the selection even when the pointer is elsewhere.
+  Keep the hit area and label stable during hover and press.
 - An unavailable action does not react to hover. If the reason is not obvious,
   explain it next to the action.
 - Keyboard focus must look different from selection. Interactive elements are
@@ -48,6 +49,38 @@ existing screen follows the contract yet.
   not called "no internet" when the server answered.
 - Listening starts only from a button. Finishing or an error resets playback.
   Never use hover as a hidden command.
+
+## Building a list screen
+
+Start with the user's route through the screen. The screen owns its query,
+selection, ordering and scroll position. A control draws the current value
+and sends a message. Reuse the blocks in `native/src/ui/collection.rs` across
+lists, including lists with different card designs.
+
+| Block | Responsibility |
+|---|---|
+| `toolbar`, `tabs`, `segments` | Place filters and actions together. Move actions to the next line on a narrow screen. |
+| `search`, `Query`, `order` | Give each field a stable ID. Keep the entered text intact and prepare the search term once per list. |
+| `Notice` | Distinguish loading, empty and failed requests. Offer the action that resolves this state, such as clearing a filter or retrying. |
+| `window` | Build visible cards and their neighbours. Reserve the exact space above and below them. |
+| `Reveal` | Fade in new content once on the existing frame clock. Leave the toolbar and existing results in place. |
+
+In `community_screen/people.rs`, the listing determines membership and group
+rank before a card is built. In `duels_screen/archive`, navigation and
+requests live in `state.rs`, day headings and row positions in `layout.rs`,
+and the views in `history.rs`, `detail.rs` and `stats.rs`. Keep data
+calculations independent of the drawing code, as in `stats/values.rs`.
+
+For a remote list, keep the last successful page while a filter is pending.
+Build a temporary index of matching rows so Backspace can bring them back
+without copying the data. A successful first page replaces that result and
+subsequent pages append to it. Match replies to the request that issued
+them, even if a later request has the same search term or game ID.
+
+When adding another list, test typing across a resize, clearing the field,
+an empty search, retrying a failed request and returning from a detail.
+Keep active controls in the same widget tree positions when the layout
+changes. Check the first visible item and its offset after going back.
 
 ## Adaptive layout
 
@@ -101,6 +134,10 @@ display) and `DOSSIER_PREVIEW_SCALE=119`. At 100% size differences do not show.
 | Screen | Gallery | What to check |
 |---|---|---|
 | Carousel | `main-rest` | rows, selection, headings, cover contrast |
+| People | `main-community-people` | filters, field focus, ordering and card bounds |
+| Feed | `main-community-feed-search-empty`, `main-community-feed-failed` | clear search and retry actions |
+| Match history | `main-community-duels-history` | group headings, cover contrast, score and rating graph |
+| Result | `main-community-duels-result`, `main-community-duels-pool`, `main-community-duels-stats` | stable player header, selected tab and metric |
 | Pool editor | `main-pools-editor` | map density, categories, forms and the side panel |
 | Balance desk | `main-community-balance-catalog` | table, tabs, cell states, labelling form |
 | Balance desk, adding a map | `main-community-balance-catalog-add` | link field, mirror preview, slot choice, warnings |

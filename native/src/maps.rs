@@ -178,6 +178,8 @@ fn known_file() -> std::path::PathBuf {
 }
 
 pub fn known(hash: &str) -> Option<Known> {
+    let normalized = hex(hash).ok()?;
+    let hash = normalized.as_str();
     {
         let mut book = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let book = book.get_or_insert_with(|| std::fs::read(known_file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default());
@@ -394,7 +396,7 @@ fn ask(mirror: &'static Mirror, hash: &str) -> Answer {
         turned_away(mirror.name, reply.status());
         return Answer::Silent(format!("{} answered {}", mirror.name, reply.status()));
     }
-    match reply.json::<serde_json::Value>() {
+    match crate::net::json::<serde_json::Value>(reply) {
         Ok(body) => match parse_look_up(mirror, &body) {
             Some(found) => Answer::Found(found),
             None => Answer::Silent(format!("{} answered without a set number", mirror.name)),
@@ -470,7 +472,7 @@ fn exact_difficulty(map: u64, hash: &str, folder: &Path) -> Option<Map> {
         if reply.content_length().is_some_and(|size| size > ONE_DIFFICULTY_MOST) {
             return None;
         }
-        let bytes = reply.bytes().ok()?;
+        let bytes = crate::net::body(reply, ONE_DIFFICULTY_MOST).ok()?;
         (crate::library::md5_hex(&bytes) == hash).then_some(bytes)
     })?;
     let file = folder.join(format!("{map} {hash}.osu"));
@@ -573,16 +575,35 @@ impl Missed {
 }
 
 fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
-        std::fs::create_dir_all(to)?;
-        for entry in std::fs::read_dir(from)? {
+    let limits = crate::unzip::MAP_SET;
+    let (mut entries, mut bytes) = (limits.files, limits.bytes);
+    let mut pending = vec![(from.to_owned(), to.to_owned(), 0)];
+    while let Some((source, dest, depth)) = pending.pop() {
+        for entry in std::fs::read_dir(source)? {
+            entries = entries.checked_sub(1).ok_or_else(|| std::io::Error::other(crate::unzip::TOO_MANY_FILES))?;
             let entry = entry?;
-            copy_all(&entry.path(), &to.join(entry.file_name()))?;
+            let path = entry.path();
+            let meta = path.symlink_metadata()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 { return Err(std::io::Error::other(crate::unzip::LINK)); }
+            }
+            let target = dest.join(entry.file_name());
+            if meta.is_dir() && depth < 64 {
+                std::fs::create_dir(&target)?;
+                pending.push((path, target, depth + 1));
+            } else if meta.is_file() {
+                if meta.len() > bytes { return Err(std::io::Error::other(crate::unzip::TOO_LARGE)); }
+                let mut out = std::fs::File::create_new(target)?;
+                let written = std::io::copy(&mut std::fs::File::open(path)?.take(bytes + 1), &mut out)?;
+                bytes = bytes.checked_sub(written).ok_or_else(|| std::io::Error::other(crate::unzip::TOO_LARGE))?;
+            } else {
+                return Err(std::io::Error::other(crate::unzip::LINK));
+            }
         }
-        Ok(())
-    } else {
-        std::fs::copy(from, to).map(|_| ())
     }
+    Ok(())
 }
 
 pub fn import(from: &Path, songs: &Path, hash: &str) -> Step {
@@ -596,7 +617,28 @@ pub fn import(from: &Path, songs: &Path, hash: &str) -> Step {
         _ if from.is_dir() => (from.to_path_buf(), from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
         _ => return Step::Failed(NOT_THIS_MAP.to_owned()),
     };
-    let folder = free_folder(songs, &tidy(if name.is_empty() { hash } else { &name }));
+    if from.symlink_metadata().is_ok_and(|m| m.is_symlink()) || source.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return Step::Failed(crate::unzip::LINK.to_owned());
+    }
+    let name = tidy(&name);
+    let name = if name.is_empty() {
+        let Ok(fallback) = hex(hash) else { return Step::Failed(NOT_THIS_MAP.to_owned()); };
+        fallback
+    } else {
+        name
+    };
+    let folder = free_folder(songs, &name);
+    if source.is_dir() {
+        let canon_src = std::fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
+        let canon_songs = std::fs::canonicalize(songs).unwrap_or_else(|_| songs.to_path_buf());
+        if canon_songs.starts_with(&canon_src) || folder.starts_with(&source) {
+            return Step::Failed("cannot import a folder containing Songs into itself".to_owned());
+        }
+    }
+    // Only clean up a destination we have atomically reserved ourselves.
+    if let Err(why) = std::fs::create_dir_all(songs).and_then(|_| std::fs::create_dir(&folder)) {
+        return Step::Failed(why.to_string());
+    }
     let placed = if source.is_dir() { copy_all(&source, &folder).map_err(|e| e.to_string()) } else { unpack(&source, &folder).map(|_| ()) };
     if let Err(why) = placed {
         let _ = std::fs::remove_dir_all(&folder);
@@ -737,6 +779,10 @@ pub(crate) fn bring_traced(hash: &str, set: Option<u64>, songs: &Path, stop: &At
 
         leash.tell(Step::Unpacking);
         let into = free_folder(songs, &found.folder());
+        if let Err(why) = std::fs::create_dir(&into) {
+            let _ = std::fs::remove_file(&archive);
+            return Step::Failed(why.to_string());
+        }
         let unpacked = unpack(&archive, &into);
         let _ = std::fs::remove_file(&archive);
         if let Err(why) = unpacked {
@@ -942,5 +988,53 @@ mod tests {
         let mut deaf = Leash { stop: &calm, report: &mut gone, cut: false };
         deaf.tell(Step::Looking);
         assert!(deaf.stopped(), "a download went on with nobody to tell");
+    }
+
+    #[test]
+    fn empty_map_names_never_resolve_to_songs_or_an_unchecked_hash() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("keep");
+        std::fs::write(&marker, b"song").unwrap();
+        let path = root.path().join("...osz");
+        std::fs::write(&path, b"bad").unwrap();
+        assert!(matches!(import(&path, root.path(), "../other"), Step::Failed(_)));
+        assert!(matches!(import(&path, root.path(), "aabbccdd00112233aabbccdd00112233"), Step::Failed(_)));
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn a_mirror_lookup_requires_a_map_hash() {
+        for name in ["", "not an md5", "//other", "../escape", "aabbccdd00112233aabbccdd0011223?"] {
+            assert!(known(name).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copying_a_map_refuses_linked_files_and_large_trees() {
+        let root = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(root.path(), &link).unwrap();
+        assert!(copy_all(root.path(), out.path()).is_err());
+        assert!(!out.path().join("link").exists());
+        std::fs::remove_file(link).unwrap();
+        std::fs::File::create(root.path().join("huge")).unwrap().set_len(crate::unzip::MAP_SET.bytes + 1).unwrap();
+        assert!(copy_all(root.path(), out.path()).is_err());
+        assert!(!out.path().join("huge").exists());
+    }
+
+    #[test]
+    fn importing_a_loose_osu_inside_songs_refuses_recursive_copy() {
+        let dir = std::env::temp_dir().join(format!("dossier-maps-recurse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let loose = dir.join("loose.osu");
+        std::fs::write(&loose, b"osu file format v14\n[Metadata]\nTitle:Test\n").unwrap();
+        let step = import(&loose, &dir, "deadbeef");
+        assert!(matches!(step, Step::Failed(_)));
+        let step_dir = import(&dir, &dir, "deadbeef");
+        assert!(matches!(step_dir, Step::Failed(_)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

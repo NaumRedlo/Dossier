@@ -142,11 +142,9 @@ impl Journal {
         self.entries.insert(0, entry);
         self.entries.truncate(LIMIT);
         self.page = 0;
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
         self.storage_error = serde_json::to_vec(&self.entries)
             .map_err(std::io::Error::other)
-            .and_then(|data| std::fs::write(&temp, data))
-            .and_then(|_| std::fs::rename(temp, path))
+            .and_then(|data| crate::private_file::write(path, &data))
             .is_err();
     }
 }

@@ -235,6 +235,7 @@ fn people_search_input_and_clear_have_their_own_messages() {
     {
         let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(main.width, main.height), gallery::main_frame(&main, &backdrop));
         let input = ui.find(iced::widget::Id::new("community-people-search")).unwrap().bounds();
+        assert!(ui.find(iced::widget::Id::new("community-people-search-clear")).is_err());
         ui.point_at(community_point(input, main.width));
         ui.simulate(iced_test::simulator::click());
         ui.typewrite("k");
@@ -245,10 +246,16 @@ fn people_search_input_and_clear_have_their_own_messages() {
     assert_eq!(main.people_query, "k");
     assert_eq!(main.feed_query, "keep-feed-query");
     let mut ui = Simulator::with_size(dossier_native::settings(), Size::new(main.width, main.height), gallery::main_frame(&main, &backdrop));
-    let clear = ui.find(main.words.t("clear")).unwrap().bounds();
+    let input = ui.find(iced::widget::Id::new("community-people-search")).unwrap().bounds();
+    let clear = ui.find(iced::widget::Id::new("community-people-search-clear")).unwrap().bounds();
+    assert!(input.contains(clear.center()));
     ui.point_at(community_point(clear, main.width));
     ui.simulate(iced_test::simulator::click());
-    assert!(ui.into_messages().any(|message| matches!(message, Message::Main(MainMessage::Community(CommunityMessage::PeopleSearch(query))) if query.is_empty())));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(messages.iter().filter(|message| matches!(message, Message::Main(MainMessage::Community(CommunityMessage::PeopleSearch(query))) if query.is_empty())).count(), 1);
+    for message in messages { if let Message::Main(inner) = message { let _ = main.update(inner); } }
+    assert!(main.people_query.is_empty());
+    assert_eq!(main.feed_query, "keep-feed-query");
 }
 
 #[test]
@@ -882,11 +889,17 @@ fn balance_linked_maps_show_recovered_names_mod_stars_and_exact_status() {
             assert!(ui.find("Recovered map title").is_ok());
             assert!(ui.find(id.to_string()).is_err(), "an ID must not remain as the title");
             assert!(ui.find("GRAVEYARD").is_ok());
-            assert!(ui.find("6,93").is_ok());
-            assert!(ui.find("5,30").is_ok(), "NM stars remain separate under the card");
+            let (dt, nm, other_dt, other_nm) = match lang {
+                Lang::Ru => ("6,93", "5,30", "6.93", "5.30"),
+                Lang::En => ("6.93", "5.30", "6,93", "5,30"),
+            };
+            assert!(ui.find(dt).is_ok(), "{lang:?} should show the DT value {dt}");
+            assert!(ui.find(nm).is_ok(), "NM stars remain separate under the card");
+            assert!(ui.find(other_dt).is_err() && ui.find(other_nm).is_err(), "star ratings must use a consistent locale");
             let corner = ui.find(iced::widget::Id::new("desk-map-stars")).unwrap().bounds();
-            let stars = ui.find("6,93").unwrap().bounds();
+            let stars = ui.find(dt).unwrap().bounds();
             assert!(corner.contains(stars.center()), "mod stars must stay in the corner badge");
+            assert!(ui.find(nm).unwrap().bounds().center_y() > corner.y + corner.height);
         }
     }
 }

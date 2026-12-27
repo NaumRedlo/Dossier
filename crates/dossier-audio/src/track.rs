@@ -39,9 +39,16 @@ fn pan(balance: f32) -> (f32, f32) {
 
 impl Track {
     pub fn new(seconds: f64, kit: Kit) -> Self {
+        const MAX_TRACK_SECONDS: f64 = 7_200.0;
+        let clamped = if seconds.is_finite() {
+            seconds.clamp(0.0, MAX_TRACK_SECONDS)
+        } else {
+            0.0
+        };
+        let samples = (clamped * f64::from(SAMPLE_RATE)) as usize;
         Self {
-            left: vec![0.0; (seconds.max(0.0) * f64::from(SAMPLE_RATE)) as usize],
-            right: vec![0.0; (seconds.max(0.0) * f64::from(SAMPLE_RATE)) as usize],
+            left: vec![0.0; samples],
+            right: vec![0.0; samples],
             sounding: HashMap::new(),
             voices: HashMap::new(),
             kit,
@@ -144,7 +151,11 @@ impl Track {
 
         let live = self.sounding.entry((set, voice, index)).or_default();
         live.retain(|old| start < old.began + rendered.len());
-        let cut = (live.len() >= CONCURRENCY).then(|| live.remove(0));
+        let active = live.iter().filter(|old| old.began <= start).count();
+        let cut = (active >= CONCURRENCY)
+            .then(|| live.iter().position(|old| old.began <= start))
+            .flatten()
+            .map(|pos| live.remove(pos));
         live.push(Sounding {
             began: start,
             gain,
@@ -152,7 +163,11 @@ impl Track {
         });
         if let Some(old) = cut {
             let (l, r) = pan(old.balance);
-            for (offset, value) in rendered.iter().enumerate().skip(start - old.began) {
+            for (offset, value) in rendered
+                .iter()
+                .enumerate()
+                .skip(start.saturating_sub(old.began))
+            {
                 let at = old.began + offset;
                 if let Some(slot) = self.left.get_mut(at) {
                     *slot -= value * old.gain * l;
@@ -610,5 +625,21 @@ mod levels {
         let mut track = Track::new(1.0, Kit::default());
         track.sustain(Voice::Slide, (0.2, 0.8), SampleSet::Normal, 1, 1.0, |_| 1.0);
         assert!(track.to_pcm().iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn out_of_order_strikes_never_underflow_voice_stealing() {
+        let mut track = Track::new(2.0, Kit::default());
+        for i in (0..10).rev() {
+            track.strike_panned(
+                Voice::Normal,
+                0.1 + f64::from(i) * 0.005,
+                SampleSet::Normal,
+                1,
+                0.8,
+                0.0,
+            );
+        }
+        assert!(track.left.iter().any(|&v| v.abs() > 0.0));
     }
 }

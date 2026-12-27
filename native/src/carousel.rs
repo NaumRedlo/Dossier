@@ -340,7 +340,7 @@ mod tests {
             outcome: if miss > 0 { Outcome::Misses(miss) } else { Outcome::FullCombo },
             played_at,
             named: None,
-            map: Some(Map { set_id: None, file: PathBuf::from(format!("/m/{title}.osu")), artist: "xi".to_owned(), title: title.to_owned(), version: version.to_owned(), background: None }),
+            map: Some(Map { set_id: None, mode: 0, file: PathBuf::from(format!("/m/{title}.osu")), artist: "xi".to_owned(), title: title.to_owned(), version: version.to_owned(), background: None }),
         }
     }
 

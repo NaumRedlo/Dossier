@@ -138,8 +138,9 @@ impl Main {
         if rest <= 0.001 {
             return blank();
         }
+        let ground = theme::ground();
         let veil = container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: rest, ..theme::GROUND })),
+            background: Some(Background::Color(Color { a: rest, ..ground })),
             ..container::Style::default()
         });
         let current = self.reel.now.as_ref().and_then(|(at, live)| live.frame.as_ref().map(|frame| (*at, frame, live.fade.interpolate(0.0, 1.0, self.now))));
@@ -154,9 +155,9 @@ impl Main {
         let shade = container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| container::Style {
             background: Some(Background::Gradient(iced::Gradient::Linear(
                 iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                    .add_stop(0.0, Color { a: rest * SHADE * 0.8, ..theme::GROUND })
-                    .add_stop(0.5, Color { a: rest * SHADE, ..theme::GROUND })
-                    .add_stop(1.0, Color { a: rest * 0.85, ..theme::GROUND }),
+                    .add_stop(0.0, Color { a: rest * SHADE * 0.8, ..ground })
+                    .add_stop(0.5, Color { a: rest * SHADE, ..ground })
+                    .add_stop(1.0, Color { a: rest * 0.85, ..ground }),
             ))),
             ..container::Style::default()
         });

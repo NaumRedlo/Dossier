@@ -147,7 +147,6 @@ pub struct Window {
 }
 
 extern "system" fn gather(window: isize, given: isize) -> i32 {
-    let found = unsafe { &mut *(given as *mut Vec<Window>) };
     let mut pid = 0u32;
     let mut title = [0u16; 256];
     let mut class = [0u16; 128];
@@ -155,9 +154,13 @@ extern "system" fn gather(window: isize, given: isize) -> i32 {
         GetWindowThreadProcessId(window, &mut pid);
         (GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32), GetClassNameW(window, class.as_mut_ptr(), class.len() as i32), IsWindowVisible(window) != 0)
     };
-    let top = found.len();
-    found.push(Window { pid, title: String::from_utf16_lossy(&title[..titled.max(0) as usize]), class: String::from_utf16_lossy(&class[..classed.max(0) as usize]), visible });
-    if found[top].class == "#32770" {
+    let class = String::from_utf16_lossy(&class[..classed.max(0) as usize]);
+    let is_dialog = class == "#32770";
+    {
+        let found = unsafe { &mut *(given as *mut Vec<Window>) };
+        found.push(Window { pid, title: String::from_utf16_lossy(&title[..titled.max(0) as usize]), class, visible });
+    }
+    if is_dialog {
         unsafe { EnumChildWindows(window, gather_child, given) };
     }
     1

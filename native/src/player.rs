@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -30,6 +30,7 @@ pub use clock::Pace;
 
 #[derive(Debug)]
 struct Heard {
+    seq: AtomicU64,
     at_us: AtomicI64,
     stamp_us: AtomicI64,
 }
@@ -38,10 +39,64 @@ const NOT_YET: i64 = -1;
 const OVER: i64 = -2;
 
 impl Heard {
-    fn said(&self) -> Option<(f64, Instant)> {
-        let at = self.at_us.load(Ordering::Relaxed);
-        (at >= 0).then(|| (at as f64 / 1000.0, epoch() + Duration::from_micros(self.stamp_us.load(Ordering::Relaxed).max(0) as u64)))
+    fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            at_us: AtomicI64::new(NOT_YET),
+            stamp_us: AtomicI64::new(0),
+        }
     }
+
+    fn record(&self, at: i64, stamp: i64) {
+        self.seq.fetch_add(1, Ordering::AcqRel);
+        self.stamp_us.store(stamp, Ordering::Relaxed);
+        self.at_us.store(at, Ordering::Relaxed);
+        self.seq.fetch_add(1, Ordering::Release);
+    }
+
+    fn finish(&self) {
+        self.seq.fetch_add(1, Ordering::AcqRel);
+        self.at_us.store(OVER, Ordering::Relaxed);
+        self.seq.fetch_add(1, Ordering::Release);
+    }
+
+    fn is_over(&self) -> bool {
+        self.at_us.load(Ordering::Acquire) == OVER
+    }
+
+    fn said(&self) -> Option<(f64, Instant)> {
+        for _ in 0..64 {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let at = self.at_us.load(Ordering::Acquire);
+            let stamp = self.stamp_us.load(Ordering::Acquire);
+            std::sync::atomic::fence(Ordering::Acquire);
+            let s2 = self.seq.load(Ordering::Acquire);
+            if s1 == s2 {
+                return (at >= 0).then(|| (at as f64 / 1000.0, epoch() + Duration::from_micros(stamp.max(0) as u64)));
+            }
+        }
+        let at = self.at_us.load(Ordering::Acquire);
+        (at >= 0).then(|| (at as f64 / 1000.0, epoch() + Duration::from_micros(self.stamp_us.load(Ordering::Acquire).max(0) as u64)))
+    }
+}
+
+fn drain_pcm_frames(buf: &mut [u8], filled: &mut usize, frame_bytes: usize) -> Vec<f32> {
+    let step = frame_bytes.max(4);
+    let usable = *filled - (*filled % step);
+    let samples: Vec<f32> = buf[..usable]
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+    let rem = *filled - usable;
+    if rem > 0 {
+        buf.copy_within(usable..*filled, 0);
+    }
+    *filled = rem;
+    samples
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,7 +148,7 @@ struct SoundFinished(Arc<Heard>);
 
 impl Drop for SoundFinished {
     fn drop(&mut self) {
-        self.0.at_us.store(OVER, Ordering::Relaxed);
+        self.0.finish();
     }
 }
 
@@ -222,7 +277,7 @@ impl Player {
         if self.next.is_none() {
             self.next = self.frames.try_recv().ok();
         }
-        let sound_pending = self.sound.as_ref().is_some_and(|sound| sound.heard.at_us.load(Ordering::Relaxed) != OVER);
+        let sound_pending = self.sound.as_ref().is_some_and(|sound| !sound.heard.is_over());
         let at = self.pace.at(now, heard, sound_pending, self.next.is_some() || !self.fresh);
         let mut latest: Option<(i64, Vec<u8>)> = None;
         loop {
@@ -484,7 +539,7 @@ impl Drop for Song {
 impl AudioSource {
     fn play(self, from_ms: i64, held: bool) -> Sound {
         let (commands, receiver) = std::sync::mpsc::channel();
-        let heard = Arc::new(Heard { at_us: AtomicI64::new(NOT_YET), stamp_us: AtomicI64::new(0) });
+        let heard = Arc::new(Heard::new());
         let sound = Sound { commands, heard: heard.clone() };
         let Self { ffmpeg, path, level: level_setting, muted: muted_setting, rate: speed_setting, pitch, procs, stop: stop_flag } = self;
         thread::spawn(move || {
@@ -523,18 +578,21 @@ impl AudioSource {
             }
             let (tx, rx) = sync_channel::<Vec<f32>>(16);
             let stop = stop_flag.clone();
+            let frame_bytes = 4 * channels.max(1);
             thread::spawn(move || {
-                let mut bytes = vec![0u8; 4096 * 4];
+                let mut bytes = vec![0u8; 4096 * frame_bytes];
+                let mut filled = 0usize;
                 loop {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    let read = match out.read(&mut bytes) {
+                    let read = match out.read(&mut bytes[filled..]) {
                         Ok(0) | Err(_) => return,
                         Ok(n) => n,
                     };
-                    let samples: Vec<f32> = bytes[..read - read % 4].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-                    if tx.send(samples).is_err() {
+                    filled += read;
+                    let samples = drain_pcm_frames(&mut bytes, &mut filled, frame_bytes);
+                    if !samples.is_empty() && tx.send(samples).is_err() {
                         return;
                     }
                 }
@@ -562,7 +620,7 @@ impl AudioSource {
                                         left.1 = 0;
                                     }
                                     Err(TryRecvError::Disconnected) => {
-                                        output_clock.at_us.store(OVER, Ordering::Relaxed);
+                                        output_clock.finish();
                                         *sample = 0.0;
                                         continue;
                                     }
@@ -576,14 +634,13 @@ impl AudioSource {
                             left.1 += 1;
                             rendered_samples += 1;
                         }
-                        if rendered_samples > 0 && output_clock.at_us.load(Ordering::Relaxed) != OVER {
+                        if rendered_samples > 0 && !output_clock.is_over() {
                             let before = (data.len() / channels.max(1)) as f64 / rate.0 as f64;
                             let at = from_ms as f64 + (rendered_samples as f64 / channels as f64 / rate.0 as f64 - before).max(0.0) * speed * 1000.0;
-                            output_clock.stamp_us.store(micros(Instant::now()), Ordering::Relaxed);
-                            output_clock.at_us.store((at * 1000.0) as i64, Ordering::Relaxed);
+                            output_clock.record((at * 1000.0) as i64, micros(Instant::now()));
                         }
                     },
-                    move |_| { error_clock.at_us.store(OVER, Ordering::Relaxed); },
+                    move |_| { error_clock.finish(); },
                     None,
                 )
                 .ok()?;
@@ -662,7 +719,7 @@ mod tests {
         let (tx, rx) = sync_channel(2);
         player.frames = rx;
         tx.send((0, vec![0; 4])).unwrap();
-        let heard = Arc::new(Heard { at_us: AtomicI64::new(NOT_YET), stamp_us: AtomicI64::new(0) });
+        let heard = Arc::new(Heard::new());
         player.sound = Some(Sound { commands: std::sync::mpsc::channel().0, heard: heard.clone() });
         assert!(!player.pull(now));
         assert!(!player.pull(now + Duration::from_secs(3)));
@@ -693,13 +750,36 @@ mod tests {
 
     #[test]
     fn audio_worker_failure_releases_pending_video() {
-        let heard = Arc::new(Heard { at_us: AtomicI64::new(NOT_YET), stamp_us: AtomicI64::new(0) });
+        let heard = Arc::new(Heard::new());
         {
             let _worker = SoundFinished(heard.clone());
             assert_eq!(heard.at_us.load(Ordering::Relaxed), NOT_YET);
         }
         assert_eq!(heard.at_us.load(Ordering::Relaxed), OVER);
         assert!(heard.said().is_none());
+    }
+
+    #[test]
+    fn pcm_pipe_preserves_alignment_across_unaligned_reads() {
+        let expected = [0.25_f32, -0.5, 0.75, -1.0, 0.125, 0.5];
+        let mut raw = Vec::new();
+        for s in expected {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+        let mut buf = vec![0u8; 64];
+        let mut filled = 0usize;
+        let mut out = Vec::new();
+        // Feed odd-sized chunks (3, 2, 5, 7, 1, 6 bytes) for stereo (8-byte frames).
+        let mut cursor = 0usize;
+        for chunk_len in [3, 2, 5, 7, 1, 6] {
+            let take = chunk_len.min(raw.len() - cursor);
+            buf[filled..filled + take].copy_from_slice(&raw[cursor..cursor + take]);
+            filled += take;
+            cursor += take;
+            out.extend(drain_pcm_frames(&mut buf, &mut filled, 8));
+        }
+        assert_eq!(filled, 0);
+        assert_eq!(out, expected);
     }
 
     #[test]

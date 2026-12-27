@@ -726,7 +726,7 @@ pub fn view<'a>(state: &State, running: &Running, w: &Words, wide: f32) -> Eleme
     let mut line = row![
         running.slot.as_deref().map(crate::duel_view::slot_tag).unwrap_or_else(|| Space::new().into()),
         strong(title, 18.0, INK),
-        running.stars.map(|value| crate::dossier::star_pill(format!("{value:.2}").replace('.', ","), value, 13.0)).unwrap_or_else(|| Space::new().into()),
+        running.stars.map(|value| ui::primitives::star_pill(w, value, 13.0)).unwrap_or_else(|| Space::new().into()),
         Space::new().width(Length::Fill),
         glyph(Icon::Eye, 16.0, FAINT),
         words(running.watching.to_string(), 14.0, FAINT),

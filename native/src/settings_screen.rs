@@ -319,13 +319,13 @@ pub fn view<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
             .enumerate()
             .map(|(at, tile)| (*tile, card(ground, *tile, arrival(ground.came, at, tiles.len()))))
             .collect();
-        Element::from(ui::grown(crate::board::board(pieces, 10.0, Message::Moved).solid(theme::SLAB_SOLID), iced::Point::new(0.5, 0.0), 0.0, 1.0))
+        Element::from(ui::grown(crate::board::board(pieces, 10.0, Message::Moved).solid(theme::palette().slab_solid), iced::Point::new(0.5, 0.0), 0.0, 1.0))
     });
     let grid = container(board).padding(Padding { top: 4.0, right: 40.0, bottom: 28.0, left: 40.0 });
     let rolled = iced::widget::scrollable(grid)
         .id(iced::widget::Id::new("settings-tiles"))
         .anchor_y(iced::widget::scrollable::Anchor::Start)
-        .style(ui::thin_scroll)
+        .style(ui::thin_scroll())
         .direction(ui::hidden_bar())
         .width(Length::Fill)
         .height(Length::Fill);
@@ -450,7 +450,7 @@ fn head_told<'a>(w: &Words, key: &str, words: String) -> Element<'a, Message> {
 
 fn line<'a>(ground: &Ground<'a>, id: &str, glyph: &str, name: String, under: String, on: bool, press: Option<Message>) -> Element<'a, Message> {
     if ground.page == Page::Game && id != "add-folder" {
-        return layout::divided(layout::setting(name, Some(under), layout::switch(ground, id, on, press)));
+        return layout::setting(name, Some(under), layout::switch(ground, id, on, press));
     }
     let k = mark_at(ground, id, on);
     let mut words = column![
@@ -520,7 +520,7 @@ fn switch_sized<'a>(ground: &Ground<'a>, id: &str, name: String, tag: Option<Str
         } else {
             row = ui::fading(0.55, || row);
         }
-        return layout::divided(row);
+        return row;
     }
     let k = mark_at(ground, id, on);
     let live = press.is_some();
@@ -1013,7 +1013,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 let board = layout::dropdown(ground, "video-board",
                     vec![w.t("video-board-global"), w.t("video-board-chat")],
                     usize::from(s.video_board_chat), 190., |i| Message::VideoBoardChat(i == 1));
-                layout::divided(layout::setting(w.t("video-board"), Some(w.t("video-board-note")), board))
+                layout::setting(w.t("video-board"), Some(w.t("video-board-note")), board)
             } else {
                 column![
                     ui::told(ui::label(w.t("video-board"), MUTED), w.t("video-board-note"), 14.0),
@@ -1074,7 +1074,7 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                     ..container::Style::default()
                 });
                 if modern {
-                    legend = legend.push(layout::divided(row![swatch, layout::label(w.t(key), 15., INK), ui::grow(), layout::label(w.mb(size), 15., MUTED)].spacing(10).height(44).align_y(iced::Center).into()));
+                    legend = legend.push(row![swatch, layout::label(w.t(key), 15., INK), ui::grow(), layout::label(w.mb(size), 15., MUTED)].spacing(10).height(44).align_y(iced::Center));
                     continue;
                 }
                 legend = legend.push(
@@ -1138,7 +1138,19 @@ fn one<'a>(ground: &Ground<'a>, tile: Tile) -> Element<'a, Message> {
                 }
                 U::Source => (String::new(), FAINT),
             };
-            let said = text(said).font(theme::SANS).size(if ground.page == Page::All { 11. } else { 14. }).width(if ground.page == Page::All { Length::Fixed(300.0) } else { Length::Fill }).color(ui::faded(colour));
+            let said_text = text(said)
+                .font(theme::SANS)
+                .size(if ground.page == Page::All { 11. } else { 14. })
+                .width(if ground.page == Page::All { Length::Fixed(300.0) } else { Length::Fill })
+                .color(ui::faded(colour));
+            let said: Element<'a, Message> = if matches!(ground.update, U::Unknown | U::Checking | U::Getting { .. }) {
+                row![ui::loading(14.0), said_text]
+                    .spacing(8)
+                    .align_y(iced::Center)
+                    .into()
+            } else {
+                said_text.into()
+            };
             let mut deeds = row![].spacing(6);
             match ground.update {
                 U::PreviewAvailable { .. } => deeds = deeds.push(deed(w.t("update-switch-preview"), Message::PreviewUpdates(true), false)),
@@ -1275,7 +1287,7 @@ fn link_rows<'a>(ground: &Ground<'a>) -> Element<'a, Message> {
     let moment = |at: i64| format!("{} {}", w.day(at, ground.now_unix), w.clock(at));
     let fact = |label: String, value: String, colour: iced::Color| -> Element<'a, Message> {
         if ground.page != Page::All {
-            return layout::divided(layout::setting(label, None, layout::label(value, 15., colour)));
+            return layout::setting(label, None, layout::label(value, 15., colour));
         }
         row![
             text(label).font(theme::SANS).size(11.5).wrapping(text::Wrapping::WordOrGlyph).color(ui::faded(MUTED)).width(118.0),

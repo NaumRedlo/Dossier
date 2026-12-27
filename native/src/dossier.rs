@@ -286,6 +286,17 @@ impl canvas::Program<Message> for Chart<'_> {
     type State = Hover;
 
     fn update(&self, state: &mut Hover, event: &canvas::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        if matches!(
+            event,
+            canvas::Event::Window(iced::window::Event::Unfocused)
+                | canvas::Event::Mouse(mouse::Event::CursorLeft)
+                | canvas::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                })
+        ) {
+            return state.at.take().map(|_| canvas::Action::request_redraw());
+        }
         if !matches!(event, canvas::Event::Mouse(_)) || self.points.len() < 2 {
             return None;
         }
@@ -609,7 +620,7 @@ fn years(words: &crate::lang::Words, joined: i64, now: i64) -> Option<String> {
 }
 
 type CoverImage = iced::widget::image::Handle;
-pub type CoverKey = (iced::advanced::image::Id, u32, u32);
+pub type CoverKey = (iced::advanced::image::Id, u32, u32, bool);
 
 #[derive(Default, Clone)]
 pub(crate) struct Backdrops {
@@ -622,12 +633,13 @@ pub(crate) struct Backdrops {
 
 impl Backdrops {
     fn picture(&self, handle: &CoverImage, wide: f32, round: f32) -> Option<CoverImage> {
-        let key = (handle.id(), (wide / 2.).round().max(1.) as u32, round.to_bits());
+        let winter = theme::winter();
+        let key = (handle.id(), (wide / 2.).round().max(1.) as u32, round.to_bits(), winter);
         if let Some((_, picture)) = self.ready.borrow().iter().find(|(k, _)| *k == key) {
             return picture.clone();
         }
         if self.snapshot {
-            let picture = backdrop_picture(handle, wide, round);
+            let picture = backdrop_picture(handle, wide, round, winter);
             self.remember(key, picture.clone());
             return picture;
         }
@@ -675,7 +687,7 @@ impl Backdrops {
         if self.active.is_some() { return None; }
         let (key, handle) = self.pending.get_mut().pop()?;
         self.active = Some(key);
-        Some(move || (key, backdrop_picture(&handle, key.1 as f32 * 2., f32::from_bits(key.2))))
+        Some(move || (key, backdrop_picture(&handle, key.1 as f32 * 2., f32::from_bits(key.2), key.3)))
     }
 
     pub(crate) fn finish(&mut self, key: CoverKey, picture: Option<CoverImage>) {
@@ -686,13 +698,13 @@ impl Backdrops {
     }
 }
 
-fn backdrop_picture(handle: &CoverImage, wide: f32, round: f32) -> Option<CoverImage> {
+fn backdrop_picture(handle: &CoverImage, wide: f32, round: f32, winter: bool) -> Option<CoverImage> {
     use iced::widget::image::Handle;
     let width = (wide / 2.).round().max(1.) as u32;
     let height = (width as f32 * BACKDROP_SHAPE).round().max(1.0) as u32;
     let filled = ui::media::cover_rgba(handle, width, height)?;
     let mut pixels = if round == 1.0 { image::imageops::blur(&filled, BACKDROP_SOFT) } else { filled };
-    let base = theme::SLAB_SOLID;
+    let base = theme::palette_at(if winter { 1.0 } else { 0.0 }).slab_solid;
     let count = (width * height).max(1) as f32;
     let bright = pixels.pixels().map(|p| 0.2126 * f32::from(p.0[0]) + 0.7152 * f32::from(p.0[1]) + 0.0722 * f32::from(p.0[2])).sum::<f32>() / count;
     let middle = (1.0 - BACKDROP_BRIGHT / bright.max(1.0)).clamp(BACKDROP_SHADE_LEAST, BACKDROP_SHADE_MOST);
@@ -834,7 +846,7 @@ fn identity<'a>(ground: &Ground<'a>, whose: &Whose<'a>) -> Element<'a, Message> 
             rows = rows.push(info_row(glyph(Icon::Swords, 15.0, MUTED), w.t("info-duels"), format!("{} : {}", me.duels[0], me.duels[1]), INK));
         }
     }
-    let profile = if card.osu_id > 0.0 { format!("https://osu.ppy.sh/users/{}", card.osu_id as u64) } else { format!("https://osu.ppy.sh/users/{}", you.name) };
+    let profile = if card.osu_id > 0.0 { format!("https://osu.ppy.sh/users/{}", card.osu_id as u64) } else { crate::net::segment(&you.name).map(|name| format!("https://osu.ppy.sh/users/{name}")).unwrap_or_default() };
     let mut buttons = row![
         ui::hover(
             button(container(row![glyph(Icon::External, 14.0, Color::WHITE), text(w.t("open-osu")).font(theme::SANS_SEMI).size(13.0)].spacing(6).align_y(iced::Center)).center_x(Length::Fill))
@@ -1759,7 +1771,7 @@ mod chart_tests {
     #[test]
     fn the_profile_backdrop_is_the_dimmed_cover_fading_away_at_the_bottom_and_the_sides() {
         let handle = iced::widget::image::Handle::from_rgba(64, 32, [255, 255, 255, 255].repeat(64 * 32));
-        let Some(iced::widget::image::Handle::Rgba { width, height, pixels, .. }) = backdrop_picture(&handle, 400.0, 20.0) else {
+        let Some(iced::widget::image::Handle::Rgba { width, height, pixels, .. }) = backdrop_picture(&handle, 400.0, 20.0, false) else {
             panic!("a backdrop of raw pixels");
         };
         let alpha = |x: u32, y: u32| pixels[((y * width + x) * 4 + 3) as usize];

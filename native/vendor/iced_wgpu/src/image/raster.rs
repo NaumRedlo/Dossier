@@ -59,16 +59,23 @@ pub struct Cache {
 
 impl Cache {
     pub fn get_mut(&mut self, handle: &image::Handle) -> Option<&mut Memory> {
+        let memory = self.map.get_mut(&handle.id())?;
         let _ = self.hits.insert(handle.id());
 
-        self.map.get_mut(&handle.id())
+        Some(memory)
     }
 
-    pub fn insert(&mut self, handle: &image::Handle, memory: Memory) {
-        let _ = self.map.insert(handle.id(), memory);
+    pub fn insert(
+        &mut self,
+        handle: &image::Handle,
+        memory: Memory,
+    ) -> Option<Memory> {
+        let replaced = self.map.insert(handle.id(), memory);
         let _ = self.hits.insert(handle.id());
 
         self.should_trim = true;
+
+        replaced
     }
 
     pub fn contains(&self, handle: &image::Handle) -> bool {
@@ -80,8 +87,12 @@ impl Cache {
         atlas: &mut Atlas,
         on_drop: impl Fn(Arc<wgpu::BindGroup>),
     ) {
-        // Only trim if new entries have landed in the `Cache`
-        if !self.should_trim {
+        // A closed image viewer may be followed only by already-cached UI.
+        // Skip the retain pass only when every cached entry was hit during this
+        // frame and nothing new was inserted, and still clear `hits` so the
+        // next frame reflects only its own draws.
+        if !self.should_trim && self.hits.len() >= self.map.len() {
+            self.hits.clear();
             return;
         }
 

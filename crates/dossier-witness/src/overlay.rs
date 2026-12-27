@@ -261,8 +261,8 @@ impl Publisher {
                     mods: Vec::new(),
                     unstable_rate: unstable_rate(&play.errors, clock_rate(play.mods)),
                     resting,
-                    pp: reach.map(|reach| reach.now),
-                    pp_clean: reach.map(|reach| reach.clean),
+                    pp: reach.map(|reach| reach.now).filter(|v| v.is_finite() && *v >= 0.0),
+                    pp_clean: reach.map(|reach| reach.clean).filter(|v| v.is_finite() && *v >= 0.0),
                     pp_record: record,
                 }
             });

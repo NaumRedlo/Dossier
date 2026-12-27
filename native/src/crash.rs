@@ -58,25 +58,70 @@ fn prev_path(path: &Path) -> PathBuf {
 }
 
 fn append_to(path: &Path, max_bytes: u64, text: &str) {
+    append(path, max_bytes, text.as_bytes(), false);
+}
+
+/// Drain child stderr in bounded chunks, including a stream without newlines.
+/// Keep one previous file. A single write cannot run past the limit.
+pub(crate) fn append_stream(path: &Path, bytes: &[u8]) {
+    for chunk in bytes.chunks(MAX_LOG_BYTES as usize) {
+        append(path, MAX_LOG_BYTES, chunk, true);
+    }
+}
+
+fn append(path: &Path, max_bytes: u64, bytes: &[u8], strict: bool) {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(dir) = path.parent() {
-        if !dir.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(dir);
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(meta) = path.symlink_metadata() {
+        if !meta.is_file() { return; }
+        #[cfg(unix)]
+        if !make_private(path, &meta) { return; }
+        if meta.len() >= max_bytes || (strict && meta.len().saturating_add(bytes.len() as u64) > max_bytes) {
+            let backup = prev_path(path);
+            let _ = std::fs::remove_file(&backup);
+            if std::fs::rename(path, &backup).is_err() { return; }
         }
     }
-    if std::fs::metadata(path).is_ok_and(|meta| meta.len() >= max_bytes) {
-        let backup = prev_path(path);
-        let _ = std::fs::remove_file(&backup);
-        let _ = std::fs::rename(path, &backup);
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(text.as_bytes());
+    if let Ok(mut file) = options.create(true).append(true).open(path) {
+        let _ = file.write_all(bytes);
     }
+}
+
+#[cfg(unix)]
+fn make_private(path: &Path, meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o777 == 0o600 ||
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_logs_are_private_and_bound_unbroken_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("overlay.log");
+        append_stream(&log, &vec![65; 2 * MAX_LOG_BYTES as usize + 11]);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+        for path in [&log, &prev_path(&log)] {
+            let meta = path.metadata().unwrap();
+            assert!(meta.len() <= MAX_LOG_BYTES);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            }
+        }
+    }
 
     #[test]
     fn appends_and_rotates_when_limit_is_reached() {

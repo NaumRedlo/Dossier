@@ -14,6 +14,10 @@ const RETRY_AFTER: Duration = if cfg!(test) { Duration::from_millis(20) } else {
 const DONATE_PATIENCE: Duration = Duration::from_secs(60);
 const BOARD_PATIENCE: Duration = Duration::from_secs(60);
 
+fn default_pub_visibility() -> String {
+    "public".to_owned()
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Publication {
     #[serde(default)]
@@ -25,12 +29,41 @@ pub struct Publication {
     pub name: String,
     pub content: serde_json::Value,
     pub mine: bool,
+    #[serde(default = "default_pub_visibility")]
+    pub visibility: String,
+    #[serde(default)]
+    pub publish_at: Option<String>,
+    #[serde(default)]
+    pub scheduled: bool,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublishOptions {
+    pub visibility: String,
+    pub publish_at: Option<String>,
+    pub category: String,
+    pub tags: Vec<String>,
 }
 
 pub fn publications(server: &str, token: &str, device: &str, kind: &str, offset: usize) -> Result<Vec<Publication>, Refused> {
-    let reply = client()?.get(format!("{server}/render/catalog/{kind}"))
+    let reply = authorized(server)?.get(format!("{server}/render/catalog/{}", crate::net::segment(kind).map_err(Refused::Said)?))
         .query(&[("offset", offset)]).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
-    status(reply)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(reply)?).map_err(Refused::Network)
+}
+
+pub fn publication_by_code(server: &str, token: &str, device: &str, code: &str) -> Result<Publication, Refused> {
+    let clean = code.trim().to_ascii_uppercase();
+    let reply = authorized(server)?
+        .get(format!("{server}/render/catalog/code/{}", crate::net::segment(&clean).map_err(Refused::Said)?))
+        .header("X-Render-Worker", crate::bot::worker(device))
+        .bearer_auth(token)
+        .send()
+        .map_err(|e| Refused::Network(e.to_string()))?;
+    crate::net::json(status(reply)?).map_err(Refused::Network)
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -49,9 +82,78 @@ pub struct Offered {
 }
 
 pub fn suggested(server: &str, token: &str, device: &str, low: f64, high: f64, mods: &str) -> Result<Vec<Offered>, Refused> {
-    let reply = client()?.get(format!("{server}/render/pools/suggest"))
+    let reply = authorized(server)?.get(format!("{server}/render/pools/suggest"))
         .query(&[("low", format!("{low:.2}")), ("high", format!("{high:.2}")), ("mod", mods.to_owned())]).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
-    status(reply)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(reply)?).map_err(Refused::Network)
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct KamertonRequest {
+    #[serde(rename = "mod")]
+    pub mod_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_stars: Option<f64>,
+    pub existing_slots: Vec<String>,
+    pub exclude_hashes: Vec<String>,
+    pub exclude_sets: Vec<u64>,
+    pub mappers: Vec<String>,
+    pub seed: u64,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct KamertonPick {
+    pub id: u64,
+    #[serde(default)]
+    pub set: Option<u64>,
+    #[serde(default)]
+    pub md5: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub mapper: String,
+    #[serde(default)]
+    pub stars: f64,
+    #[serde(default)]
+    pub bpm: f64,
+    #[serde(default)]
+    pub length: u32,
+    #[serde(default)]
+    pub slot: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+pub struct KamertonReply {
+    #[serde(default)]
+    pub slot: String,
+    #[serde(default)]
+    pub target_stars: Option<f64>,
+    #[serde(default)]
+    pub items: Vec<KamertonPick>,
+}
+
+pub fn kamerton_suggest(
+    server: &str,
+    token: &str,
+    device: &str,
+    req: &KamertonRequest,
+) -> Result<KamertonReply, Refused> {
+    let reply = authorized(server)?
+        .post(format!("{server}/render/pools/kamerton"))
+        .header("X-Render-Worker", crate::bot::worker(device))
+        .bearer_auth(token)
+        .json(req)
+        .send()
+        .map_err(|e| Refused::Network(e.to_string()))?;
+    crate::net::json(status(reply)?).map_err(Refused::Network)
 }
 
 pub fn published_content(pool: &crate::pools::Pool, backdrop: Option<&[u8]>) -> Result<serde_json::Value, String> {
@@ -66,16 +168,54 @@ pub fn published_content(pool: &crate::pools::Pool, backdrop: Option<&[u8]>) -> 
 }
 
 pub fn publish(server: &str, token: &str, device: &str, pool: &crate::pools::Pool, backdrop: Option<&[u8]>) -> Result<Publication, Refused> {
+    let options = pool
+        .saved
+        .as_ref()
+        .map(|s| PublishOptions {
+            visibility: if s.visibility.is_empty() { "public".to_owned() } else { s.visibility.clone() },
+            publish_at: s.publish_at.clone(),
+            category: s.category.clone(),
+            tags: s.tags.clone(),
+        })
+        .unwrap_or_else(|| PublishOptions {
+            visibility: "public".to_owned(),
+            ..Default::default()
+        });
+    publish_with(server, token, device, pool, backdrop, &options)
+}
+
+pub fn publish_with(
+    server: &str,
+    token: &str,
+    device: &str,
+    pool: &crate::pools::Pool,
+    backdrop: Option<&[u8]>,
+    options: &PublishOptions,
+) -> Result<Publication, Refused> {
     let content = published_content(pool, backdrop).map_err(Refused::Said)?;
     let kind = if pool.collection { "collection" } else { "pool" };
-    let reply = client()?.put(format!("{server}/render/catalog/{kind}/{}", pool.id)).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
-        .json(&serde_json::json!({"content": content, "revision": pool.published_revision})).send().map_err(|e| Refused::Network(e.to_string()))?;
-    status(reply)?.json().map_err(|e| Refused::Network(e.to_string()))
+    let visibility = if options.visibility == "private" { "private" } else { "public" };
+    let payload = serde_json::json!({
+        "content": content,
+        "revision": pool.published_revision,
+        "visibility": visibility,
+        "publish_at": options.publish_at,
+        "category": options.category,
+        "tags": options.tags,
+    });
+    let reply = authorized(server)?
+        .put(format!("{server}/render/catalog/{kind}/{}", crate::net::segment(&pool.id).map_err(Refused::Said)?))
+        .header("X-Render-Worker", crate::bot::worker(device))
+        .bearer_auth(token)
+        .json(&payload)
+        .send()
+        .map_err(|e| Refused::Network(e.to_string()))?;
+    crate::net::json(status(reply)?).map_err(Refused::Network)
 }
 
 pub fn withdraw(server: &str, token: &str, device: &str, pool: &crate::pools::Pool) -> Result<(), Refused> {
     let kind = if pool.collection { "collection" } else { "pool" };
-    let reply = client()?.delete(format!("{server}/render/catalog/{kind}/{}", pool.id)).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
+    let reply = authorized(server)?.delete(format!("{server}/render/catalog/{kind}/{}", crate::net::segment(&pool.id).map_err(Refused::Said)?)).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
     status(reply).map(|_| ())
 }
 
@@ -175,13 +315,13 @@ struct Failure {
 }
 
 pub fn plans(server: &str, token: &str, device: &str) -> Result<Vec<Plan>, Refused> {
-    let reply = client()?.get(format!("{server}/render/billing/plans")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
-    Ok(status(reply)?.json::<Plans>().map_err(|e| Refused::Network(e.to_string()))?.plans)
+    let reply = authorized(server)?.get(format!("{server}/render/billing/plans")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
+    Ok(crate::net::json::<Plans>(status(reply)?).map_err(Refused::Network)?.plans)
 }
 
 pub fn subscription(server: &str, token: &str, device: &str) -> Result<Option<Subscription>, Refused> {
-    let reply = client()?.get(format!("{server}/render/billing/status")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
-    let held = status(reply)?.json::<Held>().map_err(|e| Refused::Network(e.to_string()))?;
+    let reply = authorized(server)?.get(format!("{server}/render/billing/status")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
+    let held = crate::net::json::<Held>(status(reply)?).map_err(Refused::Network)?;
     Ok(held.subscription.map(|subscription| Subscription { badge: held.badge, ..subscription }))
 }
 
@@ -250,39 +390,39 @@ pub fn badges(server: &str, token: &str, device: &str, players: &[i64]) -> Resul
         return Ok(std::collections::HashMap::new());
     }
     let wanted = players.iter().take(200).map(i64::to_string).collect::<Vec<_>>().join(",");
-    let reply = client()?.get(format!("{server}/render/billing/badges")).query(&[("players", wanted)]).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
-    let list = status(reply)?.json::<WornList>().map_err(|e| Refused::Network(e.to_string()))?;
+    let reply = authorized(server)?.get(format!("{server}/render/billing/badges")).query(&[("players", wanted)]).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
+    let list = crate::net::json::<WornList>(status(reply)?).map_err(Refused::Network)?;
     Ok(worn_list(list))
 }
 
 pub fn wear(server: &str, token: &str, device: &str, show_badge: Option<bool>, show_title: Option<bool>, title: Option<String>) -> Result<Badge, Refused> {
-    let reply = client()?.post(format!("{server}/render/billing/badge")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
+    let reply = authorized(server)?.post(format!("{server}/render/billing/badge")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
         .json(&serde_json::json!({"show_badge": show_badge, "show_title": show_title, "title": title})).send().map_err(|e| Refused::Network(e.to_string()))?;
-    status(reply)?.json::<Held>().map_err(|e| Refused::Network(e.to_string()))?.badge.ok_or_else(|| Refused::Said("no badge".into()))
+    crate::net::json::<Held>(status(reply)?).map_err(Refused::Network)?.badge.ok_or_else(|| Refused::Said("no badge".into()))
 }
 
 fn held(reply: reqwest::blocking::Response) -> Result<Subscription, Trouble> {
     let code = reply.status().as_u16();
     if reply.status().is_success() {
-        return match reply.json::<Held>() {
-            Ok(Held { subscription: Some(subscription), .. }) => Ok(subscription),
+        return match crate::net::json::<Held>(reply) {
+            Ok(Held { subscription: Some(subscription), badge }) => Ok(Subscription { badge: badge.or(subscription.badge), ..subscription }),
             _ => Err(Trouble { status: code, reason: "invalid answer".into(), subscription: None }),
         };
     }
-    let said = reply.json::<Failure>().unwrap_or(Failure { error: String::new(), subscription: None });
+    let said = crate::net::json::<Failure>(reply).unwrap_or(Failure { error: String::new(), subscription: None });
     Err(Trouble { status: code, reason: said.error, subscription: said.subscription })
 }
 
 pub fn checkout(server: &str, token: &str, device: &str, plan: &str, email: &str, change: bool) -> Result<Subscription, Trouble> {
     let network = |e: Refused| Trouble { status: 0, reason: e.to_string(), subscription: None };
-    let reply = client().map_err(network)?.post(format!("{server}/render/billing/checkout")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
+    let reply = authorized(server).map_err(network)?.post(format!("{server}/render/billing/checkout")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
         .json(&serde_json::json!({"plan": plan, "email": email, "change": change})).send().map_err(|e| network(Refused::Network(e.to_string())))?;
     held(reply)
 }
 
 pub fn cancel(server: &str, token: &str, device: &str) -> Result<Subscription, Trouble> {
     let network = |e: Refused| Trouble { status: 0, reason: e.to_string(), subscription: None };
-    let result = client().map_err(network)?.post(format!("{server}/render/billing/cancel")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
+    let result = authorized(server).map_err(network)?.post(format!("{server}/render/billing/cancel")).header("X-Render-Worker", crate::bot::worker(device)).bearer_auth(token)
         .send().map_err(|e| network(Refused::Network(e.to_string()))).and_then(held);
     match result {
         Err(error) if error.status == 0 || error.status == 409 || error.status >= 500 => {
@@ -345,6 +485,7 @@ pub struct Pairing {
 }
 
 pub fn osu_link(server: &str, code: &str) -> String {
+    if crate::net::server(server).is_err() { return String::new(); }
     format!("{server}/render/pair/{}/osu", tidy(code))
 }
 
@@ -360,28 +501,28 @@ pub struct Chat {
 }
 
 pub fn chat_avatar(server: &str, token: &str, name: &str, chat: i64) -> Result<Vec<u8>, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .get(format!("{server}/render/chat/{chat}/avatar"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.bytes().map(|b| b.to_vec()).map_err(|e| Refused::Network(e.to_string()))
+    crate::net::body(status(response)?, crate::net::IMAGE_LIMIT).map_err(Refused::Network)
 }
 
 pub fn chats(server: &str, token: &str, name: &str) -> Result<Vec<Chat>, Refused> {
     twice(|| {
-        let response = client()?
+        let response = authorized(server)?
             .get(format!("{server}/render/me/chats"))
             .header("X-Render-Worker", crate::bot::worker(name))
             .bearer_auth(token)
             .send()
             .map_err(|e| Refused::Network(e.to_string()))?;
-        status(response)?.json::<Vec<Chat>>().map_err(|e| Refused::Network(e.to_string()))
+        crate::net::json::<Vec<Chat>>(status(response)?).map_err(Refused::Network)
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum Paired {
     Waiting,
@@ -394,15 +535,31 @@ pub enum Paired {
     Throttled,
 }
 
+impl std::fmt::Debug for Paired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Waiting => "Waiting",
+            Self::Linked { .. } => "Linked([redacted])",
+            Self::Gone => "Gone",
+            Self::Throttled => "Throttled",
+        })
+    }
+}
+
 pub fn worker(name: &str) -> String {
     name.bytes().map(|byte| if byte.is_ascii_graphic() && byte != b'%' || byte == b' ' { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
+fn authorized(server: &str) -> Result<reqwest::blocking::Client, Refused> {
+    crate::net::server(server).map_err(Refused::Said)?;
+    client()
 }
 
 pub(crate) fn client() -> Result<reqwest::blocking::Client, Refused> {
     static SHARED: std::sync::OnceLock<Result<reqwest::blocking::Client, String>> = std::sync::OnceLock::new();
     SHARED
         .get_or_init(|| {
-            let builder = reqwest::blocking::Client::builder();
+            let builder = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none());
             // The test servers live on loopback, including deliberately
             // closed ports. A system proxy can turn a refused socket into HTTP 503.
             #[cfg(test)]
@@ -483,7 +640,7 @@ fn status(response: reqwest::blocking::Response) -> Result<reqwest::blocking::Re
 }
 
 pub fn hello(server: &str, token: &str, name: &str) -> Result<Hello, Refused> {
-    let mut request = client()?
+    let mut request = authorized(server)?
         .get(format!("{server}/render/hello"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .query(&[("engine", ENGINE)]);
@@ -491,13 +648,11 @@ pub fn hello(server: &str, token: &str, name: &str) -> Result<Hello, Refused> {
         request = request.bearer_auth(token);
     }
     let response = request.send().map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?
-        .json::<Hello>()
-        .map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<Hello>(status(response)?).map_err(Refused::Network)
 }
 
 pub fn pair(server: &str, name: &str) -> Result<Pairing, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/pair"))
         .json(&serde_json::json!({
             "name": name,
@@ -508,14 +663,12 @@ pub fn pair(server: &str, name: &str) -> Result<Pairing, Refused> {
         }))
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?
-        .json::<Pairing>()
-        .map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<Pairing>(status(response)?).map_err(Refused::Network)
 }
 
 pub fn paired(server: &str, code: &str) -> Result<Paired, Refused> {
-    let response = client()?
-        .get(format!("{server}/render/pair/{code}"))
+    let response = authorized(server)?
+        .get(format!("{server}/render/pair/{}", crate::net::segment(code).map_err(Refused::Said)?))
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
     match response.status().as_u16() {
@@ -523,9 +676,7 @@ pub fn paired(server: &str, code: &str) -> Result<Paired, Refused> {
         429 => return Ok(Paired::Throttled),
         _ => {}
     }
-    status(response)?
-        .json::<Paired>()
-        .map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<Paired>(status(response)?).map_err(Refused::Network)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -548,23 +699,23 @@ fn yes() -> bool {
 }
 
 pub fn link_telegram(server: &str, token: &str, name: &str) -> Result<Pairing, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/telegram"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json::<Pairing>().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<Pairing>(status(response)?).map_err(Refused::Network)
 }
 
 pub fn me(server: &str, token: &str, name: &str) -> Result<Me, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .get(format!("{server}/render/me"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json::<Me>().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<Me>(status(response)?).map_err(Refused::Network)
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -574,30 +725,67 @@ struct Present {
 }
 
 pub fn presence(server: &str, token: &str, name: &str) -> Result<Option<u32>, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/presence"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .timeout(Duration::from_secs(4))
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    let text = status(response)?.text().unwrap_or_default();
+    let text = crate::net::text(status(response)?, 64 * 1024).map_err(Refused::Network)?;
     Ok(serde_json::from_str::<Present>(&text).unwrap_or_default().online)
 }
 
 pub fn avatar(server: &str, token: &str, name: &str) -> Result<Vec<u8>, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .get(format!("{server}/render/me/avatar"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.bytes().map(|b| b.to_vec()).map_err(|e| Refused::Network(e.to_string()))
+    crate::net::body(status(response)?, crate::net::IMAGE_LIMIT).map_err(Refused::Network)
 }
 
-fn kept_community() -> &'static std::sync::Mutex<HashMap<String, (String, crate::community::wire::Community)>> {
-    static KEPT: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (String, crate::community::wire::Community)>>> = std::sync::OnceLock::new();
+type CommunityKey = ([u8; 32], Option<i64>, bool);
+type CachedCommunity = (String, std::sync::Arc<crate::community::wire::Community>);
+
+#[derive(Default)]
+struct CommunityCache {
+    generation: u64,
+    values: HashMap<CommunityKey, CachedCommunity>,
+}
+
+impl CommunityCache {
+    fn forget(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.values.clear();
+    }
+
+    fn remember(&mut self, generation: u64, key: CommunityKey, entry: Option<CachedCommunity>) {
+        if self.generation != generation { return; }
+        if let Some(value) = entry {
+            if self.values.len() >= 16 && !self.values.contains_key(&key) { self.values.clear(); }
+            self.values.insert(key, value);
+        } else {
+            self.values.remove(&key);
+        }
+    }
+}
+
+fn kept_community() -> &'static std::sync::Mutex<CommunityCache> {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<CommunityCache>> = std::sync::OnceLock::new();
     KEPT.get_or_init(std::sync::Mutex::default)
+}
+
+fn community_key(server: &str, token: &str, chat: Option<i64>, scope: bool) -> CommunityKey {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new().chain_update((server.len() as u64).to_le_bytes())
+        .chain_update(server.as_bytes()).chain_update(token.as_bytes()).finalize();
+    (digest.into(), chat, scope)
+}
+
+pub(crate) fn forget_community() {
+    kept_community().lock().unwrap_or_else(std::sync::PoisonError::into_inner).forget();
 }
 
 pub fn community(server: &str, token: &str, name: &str, chat: Option<i64>) -> Result<crate::community::wire::Community, Refused> {
@@ -605,12 +793,13 @@ pub fn community(server: &str, token: &str, name: &str, chat: Option<i64>) -> Re
 }
 
 pub fn community_scoped(server: &str, token: &str, name: &str, chat: Option<i64>, server_scope: bool) -> Result<crate::community::wire::Community, Refused> {
-    let whose = format!("{server}\n{token}\n{chat:?}\n{server_scope}");
+    let whose = community_key(server, token, chat, server_scope);
+    let generation = kept_community().lock().unwrap_or_else(std::sync::PoisonError::into_inner).generation;
     twice(|| {
         let mut request = if token.is_empty() {
-            client()?.get(format!("{server}/render/community/feed"))
+            authorized(server)?.get(format!("{server}/render/community/feed"))
         } else {
-            client()?.get(format!("{server}/render/community")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token)
+            authorized(server)?.get(format!("{server}/render/community")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token)
         };
         if server_scope && !token.is_empty() {
             request = request.query(&[("scope", "server")]);
@@ -618,21 +807,19 @@ pub fn community_scoped(server: &str, token: &str, name: &str, chat: Option<i64>
         if let Some(chat) = chat.filter(|_| !token.is_empty()) {
             request = request.query(&[("chat", chat)]);
         }
-        let had = kept_community().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&whose).cloned();
+        let had = kept_community().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).values.get(&whose).cloned();
         if let Some((tag, _)) = &had {
             request = request.header(reqwest::header::IF_NONE_MATCH, tag);
         }
         let response = request.send().map_err(|e| Refused::Network(e.to_string()))?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-            return had.map(|(_, body)| body).ok_or_else(|| Refused::Said("304".to_owned()));
+            return had.map(|(_, body)| (*body).clone()).ok_or_else(|| Refused::Said("304".to_owned()));
         }
         let tag = response.headers().get(reqwest::header::ETAG).and_then(|tag| tag.to_str().ok()).map(str::to_owned);
-        let body: crate::community::wire::Community = status(response)?.json().map_err(|e| Refused::Network(e.to_string()))?;
-        let mut kept = kept_community().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        match tag {
-            Some(tag) => kept.insert(whose.clone(), (tag, body.clone())),
-            None => kept.remove(&whose),
-        };
+        let body: crate::community::wire::Community = crate::net::json(status(response)?).map_err(Refused::Network)?;
+        let entry = tag.map(|tag| (tag, std::sync::Arc::new(body.clone())));
+        kept_community().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remember(generation, whose, entry);
         Ok(body)
     })
 }
@@ -644,29 +831,29 @@ struct Rivals {
 }
 
 pub fn map_by_hash(server: &str, token: &str, name: &str, hash: &str) -> Result<serde_json::Value, Refused> {
-    let response = client()?.get(format!("{server}/render/maps/lookup/{hash}")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+    let response = authorized(server)?.get(format!("{server}/render/maps/lookup/{}", crate::net::segment(hash).map_err(Refused::Said)?)).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token).send().map_err(|e| Refused::Network(e.to_string()))?;
+    crate::net::json(status(response)?).map_err(Refused::Network)
 }
 
 pub fn map_rivals(server: &str, token: &str, name: &str, beatmap: u64, from_chat: bool) -> Result<Vec<JobRival>, Refused> {
-    let request = client()?.get(format!("{server}/render/maps/{beatmap}/rivals")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token).query(&[("board", if from_chat { "chat" } else { "global" })]);
+    let request = authorized(server)?.get(format!("{server}/render/maps/{beatmap}/rivals")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token).query(&[("board", if from_chat { "chat" } else { "global" })]);
     let response = request.send().map_err(|e| Refused::Network(e.to_string()))?;
-    let found: Rivals = status(response)?.json().map_err(|e| Refused::Network(e.to_string()))?;
+    let found: Rivals = crate::net::json(status(response)?).map_err(Refused::Network)?;
     Ok(found.rivals)
 }
 
 pub fn map_board(server: &str, token: &str, name: &str, chat: Option<i64>, beatmap: u64, fresh: bool) -> Result<crate::community::wire::MapBoard, Refused> {
-    let asking = if fresh { long(BOARD_PATIENCE)? } else { client()? };
+    let asking = if fresh { long(server, BOARD_PATIENCE)? } else { authorized(server)? };
     let mut request = asking.get(format!("{server}/render/maps/{beatmap}/board")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token).query(&[("sync", if fresh { "1" } else { "0" })]);
     if let Some(chat) = chat {
         request = request.query(&[("chat", chat)]);
     }
     let response = request.send().map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(response)?).map_err(Refused::Network)
 }
 
 pub fn donate(server: &str, token: &str, name: &str, replay: Vec<u8>) -> Result<bool, Refused> {
-    let response = long(DONATE_PATIENCE)?
+    let response = long(server, DONATE_PATIENCE)?
         .post(format!("{server}/render/me/replay"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .header("Content-Type", "application/octet-stream")
@@ -674,12 +861,12 @@ pub fn donate(server: &str, token: &str, name: &str, replay: Vec<u8>) -> Result<
         .body(replay)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    let answer: serde_json::Value = status(response)?.json().map_err(|e| Refused::Network(e.to_string()))?;
+    let answer: serde_json::Value = crate::net::json(status(response)?).map_err(Refused::Network)?;
     Ok(answer.get("known").and_then(|known| known.as_bool()).unwrap_or(false))
 }
 
 pub fn played(server: &str, token: &str, name: &str) -> Result<(), Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/played"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -689,7 +876,7 @@ pub fn played(server: &str, token: &str, name: &str) -> Result<(), Refused> {
 }
 
 pub fn witnessed(server: &str, token: &str, name: &str, play: &crate::witness::Told) -> Result<(), Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/play"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -704,30 +891,30 @@ pub fn local_scores(server: &str, token: &str, name: &str, scores: &[crate::hist
     struct Kept {
         kept: u32,
     }
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/history"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .json(&serde_json::json!({ "scores": scores }))
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    let kept: Kept = status(response)?.json().map_err(|e| Refused::Network(e.to_string()))?;
+    let kept: Kept = crate::net::json(status(response)?).map_err(Refused::Network)?;
     Ok(kept.kept)
 }
 
 pub fn send_play(server: &str, token: &str, name: &str, replay: &str, chat: Option<i64>) -> Result<dossier_hud::Sent, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/play/send"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .json(&serde_json::json!({ "replay": replay, "chat": chat }))
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(response)?).map_err(Refused::Network)
 }
 
 pub fn witness_session(server: &str, token: &str, name: &str, sitting: &crate::witness::Sitting) -> Result<(), Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/session"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -738,7 +925,7 @@ pub fn witness_session(server: &str, token: &str, name: &str, sitting: &crate::w
 }
 
 pub fn wear_title(server: &str, token: &str, name: &str, chat: Option<i64>, code: Option<&str>) -> Result<(), Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/title"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -750,12 +937,12 @@ pub fn wear_title(server: &str, token: &str, name: &str, chat: Option<i64>, code
 
 pub fn card(server: &str, token: &str, name: &str, chat: Option<i64>) -> Result<crate::community::wire::Card, Refused> {
     twice(|| {
-        let mut request = client()?.get(format!("{server}/render/me/card")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token);
+        let mut request = authorized(server)?.get(format!("{server}/render/me/card")).header("X-Render-Worker", crate::bot::worker(name)).bearer_auth(token);
         if let Some(chat) = chat {
             request = request.query(&[("chat", chat)]);
         }
         let response = request.send().map_err(|e| Refused::Network(e.to_string()))?;
-        status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+        crate::net::json(status(response)?).map_err(Refused::Network)
     })
 }
 
@@ -765,7 +952,7 @@ pub fn share_card(server: &str, token: &str, name: &str, card: &crate::community
         fields.remove("country_rank_samples");
         fields.remove("country_rank_history");
     }
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/profile"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -777,55 +964,55 @@ pub fn share_card(server: &str, token: &str, name: &str, card: &crate::community
 
 pub fn person(server: &str, token: &str, name: &str, chat: i64, id: i64) -> Result<crate::community::wire::Me, Refused> {
     twice(|| {
-        let response = client()?
+        let response = authorized(server)?
             .get(format!("{server}/render/community/person"))
             .header("X-Render-Worker", crate::bot::worker(name))
             .bearer_auth(token)
             .query(&[("chat", chat), ("id", id)])
             .send()
             .map_err(|e| Refused::Network(e.to_string()))?;
-        status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+        crate::net::json(status(response)?).map_err(Refused::Network)
     })
 }
 
 pub fn players(server: &str, token: &str, name: &str) -> Result<crate::community::wire::Everyone, Refused> {
     twice(|| {
-        let response = client()?
+        let response = authorized(server)?
             .get(format!("{server}/render/players"))
             .header("X-Render-Worker", crate::bot::worker(name))
             .bearer_auth(token)
             .send()
             .map_err(|e| Refused::Network(e.to_string()))?;
-        status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+        crate::net::json(status(response)?).map_err(Refused::Network)
     })
 }
 
 pub fn player(server: &str, token: &str, name: &str, id: i64) -> Result<crate::community::wire::Me, Refused> {
     twice(|| {
-        let response = client()?
+        let response = authorized(server)?
             .get(format!("{server}/render/players/{id}"))
             .header("X-Render-Worker", crate::bot::worker(name))
             .bearer_auth(token)
             .send()
             .map_err(|e| Refused::Network(e.to_string()))?;
-        status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+        crate::net::json(status(response)?).map_err(Refused::Network)
     })
 }
 
 pub fn pinned(server: &str, token: &str, name: &str) -> Result<crate::community::wire::Pin, Refused> {
     twice(|| {
-        let response = client()?
+        let response = authorized(server)?
             .get(format!("{server}/render/me/pin"))
             .header("X-Render-Worker", crate::bot::worker(name))
             .bearer_auth(token)
             .send()
             .map_err(|e| Refused::Network(e.to_string()))?;
-        status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+        crate::net::json(status(response)?).map_err(Refused::Network)
     })
 }
 
 pub fn pin(server: &str, token: &str, name: &str, chat: i64) -> Result<crate::community::wire::Pin, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .post(format!("{server}/render/me/pin"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -833,8 +1020,8 @@ pub fn pin(server: &str, token: &str, name: &str, chat: i64) -> Result<crate::co
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
     match response.status().as_u16() {
-        200..=299 | 409 => response.json().map_err(|e| Refused::Network(e.to_string())),
-        _ => status(response).and_then(|response| response.json().map_err(|e| Refused::Network(e.to_string()))),
+        200..=299 | 409 => crate::net::json(response).map_err(Refused::Network),
+        _ => status(response).and_then(|response| crate::net::json(response).map_err(Refused::Network)),
     }
 }
 
@@ -846,17 +1033,17 @@ pub enum Friends {
 
 pub fn friends(server: &str, token: &str, name: &str) -> Result<Friends, Refused> {
     twice(|| {
-        let response = client()?
+        let response = authorized(server)?
             .get(format!("{server}/render/me/friends"))
             .header("X-Render-Worker", crate::bot::worker(name))
             .bearer_auth(token)
             .send()
             .map_err(|e| Refused::Network(e.to_string()))?;
         if response.status().as_u16() == 409 {
-            let said: serde_json::Value = response.json().map_err(|e| Refused::Network(e.to_string()))?;
+            let said: serde_json::Value = crate::net::json(response).map_err(Refused::Network)?;
             return Ok(Friends::Need(said.get("need").and_then(|need| need.as_str()).unwrap_or("link").to_owned()));
         }
-        let said: crate::community::wire::Friends = status(response)?.json().map_err(|e| Refused::Network(e.to_string()))?;
+        let said: crate::community::wire::Friends = crate::net::json(status(response)?).map_err(Refused::Network)?;
         Ok(Friends::Listed(said.friends))
     })
 }
@@ -899,11 +1086,7 @@ fn upload(
         }
         let told = tell.clone();
         let body = reqwest::blocking::Body::sized(Counted { inner: opened, done: 0, tell: Box::new(move |done| (told.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))(done)) }, size);
-        let sent = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(1800))
-            .user_agent(ENGINE)
-            .build()
-            .map_err(|e| Refused::Network(e.to_string()))?
+        let sent = long(server, Duration::from_secs(1800))?
             .post(format!("{server}/render/{route}"))
             .header("X-Render-Worker", crate::bot::worker(name))
             .header("X-Render-Meta", meta.to_string())
@@ -925,7 +1108,7 @@ fn upload(
         if response.status().as_u16() == 413 {
             return Err(Refused::Said("too large".to_owned()));
         }
-        return status(response)?.json().map_err(|e| Refused::Network(e.to_string()));
+        return crate::net::json(status(response)?).map_err(Refused::Network);
     }
 }
 
@@ -946,7 +1129,7 @@ pub struct Sent {
 }
 
 pub fn video_ready(server: &str, token: &str, name: &str, video: u64) -> Result<bool, Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .get(format!("{server}/render/videos/{video}"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -963,17 +1146,17 @@ const INBOX_PATIENCE: Duration = Duration::from_secs(20);
 const VIDEO_PATIENCE: Duration = Duration::from_secs(3600);
 
 pub fn receivers(server: &str, token: &str, name: &str) -> Result<Vec<crate::inbox::Face>, Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .get(format!("{server}/render/videos/receivers"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json::<crate::inbox::Receivers>().map(|found| found.people).map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<crate::inbox::Receivers>(status(response)?).map(|found| found.people).map_err(Refused::Network)
 }
 
 pub fn video_replay(server: &str, token: &str, name: &str, video: u64, replay: Vec<u8>) -> Result<(), Refused> {
-    let response = long(DONATE_PATIENCE)?
+    let response = long(server, DONATE_PATIENCE)?
         .put(format!("{server}/render/videos/{video}/replay"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .header("Content-Type", "application/octet-stream")
@@ -985,46 +1168,46 @@ pub fn video_replay(server: &str, token: &str, name: &str, video: u64, replay: V
 }
 
 pub fn share(server: &str, token: &str, name: &str, video: u64, to: &[i64]) -> Result<crate::inbox::Shared, Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .post(format!("{server}/render/videos/{video}/share"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .json(&serde_json::json!({ "to": to }))
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(response)?).map_err(Refused::Network)
 }
 
 pub fn inbox(server: &str, token: &str, name: &str) -> Result<crate::inbox::Inbox, Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .get(format!("{server}/render/me/inbox"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(response)?).map_err(Refused::Network)
 }
 
 pub fn accept(server: &str, token: &str, name: &str, from: &str) -> Result<String, Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .post(format!("{server}/render/me/accept"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .json(&serde_json::json!({ "from": from }))
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    let answer: serde_json::Value = status(response)?.json().map_err(|e| Refused::Network(e.to_string()))?;
+    let answer: serde_json::Value = crate::net::json(status(response)?).map_err(Refused::Network)?;
     Ok(answer.get("accept").and_then(|said| said.as_str()).unwrap_or(from).to_owned())
 }
 
 fn inbox_bytes(server: &str, token: &str, name: &str, id: u64, what: &str) -> Result<Vec<u8>, Refused> {
-    let response = long(DONATE_PATIENCE)?
+    let response = long(server, DONATE_PATIENCE)?
         .get(format!("{server}/render/inbox/{id}/{what}"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.bytes().map(|b| b.to_vec()).map_err(|e| Refused::Network(e.to_string()))
+    crate::net::body(status(response)?, if what == "thumb" { crate::net::IMAGE_LIMIT } else { crate::net::REPLAY_LIMIT }).map_err(Refused::Network)
 }
 
 pub fn inbox_thumb(server: &str, token: &str, name: &str, id: u64) -> Result<Vec<u8>, Refused> {
@@ -1039,7 +1222,7 @@ pub fn inbox_video(server: &str, token: &str, name: &str, id: u64, into: &std::p
     use sha2::{Digest, Sha256};
 
     let mut response = status(
-        long(VIDEO_PATIENCE)?
+        long(server, VIDEO_PATIENCE)?
             .get(format!("{server}/render/inbox/{id}/video"))
             .header("X-Render-Worker", crate::bot::worker(name))
             .bearer_auth(token)
@@ -1047,6 +1230,7 @@ pub fn inbox_video(server: &str, token: &str, name: &str, id: u64, into: &std::p
             .map_err(|e| Refused::Network(e.to_string()))?,
     )?;
     let total = response.content_length().unwrap_or(0);
+    if total > crate::net::VIDEO_LIMIT { return Err(Refused::Said("too large".to_owned())); }
     let expected = response.headers().get("x-content-sha256").and_then(|value| value.to_str().ok()).unwrap_or("").to_owned();
     if let Some(folder) = into.parent() {
         std::fs::create_dir_all(folder).map_err(|e| Refused::Network(e.to_string()))?;
@@ -1062,6 +1246,9 @@ pub fn inbox_video(server: &str, token: &str, name: &str, id: u64, into: &std::p
             let count = response.read(&mut bytes).map_err(|e| Refused::Network(e.to_string()))?;
             if count == 0 {
                 break;
+            }
+            if written + count as u64 > crate::net::VIDEO_LIMIT {
+                return Err(Refused::Said("too large".to_owned()));
             }
             out.write_all(&bytes[..count]).map_err(|e| Refused::Network(e.to_string()))?;
             digest.update(&bytes[..count]);
@@ -1094,40 +1281,40 @@ pub struct Restore {
 
 pub fn inbox_restore(server: &str, token: &str, name: &str, id: u64, start: bool) -> Result<Restore, Refused> {
     let request = if start {
-        long(INBOX_PATIENCE)?.post(format!("{server}/render/inbox/{id}/restore"))
+        long(server, INBOX_PATIENCE)?.post(format!("{server}/render/inbox/{id}/restore"))
     } else {
-        long(INBOX_PATIENCE)?.get(format!("{server}/render/inbox/{id}/restore"))
+        long(server, INBOX_PATIENCE)?.get(format!("{server}/render/inbox/{id}/restore"))
     };
     let response = request.header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(response)?).map_err(Refused::Network)
 }
 
 pub fn replays_state(server: &str, token: &str, name: &str) -> Result<crate::mixed::State, Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .get(format!("{server}/render/me/replays"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(response)?).map_err(Refused::Network)
 }
 
 pub fn replays_switch(server: &str, token: &str, name: &str, on: bool) -> Result<crate::mixed::State, Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .post(format!("{server}/render/me/replays"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .json(&serde_json::json!({ "on": on }))
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json(status(response)?).map_err(Refused::Network)
 }
 
 pub fn replay_share(server: &str, token: &str, name: &str, replay: Vec<u8>, meta: &serde_json::Value) -> Result<bool, Refused> {
-    let response = long(DONATE_PATIENCE)?
+    let response = long(server, DONATE_PATIENCE)?
         .post(format!("{server}/render/replays"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .header("X-Render-Meta", meta.to_string())
@@ -1136,33 +1323,33 @@ pub fn replay_share(server: &str, token: &str, name: &str, replay: Vec<u8>, meta
         .body(replay)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    let answer: serde_json::Value = status(response)?.json().map_err(|e| Refused::Network(e.to_string()))?;
+    let answer: serde_json::Value = crate::net::json(status(response)?).map_err(Refused::Network)?;
     Ok(answer.get("known").and_then(|known| known.as_bool()).unwrap_or(false))
 }
 
 pub fn replays_listed(server: &str, token: &str, name: &str, everyone: bool) -> Result<Vec<crate::mixed::Listed>, Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .get(format!("{server}/render/replays"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .query(&[("scope", if everyone { "all" } else { "chat" })])
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json::<crate::mixed::List>().map(|list| list.replays).map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<crate::mixed::List>(status(response)?).map(|list| list.replays).map_err(Refused::Network)
 }
 
 pub fn replay_file(server: &str, token: &str, name: &str, hash: &str) -> Result<Vec<u8>, Refused> {
-    let response = long(DONATE_PATIENCE)?
-        .get(format!("{server}/render/replays/{hash}"))
+    let response = long(server, DONATE_PATIENCE)?
+        .get(format!("{server}/render/replays/{}", crate::net::segment(hash).map_err(Refused::Said)?))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.bytes().map(|b| b.to_vec()).map_err(|e| Refused::Network(e.to_string()))
+    crate::net::body(status(response)?, crate::net::REPLAY_LIMIT).map_err(Refused::Network)
 }
 
 fn inbox_deed(server: &str, token: &str, name: &str, id: u64, what: &str, patience: Duration) -> Result<(), Refused> {
-    let response = long(patience)?
+    let response = long(server, patience)?
         .post(format!("{server}/render/inbox/{id}/{what}"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -1180,7 +1367,7 @@ pub fn inbox_seen(server: &str, token: &str, name: &str, id: u64) -> Result<(), 
 }
 
 pub fn inbox_drop(server: &str, token: &str, name: &str, id: u64) -> Result<(), Refused> {
-    let response = long(INBOX_PATIENCE)?
+    let response = long(server, INBOX_PATIENCE)?
         .delete(format!("{server}/render/inbox/{id}"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -1191,6 +1378,7 @@ pub fn inbox_drop(server: &str, token: &str, name: &str, id: u64) -> Result<(), 
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Job {
+    #[serde(deserialize_with = "read_job_id")]
     pub id: String,
     #[serde(default)]
     pub title: String,
@@ -1277,12 +1465,27 @@ pub struct FarmWorker {
     pub mine: bool,
 }
 
-fn long(timeout: Duration) -> Result<reqwest::blocking::Client, Refused> {
-    reqwest::blocking::Client::builder().timeout(timeout).user_agent(ENGINE).build().map_err(|e| Refused::Network(e.to_string()))
+fn long(server: &str, timeout: Duration) -> Result<reqwest::blocking::Client, Refused> {
+    crate::net::server(server).map_err(Refused::Said)?;
+    reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(timeout).user_agent(ENGINE).build().map_err(|e| Refused::Network(e.to_string()))
+}
+
+pub(crate) fn check_job_id(id: &str) -> Result<(), Refused> {
+    if (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+        Ok(())
+    } else {
+        Err(Refused::Said("invalid job id".into()))
+    }
+}
+
+fn read_job_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let id = <String as serde::Deserialize>::deserialize(input)?;
+    check_job_id(&id).map_err(serde::de::Error::custom)?;
+    Ok(id)
 }
 
 pub fn claim(server: &str, token: &str, name: &str, take: bool, wait: Duration) -> Result<Option<Job>, Refused> {
-    let response = long(wait + Duration::from_secs(15))?
+    let response = long(server, wait + Duration::from_secs(15))?
         .post(format!("{server}/render/claim"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -1292,15 +1495,21 @@ pub fn claim(server: &str, token: &str, name: &str, take: bool, wait: Duration) 
     if response.status().as_u16() == 204 {
         return Ok(None);
     }
-    status(response)?.json::<Job>().map(Some).map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<Job>(status(response)?).map(Some).map_err(Refused::Network)
 }
 
 pub fn job_file(server: &str, token: &str, name: &str, job: &str, what: &str, into: &std::path::Path) -> Result<u64, Refused> {
-    job_file_limited(server, token, name, job, what, into, u64::MAX)
+    job_file_limited(server, token, name, job, what, into, crate::net::REPLAY_LIMIT)
 }
 
 pub fn job_file_limited(server: &str, token: &str, name: &str, job: &str, what: &str, into: &std::path::Path, most: u64) -> Result<u64, Refused> {
-    let mut response = long(Duration::from_secs(600))?
+    check_job_id(job)?;
+    let most = match what {
+        "replay" => most.min(crate::net::REPLAY_LIMIT),
+        "skin" => most.min(crate::unzip::SKIN.packed),
+        _ => return Err(Refused::Said("invalid job file".into())),
+    };
+    let mut response = long(server, Duration::from_secs(600))?
         .get(format!("{server}/render/job/{job}/{what}"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -1316,17 +1525,12 @@ pub fn job_file_limited(server: &str, token: &str, name: &str, job: &str, what: 
     if let Some(folder) = into.parent() {
         std::fs::create_dir_all(folder).map_err(|e| Refused::Network(e.to_string()))?;
     }
-    let part = into.with_extension("part");
-    let copied = (|| {
-        let mut out = std::fs::File::create(&part).map_err(|e| Refused::Network(e.to_string()))?;
-        let written = copy_job_file(&mut response, &mut out, most).map_err(|e| Refused::Network(e.to_string()))?;
-        out.sync_all().map_err(|e| Refused::Network(e.to_string()))?;
-        drop(out);
-        std::fs::rename(&part, into).map_err(|e| Refused::Network(e.to_string()))?;
-        Ok(written)
-    })();
-    if copied.is_err() { let _ = std::fs::remove_file(&part); }
-    copied
+    let mut part = tempfile::NamedTempFile::new_in(into.parent().unwrap_or(std::path::Path::new(".")))
+        .map_err(|e| Refused::Network(e.to_string()))?;
+    let written = copy_job_file(&mut response, part.as_file_mut(), most).map_err(|e| Refused::Network(e.to_string()))?;
+    part.as_file().sync_all().map_err(|e| Refused::Network(e.to_string()))?;
+    part.persist(into).map_err(|e| Refused::Network(e.error.to_string()))?;
+    Ok(written)
 }
 
 fn copy_job_file(from: &mut impl std::io::Read, into: &mut impl std::io::Write, most: u64) -> std::io::Result<u64> {
@@ -1342,7 +1546,8 @@ fn copy_job_file(from: &mut impl std::io::Read, into: &mut impl std::io::Write, 
 }
 
 pub fn heartbeat(server: &str, token: &str, name: &str, job: &str, progress: &serde_json::Value) -> Result<bool, Refused> {
-    let response = client()?
+    check_job_id(job)?;
+    let response = authorized(server)?
         .post(format!("{server}/render/job/{job}/heartbeat"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -1365,11 +1570,12 @@ pub fn deliver(
     meta: &serde_json::Value,
     tell: impl FnMut(u64) + Send + 'static,
 ) -> Result<(), Refused> {
+    check_job_id(&job.id)?;
     let opened = std::fs::File::open(file).map_err(|e| Refused::Network(e.to_string()))?;
     let size = opened.metadata().map_err(|e| Refused::Network(e.to_string()))?.len();
     crate::telegram_video::check_size(size, job.most).map_err(Refused::Said)?;
     let body = reqwest::blocking::Body::sized(Counted { inner: opened, done: 0, tell: Box::new(tell) }, size);
-    let response = long(Duration::from_secs(1800))?
+    let response = long(server, Duration::from_secs(1800))?
         .post(format!("{server}/render/job/{}/result", job.id))
         .header("X-Render-Worker", crate::bot::worker(name))
         .header("X-Render-Meta", meta.to_string())
@@ -1387,7 +1593,8 @@ pub fn deliver(
 }
 
 pub fn give_back(server: &str, token: &str, name: &str, job: &str, reason: &str) -> Result<(), Refused> {
-    let response = client()?
+    check_job_id(job)?;
+    let response = authorized(server)?
         .post(format!("{server}/render/job/{job}/give-back"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
@@ -1398,13 +1605,13 @@ pub fn give_back(server: &str, token: &str, name: &str, job: &str, reason: &str)
 }
 
 pub fn farm(server: &str, token: &str, name: &str) -> Result<Farm, Refused> {
-    let response = client()?
+    let response = authorized(server)?
         .get(format!("{server}/render/farm"))
         .header("X-Render-Worker", crate::bot::worker(name))
         .bearer_auth(token)
         .send()
         .map_err(|e| Refused::Network(e.to_string()))?;
-    status(response)?.json::<Farm>().map_err(|e| Refused::Network(e.to_string()))
+    crate::net::json::<Farm>(status(response)?).map_err(Refused::Network)
 }
 
 pub fn pretty(code: &str) -> String {
@@ -1433,6 +1640,56 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn credentials_and_checkout_email_never_use_plain_http() {
+        let insecure = "http://example.org";
+        assert!(matches!(me(insecure, "private", "test"), Err(Refused::Said(_))));
+        assert!(long(insecure, Duration::from_secs(1)).is_err());
+        assert_eq!(checkout(insecure, "private", "test", "plan", "mail@example.org", false).unwrap_err().status, 0);
+        assert!(osu_link(insecure, "code").is_empty());
+    }
+
+    #[test]
+    fn pair_debug_output_never_contains_the_account_token() {
+        let linked = Paired::Linked { token: "credential-never-print".into(), who: "player".into() };
+        assert!(!format!("{linked:?}").contains("credential-never-print"));
+    }
+
+    #[test]
+    fn the_community_cache_keys_are_scoped_and_do_not_contain_secrets() {
+        let a = community_key("https://a.example", "sensitive", Some(1), false);
+        assert_ne!(a, community_key("https://a.example", "other", Some(1), false));
+        assert_ne!(a, community_key("https://b.example", "sensitive", Some(1), false));
+        assert_ne!(a, community_key("https://a.example", "sensitive", None, false));
+        assert!(!format!("{a:?}").contains("sensitive"));
+    }
+
+    #[test]
+    fn logout_clears_the_feed_and_a_late_response_cannot_restore_it() {
+        let mut cache = CommunityCache::default();
+        let key = community_key("https://a.example", "old", None, false);
+        let started = cache.generation;
+        let entry = Some(("etag".into(), Arc::new(Default::default())));
+        cache.remember(started, key, entry.clone());
+        assert_eq!(cache.values.len(), 1);
+        cache.forget();
+        assert!(cache.values.is_empty());
+        cache.remember(started, key, entry);
+        assert!(cache.values.is_empty());
+    }
+
+    #[test]
+    fn invalid_job_identifiers_are_rejected_on_the_wire_and_before_any_request() {
+        for id in ["", ".", "..", "../", "/abs", "a/b", "a\\b", "C:\\", "a?b", "é", "a\n", &"a".repeat(65)] {
+            let job = serde_json::json!({"id": id, "beatmap_md5": "a", "settings": {"width": 640, "height": 360, "fps": 30}});
+            assert!(serde_json::from_value::<Job>(job).is_err(), "{id:?}");
+            assert!(matches!(heartbeat("", "", "", id, &serde_json::Value::Null), Err(Refused::Said(reason)) if reason == "invalid job id"));
+            assert!(matches!(give_back("", "", "", id, ""), Err(Refused::Said(reason)) if reason == "invalid job id"));
+            assert!(matches!(job_file("", "", "", id, "replay", std::path::Path::new("")), Err(Refused::Said(reason)) if reason == "invalid job id"));
+        }
+        for id in ["A", "A8_9-ef", &"z".repeat(64)] { check_job_id(id).unwrap(); }
+    }
 
     #[test]
     fn a_job_brings_the_maps_top_and_an_older_job_brings_none() {
@@ -1495,6 +1752,28 @@ mod tests {
             }
         });
         (address, count)
+    }
+
+    #[test]
+    fn authorized_requests_stop_at_redirects_for_both_clients() {
+        const REDIRECT: &str = "HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (server, asked) = serve(vec![REDIRECT, REDIRECT]);
+        assert_eq!(chats(&server, "token", "device"), Err(Refused::Said("307".into())));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(matches!(inbox_thumb(&server, "token", "device", 1), Err(Refused::Said(code)) if code == "307"));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn an_oversized_chunked_replay_is_never_published() {
+        let (server, _) = serve(vec!["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n"]);
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("play.osr");
+        std::fs::write(&file, b"previous").unwrap();
+        let why = job_file_limited(&server, "token", "device", "123", "replay", &file, 5).unwrap_err();
+        assert!(why.to_string().contains("too large"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]

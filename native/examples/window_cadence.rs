@@ -1,6 +1,7 @@
 //! Run with cargo run --release --example window_cadence > cadence.csv.
 //! Redraw intervals include the event loop and compositor pacing, not GPU timestamps.
 //! Add --local after -- to show the cached account and community in the window.
+//! Use --group ID with --local for a server-side pin.
 //! --details includes saved public player cards with --local. --trace writes cover
 //! delivery times to stderr. --cycle rotates profiles. --press models 80 ms
 //! between button down and release. --holders opens from a real title sheet.

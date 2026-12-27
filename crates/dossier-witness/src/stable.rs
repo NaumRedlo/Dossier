@@ -336,15 +336,18 @@ impl Recorder {
         self.current.as_ref()
     }
 
-    fn continues(take: &Take, memory: &dyn Memory, score: u64) -> bool {
+    fn continues(take: &Take, memory: &dyn Memory, score: u64) -> Option<bool> {
         let Some(last) = take.frames.len().checked_sub(1) else {
-            return true;
+            return Some(true);
         };
-        let Some((items, _)) = memory.pointer(score + 0x34).and_then(|list| memory.list(list)) else {
-            return false;
-        };
-        let held = memory.pointer(items + 4 * last as u64).and_then(|at| memory.array::<16>(at + 4));
-        held.is_some_and(|raw| i32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) == take.frames[last].time && f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) == take.frames[last].x)
+        let (items, _) = memory.pointer(score + 0x34).and_then(|list| memory.list(list))?;
+        let raw = memory
+            .pointer(items + 4 * last as u64)
+            .and_then(|at| memory.array::<16>(at + 4))?;
+        Some(
+            i32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) == take.frames[last].time
+                && f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) == take.frames[last].x,
+        )
     }
 
     fn refresh(take: &mut Take, memory: &dyn Memory, score: u64, live: Option<&Anchors>) {
@@ -375,7 +378,14 @@ impl Recorder {
             Some(Mode::Play) => {
                 let score = score_at(memory, anchors)?;
                 let count = frame_count(memory, score)?;
-                let restarted = self.current.as_ref().is_some_and(|take| count < take.frames.len() || !Recorder::continues(take, memory, score));
+                let restarted = match self.current.as_ref() {
+                    Some(take) if count < take.frames.len() => true,
+                    Some(take) => match Recorder::continues(take, memory, score) {
+                        Some(same) => !same,
+                        None => return None,
+                    },
+                    None => false,
+                };
                 let finished = if restarted { self.current.take() } else { None };
                 if self.current.is_none() {
                     self.current = Some(Take { score, map: seen.map.clone()?, play: Play::default(), frames: Vec::new(), life: Vec::new(), passed: false, failed: false, watched: seen.watching });

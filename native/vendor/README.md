@@ -2,8 +2,8 @@
 
 ## iced_wgpu 0.14.0
 
-The renderer of iced 0.14, patched for canvas geometry (meshes) and
-hardware-only headless rendering. It replaces the crates.io copy through `[patch.crates-io]` in
+The renderer of iced 0.14, patched for canvas geometry (meshes), image
+storage and hardware-only headless rendering. It replaces the crates.io copy through `[patch.crates-io]` in
 `native/Cargo.toml`. The upstream licence is in `iced_wgpu/LICENSE`.
 
 ### Why
@@ -20,8 +20,8 @@ empty one takes 8 (frames measured with readback at 1440×900 at 2×).
 
 ### What changed
 
-Only `src/lib.rs` (`render_meshes`, and the mesh branch of `render`),
-`src/triangle.rs` and `src/triangle/msaa.rs`.
+The mesh changes live in `src/lib.rs` (`render_meshes` and the mesh branch of
+`render`), `src/triangle.rs` and `src/triangle/msaa.rs`.
 
 - Before the frame's pass, each layer's meshes get their footprint: the
   snapped clip rectangles of its meshes, overlapping ones merged into one.
@@ -41,15 +41,33 @@ Overlapping layers are in different groups, so nothing is ever copied twice
 and nothing leaks from one layer into another's pixels. A screen needs 2 to 4
 groups, and the same screens cost 8 to 10 ms where they cost 17 to 25.
 
+### Image storage
+
+- `src/image/cache.rs` measures raw RGBA handles from the dimensions and
+  pixel count. Measuring an offscreen row no longer makes the raster cache
+  retain its pixel buffer. Decoding still happens for encoded images.
+- Worker uploads use an atlas sized to the image. Keep the width and height
+  separate through allocation, texture copies and UV coordinates in
+  `src/image/atlas.rs`, `src/image/atlas/` and `src/image/mod.rs`. The shared
+  atlas remains square. Images larger than the atlas limit use square
+  layers and the existing fragmentation path.
+- `src/image/raster.rs` checks for expired entries after 12 rendered frames
+  without an insertion. Active allocations and entries used since the previous
+  sweep survive. This requires no extra redraws while the app is idle.
+
 ### Checked
 
-- All 48 `main-*` states, drawn with `ICED_TEST_BACKEND=wgpu` before and
-  after, are byte for byte the same.
+- The original mesh comparison covered 48 `main-*` states drawn with
+  `ICED_TEST_BACKEND=wgpu` and found identical pixels before and after grouping.
 - `tests/layers.rs` stacks nine layers, canvases and translucent quads, in a
   fixed order and requires the canvases to land where quads of the same order
   land. It fails with the grouping broken (a pixel 34 off), and now runs only on hardware `wgpu`. Run it after touching this crate.
+- The same test target checks release of offscreen pixel buffers, invalid
+  dimensions and all four corners of wide, tall and fragmented images.
+  `tests/renderer_memory.rs` covers the MSAA retention policy.
 
 ### Upgrading iced
 
-Port the three files to the new `iced_wgpu`, or delete `vendor/` and the
-`[patch]` section if upstream groups mesh layers itself.
+Check the mesh, image, retention and hardware adapter changes separately
+when porting to a new `iced_wgpu`. Run both test targets on the updated
+renderer and compare a memory walk with the previous build.

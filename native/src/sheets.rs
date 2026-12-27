@@ -18,7 +18,6 @@ const RULE: f32 = 40.0;
 const ROW_MOD: f32 = 16.0;
 const TURNING: f32 = 16.0;
 const MAPPER_FACE: f32 = 20.0;
-const HOVERED: Color = theme::workspace::HOVER;
 const PICKED: Color = Color::from_rgb(0.137, 0.106, 0.075);
 const OWN: Color = Color::from_rgb(0.702, 0.227, 0.227);
 const SOFT_INK: Color = Color::from_rgb(0.886, 0.804, 0.792);
@@ -40,13 +39,14 @@ fn tinted(colour: Color, a: f32) -> Color {
 }
 
 fn blend(over: Color, a: f32) -> Color {
-    let base = theme::SLAB_SOLID;
+    let base = theme::palette().slab_solid;
     Color { r: base.r + (over.r - base.r) * a, g: base.g + (over.g - base.g) * a, b: base.b + (over.b - base.b) * a, a: ui::fade() }
 }
 
 fn well(k: f32, radius: f32) -> container::Style {
+    let panel = theme::palette().panel;
     container::Style {
-        background: Some(Background::Color(Color { a: theme::workspace::PANEL.a * k, ..theme::workspace::PANEL })),
+        background: Some(Background::Color(Color { a: panel.a * k, ..panel })),
         border: crate::theme::edge(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * k), 1.0, radius),
         ..container::Style::default()
     }
@@ -78,7 +78,7 @@ pub(crate) fn board_high(rows: usize) -> f32 {
 }
 
 fn edged<'a>(rolled: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    crate::glide::brim(rolled).on(theme::SLAB_SOLID).bottom().high(EDGE).into()
+    crate::glide::brim(rolled).on(theme::palette().slab_solid).bottom().high(EDGE).into()
 }
 
 fn worth_said(w: &Words, play: &wire::Play, by_score: bool) -> String {
@@ -142,16 +142,18 @@ fn board_line<'a>(ground: &Ground<'a>, said: &'a wire::BoardRow, by_score: bool,
     .spacing(12)
     .align_y(iced::Center);
     let you = said.you;
+    let p = theme::palette();
+    let own_edge = Color { a: k, ..theme::mix_color(OWN, Color::from_rgb8(34, 144, 145), theme::winter_t()) };
     button(container(line).height(LINE).center_y(LINE).padding([0, 12]))
         .padding(0)
         .width(Length::Fill)
         .style(move |_, status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let fill = if chosen { Some(Color { a: k, ..PICKED }) } else { lit.then_some(Color { a: HOVERED.a * k, ..HOVERED }) };
+            let fill = if chosen { Some(Color { a: k, ..PICKED }) } else { lit.then_some(Color { a: p.hover.a * k, ..p.hover }) };
             button::Style {
                 background: fill.map(Background::Color),
-                text_color: INK,
-                border: Border { color: if you { Color { a: k, ..theme::mix_color(OWN, Color::from_rgb8(34, 144, 145), theme::winter_t()) } } else { Color::TRANSPARENT }, width: if you { 1.5 } else { 0.0 }, radius: 9.0.into() },
+                text_color: p.ink,
+                border: Border { color: if you { own_edge } else { Color::TRANSPARENT }, width: if you { 1.5 } else { 0.0 }, radius: 9.0.into() },
                 shadow: Shadow::default(),
                 snap: true,
             }
@@ -166,18 +168,19 @@ fn board_table<'a>(ground: &Ground<'a>, board: &'a wire::MapBoard, chosen: i64) 
         lines = lines.push(board_line(ground, said, board.by_score(), said.who == chosen));
     }
     let table = scrollable(lines).direction(ui::hidden_bar()).height(board_high(board.rows.len())).width(Length::Fill);
-    crate::glide::brim(table).on(theme::SLAB_SOLID).bottom().high(LINE / 3.0).into()
+    crate::glide::brim(table).on(theme::palette().slab_solid).bottom().high(LINE / 3.0).into()
 }
 
 fn cover_back<'a>(ground: &Ground<'a>, scored: &Scored) -> Element<'a, Message> {
     let k = ui::fade();
+    let p = theme::palette();
     let top = iced::border::Radius { top_left: 15.0, top_right: 15.0, bottom_right: 0.0, bottom_left: 0.0 };
     let under = container(Space::new().width(Length::Fill).height(HEAD - ui::PICTURE_SAFE)).style(move |_| container::Style {
-        background: Some(Background::Color(Color { a: k, ..Color::from_rgb(0.065, 0.058, 0.062) })),
+        background: Some(Background::Color(Color { a: k, ..p.tip_fill })),
         border: Border { radius: top, ..Border::default() },
         ..container::Style::default()
     });
-    let into_body = COVER_FADE.iter().fold(iced::gradient::Linear::new(Radians(std::f32::consts::PI)), |shade, (at, a)| shade.add_stop(*at, Color { a: a * k, ..theme::SLAB_SOLID }));
+    let into_body = COVER_FADE.iter().fold(iced::gradient::Linear::new(Radians(std::f32::consts::PI)), |shade, (at, a)| shade.add_stop(*at, Color { a: a * k, ..p.slab_solid }));
     match scored.map.sharp_cover().and_then(|url| ground.pictures.get(&screen::wide(&url))) {
         Some(handle) => {
             let shown = scored.map.sharp_cover().map_or(1.0, |url| ground.picture_shown(&screen::wide(&url)));
@@ -340,7 +343,7 @@ pub(crate) fn score<'a>(ground: &Ground<'a>, scored: &'a Scored) -> Element<'a, 
         body = body.push(container(ui::primary(w.t("score-open-map"), Some(Message::Open(format!("https://osu.ppy.sh/b/{beatmap}"))))).padding(Padding::ZERO.top(6.0)));
     }
     let rolled = scrollable(container(body).padding(Padding { top: 0.0, right: SIDE, bottom: 22.0, left: SIDE })).direction(ui::hidden_bar()).height(Length::Shrink);
-    let rolled = crate::glide::brim(rolled).on(theme::SLAB_SOLID).high(EDGE);
+    let rolled = crate::glide::brim(rolled).on(theme::palette().slab_solid).high(EDGE);
     container(column![top, rolled]).width(Length::Fill).into()
 }
 
@@ -461,7 +464,7 @@ pub(crate) fn title<'a>(ground: &Ground<'a>, code: &str, who: Option<i64>) -> El
     let share = server as f32 / everyone as f32;
 
     let emblem = stack![
-        Canvas::new(Dial { share, colour: tinted(tint, 1.0), track: blend(tint, 0.3), disc: Color { a: k, ..theme::SLAB_SOLID }, band: 6.0 }).width(RING).height(RING),
+        Canvas::new(Dial { share, colour: tinted(tint, 1.0), track: blend(tint, 0.3), disc: Color { a: k, ..theme::palette().slab_solid }, band: 6.0 }).width(RING).height(RING),
         container(glyph(Icon::Trophy, 48.0, tint)).width(RING).height(RING).center(RING),
     ];
     let left = column![

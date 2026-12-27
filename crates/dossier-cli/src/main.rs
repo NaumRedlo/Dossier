@@ -870,7 +870,7 @@ impl Options {
         if written == 0 {
             return pack;
         }
-        let pack = pack.with_beatmap(&dir);
+        let pack = pack.with_beatmap_using(&dir, Path::new(&self.ffmpeg));
         eprintln!(
             "dossier: {} sound(s) from the map itself",
             pack.from_beatmap()
@@ -882,7 +882,7 @@ impl Options {
         let Some(folder) = &self.game_sounds else {
             return pack;
         };
-        let pack = pack.with_game_sounds(folder);
+        let pack = pack.with_game_sounds_through(folder, Path::new(&self.ffmpeg));
         if pack.from_game() == 0 {
             eprintln!(
                 "dossier: no `{{set}}-hit{{sound}}.wav` under {} — osu!'s own sounds are not in play",

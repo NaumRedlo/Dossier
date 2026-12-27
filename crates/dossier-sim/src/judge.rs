@@ -363,10 +363,10 @@ fn accrue(state: &mut ScoreState, event: &Event, missed_slider_breaks_combo: boo
     }
     if event.part.counts_for_accuracy() {
         match event.result {
-            Judgement::Great => state.counts.count_300 += 1,
-            Judgement::Ok => state.counts.count_100 += 1,
-            Judgement::Meh => state.counts.count_50 += 1,
-            Judgement::Miss => state.counts.count_miss += 1,
+            Judgement::Great => state.counts.count_300 = state.counts.count_300.saturating_add(1),
+            Judgement::Ok => state.counts.count_100 = state.counts.count_100.saturating_add(1),
+            Judgement::Meh => state.counts.count_50 = state.counts.count_50.saturating_add(1),
+            Judgement::Miss => state.counts.count_miss = state.counts.count_miss.saturating_add(1),
         }
     }
 }
@@ -1400,7 +1400,11 @@ fn track_slider(
             let mut t = object.start_ms.ceil();
             while t <= until {
                 v.push(t);
-                t += 1.0;
+                let next = t + 1.0;
+                if next <= t {
+                    break;
+                }
+                t = next;
             }
         }
         v
@@ -1570,8 +1574,15 @@ fn spinner_sweep(
     end_ms: f64,
     spin: Spin,
 ) -> (f64, Vec<f64>) {
-    let (turns, _, crossings) = spinner_sweep_signed(cursor, start_ms, end_ms, spin);
-    (turns, crossings)
+    if spin.spun_out && !spin.smoothed {
+        let (turns, _, crossings) = spun_out_sweep(start_ms, end_ms);
+        return (turns, crossings);
+    }
+    if spin.smoothed {
+        smoothed_sweep(cursor, start_ms, end_ms, spin)
+    } else {
+        counted_sweep(cursor, start_ms, end_ms, spin)
+    }
 }
 
 const SPUN_OUT_RADIANS_PER_MS: f64 = 0.03;
@@ -1691,6 +1702,9 @@ fn smoothed_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) 
         waits.push(gap);
         while stepped + 1.0 < at {
             let to = stepped + 1.0;
+            if to <= stepped {
+                break;
+            }
             update(to, &mut velocity, observed, &mut turned, &mut stepped);
         }
 
@@ -1734,6 +1748,9 @@ fn smoothed_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) 
     }
     while stepped + 1.0 < end_ms {
         let to = stepped + 1.0;
+        if to <= stepped {
+            break;
+        }
         update(to, &mut velocity, observed, &mut turned, &mut stepped);
     }
     let ended = frames[frames.partition_point(|frame| frame.time_ms as f64 <= end_ms)..]
@@ -1762,25 +1779,10 @@ fn spun_out_sweep(start_ms: f64, end_ms: f64) -> (f64, f64, Vec<f64>) {
     (halves, swept / TAU, turns)
 }
 
-fn spinner_sweep_signed(
-    cursor: &CursorTrack,
-    start_ms: f64,
-    end_ms: f64,
-    spin: Spin,
-) -> (f64, f64, Vec<f64>) {
-    if spin.spun_out && !spin.smoothed {
-        return spun_out_sweep(start_ms, end_ms);
-    }
-    let facing = raw_facing(cursor, start_ms, end_ms);
-    let (turned, crossings) = if spin.smoothed {
-        smoothed_sweep(cursor, start_ms, end_ms, spin)
-    } else {
-        counted_sweep(cursor, start_ms, end_ms, spin)
-    };
-    (turned, facing, crossings)
-}
-
 fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -> (f64, Vec<f64>) {
+    if !start_ms.is_finite() || !end_ms.is_finite() || end_ms <= start_ms {
+        return (0.0, Vec::new());
+    }
     // lazer applies the true gameplay rate to each angular delta before
     // accumulating full rotations, including custom DT/NC and HT/DC rates.
     let rate = if spin.rate.is_finite() && spin.rate > 0.0 { spin.rate } else { 1.0 };
@@ -1794,10 +1796,12 @@ fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -
     let mut crossings = Vec::new();
     let mut was_at = start_ms;
 
-    for sample in cursor.frames() {
+    let frames = cursor.frames();
+    let first = frames.partition_point(|frame| (frame.time_ms as f64) < start_ms);
+    for sample in &frames[first..] {
         let at = sample.time_ms as f64;
-        if at < start_ms || at > end_ms {
-            continue;
+        if at > end_ms {
+            break;
         }
         let (dx, dy) = (f64::from(sample.x) - centre.x, f64::from(sample.y) - centre.y);
         if !dx.is_finite() || !dy.is_finite() || dx.hypot(dy) < 1e-9 {
@@ -1845,7 +1849,11 @@ fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -
                 0.0
             };
             crossings.push(was_at + (at - was_at) * share);
-            crossed += 1.0;
+            let next = crossed + 1.0;
+            if next <= crossed {
+                break;
+            }
+            crossed = next;
         }
         was_at = at;
     }
@@ -1853,17 +1861,25 @@ fn counted_sweep(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -
 }
 
 pub fn spinner_facing(cursor: &CursorTrack, start_ms: f64, end_ms: f64, spin: Spin) -> f64 {
-    spinner_sweep_signed(cursor, start_ms, end_ms, spin).1
+    if spin.spun_out && !spin.smoothed {
+        return spun_out_sweep(start_ms, end_ms).1;
+    }
+    raw_facing(cursor, start_ms, end_ms)
 }
 
 fn raw_facing(cursor: &CursorTrack, start_ms: f64, end_ms: f64) -> f64 {
+    if !start_ms.is_finite() || !end_ms.is_finite() || end_ms <= start_ms {
+        return 0.0;
+    }
     let centre = Point::CENTRE;
     let mut facing = 0.0;
     let mut previous: Option<f64> = None;
-    for sample in cursor.frames() {
+    let frames = cursor.frames();
+    let first = frames.partition_point(|frame| (frame.time_ms as f64) < start_ms);
+    for sample in &frames[first..] {
         let at = sample.time_ms as f64;
-        if at < start_ms || at > end_ms {
-            continue;
+        if at > end_ms {
+            break;
         }
         let (dx, dy) = (f64::from(sample.x) - centre.x, f64::from(sample.y) - centre.y);
         if !dx.is_finite() || !dy.is_finite() || dx.hypot(dy) < 1e-9 {

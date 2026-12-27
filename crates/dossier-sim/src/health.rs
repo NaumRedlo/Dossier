@@ -126,7 +126,11 @@ pub fn calibrate(
     breaks: &[(f64, f64)],
     format_version: u32,
 ) -> Rates {
-    let hp = difficulty.hp_drain;
+    let hp = if difficulty.hp_drain.is_finite() {
+        difficulty.hp_drain.clamp(0.0, 10.0)
+    } else {
+        5.0
+    };
     let objects = &timeline.objects;
     let Some(first) = objects.first() else {
         return Rates {
@@ -188,7 +192,7 @@ pub fn calibrate(
                     for _ in 0..slides {
                         meter.increase(rates.normal * HP_SLIDER_REPEAT);
                     }
-                    for _ in 0..object.tick_times().len() {
+                    for _ in 0..object.tick_count() {
                         meter.increase(rates.normal * HP_SLIDER_TICK);
                     }
                 }
@@ -242,11 +246,24 @@ pub fn calibrate(
             }
         }
 
-        if !failed {
+        if !failed
+            || !rates.passive_drain.is_finite()
+            || !rates.normal.is_finite()
+            || !rates.combo_end.is_finite()
+        {
             break;
         }
     }
 
+    if !rates.passive_drain.is_finite() {
+        rates.passive_drain = 0.0;
+    }
+    if !rates.normal.is_finite() {
+        rates.normal = 1.0;
+    }
+    if !rates.combo_end.is_finite() {
+        rates.combo_end = 1.0;
+    }
     rates
 }
 

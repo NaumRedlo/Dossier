@@ -100,7 +100,7 @@ impl Cache {
         use crate::image::raster::Memory;
 
         if !self.raster.cache.contains(handle) {
-            self.raster.cache.insert(handle, Memory::load(handle));
+            let _ = self.raster.cache.insert(handle, Memory::load(handle));
         }
 
         match self.raster.cache.get_mut(handle).unwrap() {
@@ -141,7 +141,7 @@ impl Cache {
                     )
                 };
 
-                self.raster.cache.insert(
+                let old = self.raster.cache.insert(
                     handle,
                     Memory::Device {
                         entry,
@@ -149,6 +149,7 @@ impl Cache {
                         allocation: Some(allocation.downgrade()),
                     },
                 );
+                self.release(old);
 
                 Ok(allocation)
             }
@@ -180,6 +181,18 @@ impl Cache {
         handle: &core::image::Handle,
     ) -> Option<Size<u32>> {
         self.receive();
+
+        // Layout can measure hundreds of off-screen rows. Their raw handles
+        // already contain the dimensions. Avoid keeping a second owner of
+        // every pixel buffer until the next rendering cache sweep.
+        if let core::image::Handle::Rgba { width, height, pixels, .. } = handle {
+            let area = u64::from(*width) * u64::from(*height);
+            return Some(if area <= (pixels.len() / 4) as u64 {
+                Size::new(*width, *height)
+            } else {
+                Size::new(1, 1) // Memory::Error dimensions
+            });
+        }
 
         let image = load_image(
             &mut self.raster.cache,
@@ -307,6 +320,21 @@ impl Cache {
     }
 
     #[cfg(feature = "image")]
+    fn release(&mut self, memory: Option<crate::image::raster::Memory>) {
+        if let Some(crate::image::raster::Memory::Device {
+            entry, bind_group, ..
+        }) = memory
+        {
+            if let Some(bind_group) = bind_group {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.worker.drop(bind_group);
+            } else {
+                self.atlas.remove(&entry);
+            }
+        }
+    }
+
+    #[cfg(feature = "image")]
     fn receive(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         while let Ok(work) = self.worker.try_recv() {
@@ -337,7 +365,7 @@ impl Cache {
                         None
                     };
 
-                    self.raster.cache.insert(
+                    let old = self.raster.cache.insert(
                         &handle,
                         Memory::Device {
                             entry,
@@ -345,6 +373,7 @@ impl Cache {
                             allocation,
                         },
                     );
+                    self.release(old);
                 }
                 worker::Work::Error { handle, error } => {
                     let callbacks = self.raster.pending.remove(&handle.id());
@@ -355,7 +384,9 @@ impl Cache {
                         }
                     }
 
-                    self.raster.cache.insert(&handle, Memory::Error(error));
+                    let old =
+                        self.raster.cache.insert(&handle, Memory::Error(error));
+                    self.release(old);
                 }
             }
         }
@@ -393,10 +424,10 @@ fn load_image<'a>(
     if !cache.contains(handle) {
         if cfg!(target_arch = "wasm32") {
             // TODO: Concurrent support for Wasm
-            cache.insert(handle, Memory::load(handle));
+            let _ = cache.insert(handle, Memory::load(handle));
         } else if let core::image::Handle::Rgba { .. } = handle {
             // Load RGBA handles synchronously, since it's very cheap
-            cache.insert(handle, Memory::load(handle));
+            let _ = cache.insert(handle, Memory::load(handle));
         } else if !pending.contains_key(&handle.id()) {
             let _ = pending.insert(handle.id(), Vec::from_iter(callback));
 
@@ -551,6 +582,7 @@ mod worker {
                                 let _ = self
                                     .output
                                     .send(Work::Error { handle, error });
+                                self.shell.invalidate_layout();
                             }
                         }
                     }
@@ -584,6 +616,15 @@ mod worker {
             rgba: Bytes,
             callback: fn(&Shell),
         ) {
+            if width == 0 || height == 0 {
+                let _ = self.output.send(Work::Error {
+                    handle,
+                    error: image::Error::Unsupported,
+                });
+                callback(&self.shell);
+                return;
+            }
+
             let mut encoder = self.device.create_command_encoder(
                 &wgpu::CommandEncoderDescriptor {
                     label: Some("raster image upload"),
@@ -594,7 +635,7 @@ mod worker {
                 &self.device,
                 self.backend,
                 self.texture_layout.clone(),
-                width.max(height),
+                crate::core::Size::new(width, height),
             );
 
             let Some(entry) = atlas.upload(
@@ -605,6 +646,11 @@ mod worker {
                 height,
                 &rgba,
             ) else {
+                let _ = self.output.send(Work::Error {
+                    handle,
+                    error: image::Error::OutOfMemory,
+                });
+                callback(&self.shell);
                 return;
             };
 

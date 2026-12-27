@@ -314,6 +314,23 @@ impl Backdrop {
     }
 }
 
+pub const POOL_CATEGORIES: [&str; 4] = ["tournament", "practice", "pack", "other"];
+pub const TAG_PRESETS: [&str; 8] = [
+    "streams",
+    "aim",
+    "speed",
+    "tech",
+    "reading",
+    "stamina",
+    "alt",
+    "farm",
+];
+pub const MAX_POOL_TAGS: usize = 5;
+
+fn default_visibility() -> String {
+    "public".to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Saved {
     pub id: String,
@@ -325,6 +342,14 @@ pub struct Saved {
     pub publisher: String,
     #[serde(default)]
     pub collected: bool,
+    #[serde(default = "default_visibility")]
+    pub visibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_at: Option<String>,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -473,12 +498,28 @@ pub fn load_all(dir: &Path) -> Vec<Pool> {
 }
 
 pub fn save(dir: &Path, pool: &Pool) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    static SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let _guard = SAVE_LOCK
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::fs::create_dir_all(dir).map_err(|why| format!("{}: {why}", dir.display()))?;
     let text = serde_json::to_string_pretty(pool).map_err(|why| why.to_string())?;
     let target = file_in(dir, &pool.id);
-    let staging = dir.join(format!("{}.pool.part", pool.id));
-    std::fs::write(&staging, text).map_err(|why| format!("{}: {why}", staging.display()))?;
-    std::fs::rename(&staging, &target).map_err(|why| format!("{}: {why}", target.display()))
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let staging = dir.join(format!("{}.pool.{}.{}.part", pool.id, std::process::id(), seq));
+    let res = std::fs::write(&staging, text)
+        .map_err(|why| format!("{}: {why}", staging.display()))
+        .and_then(|_| std::fs::rename(&staging, &target).map_err(|why| format!("{}: {why}", target.display())));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    res
 }
 
 pub const SENT_WIDE: u32 = 960;
@@ -799,7 +840,7 @@ mod tests {
     fn suggestion_scan_measures_local_maps_and_honours_exclusion_and_cancellation() {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/dossier-assay/corpus/maps/5114204.osu");
         let hash = library::md5_hex(&std::fs::read(&file).unwrap());
-        let songs = HashMap::from([(hash.clone(), Map { set_id: None, file, artist: "A".into(), title: "B".into(), version: "C".into(), background: None })]);
+        let songs = HashMap::from([(hash.clone(), Map { set_id: None, mode: 0, file, artist: "A".into(), title: "B".into(), version: "C".into(), background: None })]);
         let stop = AtomicBool::new(false);
         let found = suggest(&songs, Mod::Nm, 5.0, &HashSet::new(), &stop);
         assert_eq!(found.len(), 1);
@@ -946,5 +987,37 @@ mod tests {
         assert_eq!(percents.iter().sum::<u32>(), 100);
         let double = measure_text(&corpus(), Mod::Dt).unwrap();
         assert!(double.speed > measured.speed, "speed grows with DT");
+    }
+
+    #[test]
+    fn concurrent_pool_saves_never_corrupt_or_leave_part_files() {
+        let dir = std::env::temp_dir().join(format!("dossier-pool-concurrent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = Pool::new(Frame::Duel, "Start", 1);
+        std::thread::scope(|scope| {
+            for i in 0..12 {
+                let mut pool = base.clone();
+                pool.name = format!("Pool {i}");
+                pool.changed_at = i as i64;
+                let dir = dir.clone();
+                scope.spawn(move || {
+                    for j in 0..8 {
+                        pool.name = format!("Pool {i}-{j}");
+                        save(&dir, &pool).unwrap();
+                    }
+                });
+            }
+        });
+        let loaded = load_all(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, base.id);
+        let parts = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "part"))
+            .count();
+        assert_eq!(parts, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

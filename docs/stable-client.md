@@ -1,14 +1,6 @@
 # Reading osu!stable itself
 
-> [`stable-fidelity.md`](stable-fidelity.md) opens by saying stable is closed
-> source and that what it does has to come from reimplementations. That is still
-> true of its *rules* — the judgement, the windows, the note lock. It is not
-> true of everything. The client ships its own pictures and sounds in the clear,
-> and obfuscation cannot rename what the game looks up by name at runtime. This
-> document is what came out of reading b20231023.3 on those two fronts.
->
-> The tool is [`tools/stable.py`](../tools/stable.py) and needs nothing
-> installed.
+> **Forensic archive:** Asset and `skin.ini` vocabulary findings extracted from osu!stable `b20231023.3` via [`tools/stable.py`](../tools/stable.py) (zero external dependencies). Unlike gameplay judgement rules (see [stable-fidelity.md](stable-fidelity.md)), the client's bundled pictures, sounds and runtime-resolved skin keys survive obfuscation.
 
 ## What the client is made of
 

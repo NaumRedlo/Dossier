@@ -1,214 +1,105 @@
-# Debt register and audit findings
+# Technical debt register and audit findings
 
-Kept since 6 November 2026. Everything left unfinished on purpose and everything
-the audit found is written here. Every entry has a price, what happens if it is
-not paid off, and the release by which it should be. An entry is closed by the
-commit that pays it off and is then removed from this file.
+Maintained since 6 November 2026. Records deliberate tradeoffs, audit findings, their cost, the consequence of leaving them open, and target payoff releases. Entries are removed in the commit that closes them.
 
-Severity: **high**: players or their data can be harmed; **medium**: work or
-checks break; **low**: an inconvenience or a future cost.
+Severity scale:
+
+- **high:** players or their data can be harmed.
+- **medium:** development, releases or checks break.
+- **low:** ongoing friction or future maintenance cost.
 
 ## Security
 
-### S6. Updates are checked only against a hash from the same release (low)
+### S6. Release update signing keys not yet enabled in Actions (low)
 
-The updater checks the archive against `SHA256SUMS` from the same release. That
-protects from a broken download, not from a hijacked GitHub account.
+Code and workflow support for Ed25519 manifest signing (`SHA256SUMS.sig`) are implemented in `native/src/updates/verification.rs` and `.github/workflows/release.yml` (see [update-signing.md](update-signing.md)), but signing stays inactive until the key pair is configured. Without it, the updater checks archives only against `SHA256SUMS` from the same release, protecting against corrupt downloads rather than a compromised GitHub account.
 
-Fix: sign `SHA256SUMS` with a key whose public half is built into the app (for
-example minisign). The key is kept outside GitHub.
+- **Remaining work:** Generate an offline Ed25519 key pair and configure `DOSSIER_UPDATE_PUBLIC_KEY_HEX` and `DOSSIER_UPDATE_SIGNING_KEY` in repository Actions settings before shipping.
+- **Pay off:** 0.100.0.
 
-Pay off: 0.100.0.
+### S8. Device token stored in plain text (low)
 
-### S8. The device token is stored in plain text (low)
+Stored in `settings.json` with mode `0600` on macOS/Linux and default profile ACLs on Windows. Copying the profile directory exposes the token.
 
-`settings.json` with mode 0600 on macOS and Linux, with the profile's default
-rights on Windows. A copy of the profile folder carries the token away.
+- **Fix:** Store in the OS keychain (Keychain, Credential Manager, Secret Service).
+- **Cost:** One additional dependency plus a settings migration.
+- **Pay off:** Not before 0.100.0 (owner's decision).
 
-Fix: the system keychain (Keychain, Credential Manager, Secret Service).
-Price: one more dependency and a settings migration.
+### Accepted risk: Witness memory reading
 
-Pay off: not before 0.100.0, by the owner's decision.
-
-### Accepted risk: Witness reading game memory
-
-osu! support did not approve reading memory. The owner accepted this risk on
-23 October 2026; Witness is turned on only by a switch. It is written here so
-the question is not reopened.
+osu! support did not approve memory reading. On 23 October 2026 the owner formally accepted this risk; Witness remains opt-in behind an explicit switch. Recorded here so the decision is not revisited without new context.
 
 ## Process
 
-### P2. A shipped version was rebuilt under the same number (medium)
+### P2. Release number reuse (medium)
 
-On 6 November 0.97.8 was rebuilt with a fix. Whoever has the old 0.97.8 is not
-offered the new one by the auto update.
+On 6 November 2026, `0.97.8` was rebuilt in place with a fix, leaving users on the first `0.97.8` build without an auto-update prompt.
 
-Rule: any fix after a release gets a new number.
+- **Standing rule:** Every post-release fix gets a new version number.
 
-### P6. Goldens drift while no GPU runner checks them (medium)
+### P6. Golden frames drift without an automated GPU runner (medium)
 
-The GPU job in CI runs only by hand, so nobody compared main-screen frames with
-their goldens from 30 October to 7 November, and 261 of them drifted with
-accepted visual work. On 7 November every new frame was looked at and the
-goldens replaced.
+The CI GPU job runs only on manual dispatch. Between 30 October and 7 November 2026, 261 main-screen goldens drifted alongside accepted UI work before being reviewed and updated by hand.
 
-Rule until a runner is connected: before a release, run
-`cargo test --manifest-path native/Cargo.toml --test golden` locally on the GPU
-and review what it reports.
+- **Standing rule until a runner is attached:** Run `cargo test --manifest-path native/Cargo.toml --test golden` locally on a hardware GPU and visually inspect every diff before cutting a release.
+- **Pay off:** Connect a self-hosted GPU runner (not before 0.100.0).
 
-Pay off: a self-hosted GPU runner, not before 0.100.0.
+### P5. Memory footprint and cache budgets (medium, mostly paid off)
 
-### P5. Cache limits were chosen without a measurement (medium)
+Unmeasured cache caps added on 5 November 2026 broke avatars and covers in testing. Regression tests now guarantee that visible pictures survive a full Community cache and that the frame cache handles repeated draws within a frame and more reels than its slot count.
 
-Limiting the caches on 5 November broke avatars and covers, and testers found
-it. Tests now hold both caches: a picture still on screen survives a full
-Community picture cache, and the frame cache draws one frame shown twice in a
-frame and more reels than it keeps.
+#### 20-minute soak baseline (10 November 2026)
 
-Measured on 10 November 2026 with `dossier --soak <minutes> --open`: the
-application walks the feed, people, the other sections, replays and videos by
-itself and prints what every cache holds, while the process's footprint is
-sampled from outside. Twenty minutes, seven rounds, a signed-in account with 43
-people, 138 friends, 600 replays and 16 videos on an Apple Silicon Mac at
-1960×1440:
+Measured with `dossier --soak <minutes> --open` (7 rounds across feed, people, replays and videos; signed-in account with 43 people, 138 friends, 600 replays, 16 videos; Apple Silicon Mac at 1960x1440):
 
-| | Median | Lowest | Highest | 15 s after launch |
-|---|---|---|---|---|
+| Build | Median | Min | Max | 15 s after launch |
+| --- | ---: | ---: | ---: | ---: |
 | Before | 1553 MB | 1252 MB | 2017 MB | 1023 MB |
 | After | 1123 MB | 946 MB | 1615 MB | 741 MB |
 
-What the measurement found and what was done:
+A 1-hour run (20 rounds) showed no leak: 10-minute interval medians after warmup were 984, 946, 935, 937 and 932 MB (final sample 936 MB; initial 10 minutes excluded due to concurrent test runs queueing up to 1414 MB).
 
-- The Community picture cache held 298 MB against its 128 MB limit. Every
-  picture the catalogue names (512 map cards, 181 covers of people) was
-  fetched at launch and counted as on screen, so the limit could evict
-  nothing. Now only faces and the first rows of the feed are fetched ahead; a
-  screen that draws a picture it does not have asks for it, and a picture is
-  held while a screen drew it in the last 10 seconds. The cache stays at its
-  128 MB. The limit itself is kept: the heaviest screen, *People*, draws 123 MB
-  at once.
-- The HUD's wide face (M PLUS, for CJK titles) took 98 MB as soon as the live
-  scene started, because the rasteriser builds every glyph on loading. It is
-  now parsed on the first character the other faces lack.
-- The balance desk kept a 768×432 cover for every row, 109 MB for 84 maps.
-  Rows now keep 256×144 covers (12 MB), and the open map gets a sharp one, of
-  which the last 8 are held.
+Fixes landed from this measurement:
 
-Attributed on 13 November 2026 by logging every buffer and texture the
-renderer creates in the Metal layer of wgpu, and by sampling `footprint -v`
-twice a second. An idle main screen with the library open and the live scene
-playing, 980×720 points at 2×, holds about 520 MB:
+- **Community picture cache (298 MB -> 128 MB):** Stopped prefetching all 512 map cards and 181 user covers at startup; only avatars and initial feed rows prefetch now, and drawn pictures stay pinned for 10 s. The 128 MB cap stays because the heaviest screen (*People*) draws 123 MB at once.
+- **Lazy CJK HUD font (saved 98 MB at startup):** M PLUS now parses on first missing glyph instead of eagerly rasterising on live-scene start.
+- **Balance desk thumbnails (109 MB -> 12 MB):** Row covers shrunk from 768x432 to 256x144; only the last 8 opened detail covers stay high-res.
+- **Idle redraw elimination (13 November 2026):** Removed four redundant background timers (rest-screen check now fires once at 2 minutes; library scan runs on a background thread and notifies only on signature change; map fetch backs off from 3 s to 60 s when idle; presence heartbeat pauses while `/render/events` is connected; rank-tile wave capped at 30 Hz when alone). Result without library: 340 MB at 2 FPS -> 166 MB at 1 frame per 30 s.
+- **Unfocused pause (13 November 2026):** After 5 s without focus, live scene, rest screen and animated Community elements ease into pause (active replay player and watched duels keep running). Measured behind Finder: 121 FPS -> 6 frames in 70 s, footprint dropped from 710 MB to 317 MB as Metal returned its driver pool.
+- **List windowing (30 November 2026):** *People* tracks scroll offset (`people_window`) and renders only visible rows plus one-screen overscan with top/bottom spacers. *Feed* (`chronicle::by_day`) collapses off-screen spacers, skips unmeasured rows past 2.5 viewports, removes duplicate top-fade builds, and caps cover pinning to `FEED_PAGE`.
 
-| Part | Size | What it is |
-|---|---|---|
-| Metal driver pool | 164 MB | 41 blocks of 4 MB the driver keeps while a program draws |
-| Antialiasing targets | 56 MB | one 4× attachment (45 MB) and its resolve target (11 MB), 14 MB per megapixel of window |
-| Drawables | 44 MB | the window's own surfaces |
-| Image atlas and frames | about 70 MB | one 2048×2048 layer is 16 MB; the live scene's frames |
-| Heap | about 170 MB | thumbnails 62 MB, skin sprites 22 MB, banners 15 MB, rasterised fonts 15 MB, the interface 14 MB |
+#### Metal memory attribution (13 November 2026)
 
-The driver pool is not the engine's. A forty-line Metal program that clears a
-window twice a second gets 24 such blocks (96 MB), and 41 (164 MB) once it also
-copies into a buffer, which the renderer does every frame to upload vertices.
-The graphics process of a Chromium application held 44 when it was looked
-at, WebKit's 24. The driver returns the blocks about a second after the last
-frame. All the buffers and textures the renderer creates itself add up to
-80 MB. An empty window on the same engine is 52 MB while it draws nothing and
-228 MB while it redraws.
+Idle main screen with library open and live scene active (980x720 pt at 2x, `footprint -v`, ~520 MB total):
 
-So the cost of the pool is the cost of drawing a frame nobody needs, and the
-application drew them: the engine redraws the window after every message, and
-four timers sent one whether or not anything changed. What was done:
+| Component | Size | Source |
+| --- | ---: | --- |
+| Metal driver pool | 164 MB | 41 x 4 MB blocks held by the driver during active drawing (released ~1 s after last frame; a minimal 40-line Metal app takes 96–164 MB) |
+| MSAA targets | 56 MB | One 4x attachment (45 MB) + resolve target (11 MB), ~14 MB/MP |
+| Window drawables | 44 MB | Swapchain surfaces |
+| Image atlas and frames | ~70 MB | 2048x2048 atlas layers (16 MB each) + live scene frames |
+| Heap | ~170 MB | Thumbnails 62 MB, skin sprites 22 MB, banners 15 MB, fonts 15 MB, UI 14 MB |
 
-- The check for the rest screen came every second; it now comes once, when the
-  two minutes are over.
-- The folders were read for changes on a timer that woke the interface every
-  4 seconds and again with the answer. A thread reads them now and speaks only
-  when the signature changes.
-- The search for maps to fetch came every 3 seconds; it comes once a minute
-  after it found nothing, and at the old pace again with a new library.
-- The presence mark came every 5 seconds; it stops while the event socket is
-  connected, since the socket marks presence itself.
-- The tide on the rank tile, a wave of five and six seconds, asked for every
-  frame of the display. Alone on the screen it asks for 30 a second.
+Note: An earlier reading claiming 200 MB of freed allocator memory was an artefact of `MallocStackLogging`; `malloc_zone_pressure_relief` returns 0 KB.
 
-With no library the idle application went from 340 MB and two frames a second
-to 166 MB and one frame in thirty seconds. With a library and the live scene
-off it went from 124 frames a second to 31; the pool stays, because the tile
-still moves. With the live scene on nothing changes: the scene is drawn at
-the display's pace by design.
+#### Remaining P5 tradeoffs
 
-Since 13 November a window left without focus for five seconds stops
-drawing: the live scene and the rest screen ease into a pause the way a hand
-pauses them, the tile's tide and the moving pictures of the Community stand
-still, the next replay is not flipped to and the rest screen does not begin.
-Coming back picks everything up where it stood. A replay opened in the player
-keeps playing, and so does a duel being watched. Measured with the window
-behind Finder: 121 frames a second become 6 frames in 70 seconds, the driver's
-blocks are returned, and the footprint in one run went from 710 MB to 317 MB.
-
-An earlier reading that the allocator kept 200 MB of freed memory was wrong:
-`malloc_zone_pressure_relief` returns 0 KB, and the heap is live data. It came
-from a run under `MallocStackLogging`, which inflates the empty regions.
-
-Left:
-
-- ~~The feed and *People* draw every row they have~~ — Done (30 November 2026):
-  *People* now tracks its scroll offset (`community-people`) and renders only
-  the visible row window plus one-screen overscan (`people_window`), keeping
-  exact total height with top/bottom spacers so off-screen covers are neither
-  drawn nor fetched. *Feed* (`chronicle::by_day`) collapses consecutive
-  off-screen spacers, skips far-below unmeasured rows past 2.5 viewports, drops
-  the duplicate row build in the top fade, and caps `kept_pictures.community`
-  cover pinning to one page (`FEED_PAGE`).
-- 68 MB of the pool come from the per-frame copy into buffers. Writing
-  vertices through mapped buffers instead would need the vendored renderer
-  rewritten around `MAPPABLE_PRIMARY_BUFFERS`; not worth it for one system.
-- Antialiasing at 2× instead of 4× halves its attachment: 45 MB at this
-  window, 133 MB at 3840×2160. It changes how canvas shapes look and needs an
-  eye.
-- Windows and Linux were not measured: there is no such machine here. The
-  timers are the same code on every system; the driver pool is Metal's.
-
-The hour-long run of the same script on the build of 10 November (20 rounds) shows no
-growth: the median of each ten minutes after the first is 984, 946, 935, 937
-and 932 MB, and the last sample is 936 MB. The first ten minutes are left out
-because unit and golden tests ran on the same machine then and the starved
-application queued up to 1414 MB. Every cache the run prints stays within its
-limit; the picture cache passes its 128 MB only for the 10 seconds a screen
-just left is still held.
-
-Pay off: 0.98.3.
+- 68 MB of the Metal driver pool comes from per-frame vertex buffer copies; switching to `MAPPABLE_PRIMARY_BUFFERS` would require rewriting vendored `iced_wgpu` for a single OS.
+- Dropping MSAA from 4x to 2x saves ~45 MB at 980x720@2x (~133 MB at 4K) but changes canvas edge quality and needs visual sign-off.
+- Windows and Linux footprints have not been measured directly (the timer fixes are cross-platform; the driver pool behaviour is macOS Metal-specific).
 
 ## Code
 
-### C1. Big screen files (low, growing)
+### C1. Large screen modules (low, slowly improving)
 
-`main_screen.rs` 8111 lines (13 November 2026; its picture loading moved to
-`main_screen/pictures.rs` on the 10th), `ui.rs` 6364, `desk_screen.rs` 4100,
-`gallery.rs` 2715, `pools_screen.rs` 2100. Every change in them touches other
-screens, and parallel changes collide.
+Current sizes of the largest UI files: `main_screen.rs` (9,553 lines; picture loading moved to `main_screen/pictures.rs`), `ui.rs` (6,092), `pools_screen.rs` (3,580 plus submodules), `desk_screen.rs` (2,798; partially split into `desk_screen/` submodules), `gallery.rs` (2,635). Wide edits in these files increase merge conflicts across screens.
 
-Fix: move screens into modules only together with work on them and only without
-changing behaviour, in a separate commit with tests and the gallery run. No big
-one-off move: it risks everything at once.
+- **Rule:** Extract submodules incrementally alongside feature work on that screen, using separate behaviour-preserving commits verified by unit tests and the GPU gallery. Avoid risky big-bang reorganisations.
 
-### C3. Unmaintained iced dependencies (low)
+### C3. Unmaintained transitive iced dependencies (low)
 
-`paste`, `pin-utils`, `rustybuzz`, `ttf-parser`, `zbus_names` and `zvariant` are
-pulled in by iced and wgpu and can only be replaced by an iced update. The CI
-advisories job reports unmaintained crates only among direct dependencies
-(`unmaintained = "workspace"` in `deny.toml`), so these do not fail it, while any
-vulnerability does. We wait for a new iced; our copy of `iced_wgpu` in
-`native/vendor` has to be compared again on that update.
+`paste`, `pin-utils`, `rustybuzz`, `ttf-parser`, `zbus_names` and `zvariant` are transitive dependencies of `iced` and `wgpu`. CI (`unmaintained = "workspace"` in `deny.toml`) flags unmaintained direct dependencies only while still failing on all vulnerabilities. Upgrading `iced` requires rebasing our vendored `native/vendor/iced_wgpu` patches.
 
-### Date library maintenance (27 November 2026)
+### Date library status (27 November 2026)
 
-RustSec RUSTSEC-2026-0543 reports that all versions of `chrono` are
-unmaintained; it does not report a vulnerability or offer a patched version.
-Direct date handling in `native` has been migrated to `jiff` (`native/src/clock.rs`),
-removing `chrono` from `native/Cargo.toml` and allowing the `RUSTSEC-2026-0543`
-exception to be removed from `native/deny.toml` (`cargo deny check advisories`
-passes without it). `trash` 5.2.9 still pulls `chrono` transitively, so keep an
-eye on future `trash` releases. The `url` vulnerability RUSTSEC-2026-0592 was
-fixed by the lockfile update to 2.5.9 in 0.98.2.
+`RUSTSEC-2026-0543` marks `chrono` as unmaintained (no vulnerability or patched release). Direct date code in `native/` migrated to `jiff` (`native/src/clock.rs`), removing `chrono` from `native/Cargo.toml` and letting `cargo deny check advisories` pass without an exception. `trash` 5.2.9 still pulls `chrono` transitively; watch future `trash` updates. `RUSTSEC-2026-0592` (`url`) was resolved in 0.98.2 via lockfile update to 2.5.9.

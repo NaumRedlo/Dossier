@@ -16,11 +16,11 @@ Once both players have the pool, the draft starts at once. Maps can be downloade
 
 A player without history starts at 5.5★ with high uncertainty, matching the catalogue's 5–10★ range. Missing history is not taken as evidence of a difference in strength when looking for an opponent. Limits on rating closeness and on repeated rated meetings stay.
 
-The design document of the first version
+## Baseline specification (v1.0, 23 October 2026)
 
-Version 1.0 · 23 October 2026 · Owner and acceptor: the developer of Dossier
+> **Amendments since v1.0:** Sections 1 to 25 preserve the original v1.0 specification accepted by the owner. Two major scope decisions superseded earlier wording: **osu!lazer duel rooms** (see [Choosing a game client](#choosing-a-game-client) above) and **Witness integration** (see [Section 27](#27-witness-in-duels) below). Current implementation differences are tracked in [Section 26](#26-state-of-the-code-on-7-november-2026).
 
-The document defines how one-on-one osu!standard duels are implemented for Dossier users. The first version's goal: practise tournament skills, collect checkable information about pool quality and grow the generator on match results and feedback. The version includes direct challenges that do not change rating, a rated queue with Glicko-2, mandatory calibration, automatic running of official osu!stable rooms and recovery after failures.
+This document defines how one-on-one osu!standard duels are implemented for Dossier users. The first version's goal is to practise tournament skills, collect checkable data about pool quality and improve the generator from match results and feedback. It covers direct unrated challenges, a rated Glicko-2 queue, mandatory calibration, official room verification and failure recovery.
 
 Every mandatory product condition came from the owner. The specific timers, matching formulas, initial analyser thresholds and technical procedures below are design decisions made at his request. They are given in full so that the implementation does not depend on implicit guesses. Their values are to be checked in a pilot and are kept in versioned configuration. No accuracy threshold stated here claims quality already reached.
 
@@ -38,7 +38,7 @@ Glicko-2 keeps a rating r, an uncertainty RD and a volatility sigma. The skill p
 
 Dossier users with a confirmed linked osu! account take part. There are no limits by rank, experience or account age. One osu! account is one active playing identity in Dossier. A user can be in only one queue, accepted duel or running series at a time. The app must stay connected to the server throughout a duel.
 
-Only osu!standard, official multiplayer and the stable client are supported. lazer results do not count. Metadata available through the API and the client's install check are used to check compatibility, but the client's claim about its version is not proof. If the sources cannot reliably tell the conditions apart, the mode is not considered checked until an integration test.
+Only osu!standard and official multiplayer are supported. In the original v1.0 baseline only osu!stable counted; osu!lazer room support was added later as a separate queue and challenge client (see [Choosing a game client](#choosing-a-game-client)). Metadata available through the API and the client's install check are used to verify compatibility, though a client's self-reported version is never treated as proof without an integration check.
 
 Features of the first version:
 
@@ -52,7 +52,7 @@ Features of the first version:
 - a queue for resources with a place and a wait estimate, a Telegram notice when the room opens;
 - an extra unrated TB after a finished series by mutual consent.
 
-Not included: a game server of our own, other osu! modes, lazer support in duels, appeals and investigation of suspicious results, automatic punishment for cheating, reading memory with Witness (superseded by section 27), seasons and retroactive mass changes to ratings. A technical check of a result's correctness and an administrative fix after a failure are part of the version and are not a dispute system.
+Not included in the v1.0 baseline: a game server of our own, other osu! modes, appeals and investigation of suspicious results, automatic punishment for cheating, seasons and retroactive mass changes to ratings. (Two original v1.0 exclusions were later added: osu!lazer duel support in [Choosing a game client](#choosing-a-game-client), and Witness telemetry in [Section 27](#27-witness-in-duels).) A technical check of a result's correctness and an administrative fix after a failure are part of the system and are not a dispute system.
 
 The ban on practising concerns playing maps already revealed before their counted start. It does not forbid having known a map before. The rule cannot be fully proved through the available sources; the interface states it and the system records only observable violations. Memory reading is not used to tighten control.
 
@@ -740,7 +740,7 @@ Not done:
 - No real series has been played on the server yet.
 - No M04 report: many slots have fewer than 30 hand-checked maps, and accuracy confidence intervals are not published yet (M05).
 - No test of 1000 generations over a matrix of real pairs (M10) and no restart check in every state (V07); there is a test of 1000 pools over a synthetic catalogue.
-- Duels run only on stable, and Dossier is required for the whole series; Glicko-2 and calibration are on.
+- Dossier is required for the whole series; Glicko-2 and calibration are on. Automatic Bancho room management applies to osu!stable; osu!lazer duels rely on player-created realtime rooms verified through official room links (see [Choosing a game client](#choosing-a-game-client)).
 
 ## 27 Witness in duels
 

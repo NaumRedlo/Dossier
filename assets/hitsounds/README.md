@@ -1,14 +1,10 @@
 # Hit sounds
 
-Sample folders for skins. The engine reads `{set}-hit{sound}.wav` here —
-`normal`, `soft` and `drum` crossed with `normal`, `whistle`, `finish` and
-`clap`, plus an optional `{set}-slidertick.wav`.
+Custom sample packs follow osu!'s naming convention: `{set}-hit{sound}.wav`, combining `normal`, `soft` and `drum` with `normal`, `whistle`, `finish` and `clap`, plus an optional `{set}-slidertick.wav`.
 
-Nothing is shipped here now. The one folder that was, the TickTok samples that
-came with the project's own skin, went when that skin did — the engine is
-moving to loading the skins players actually use, and a real skin carries its
-own sounds.
+No samples are bundled in this directory. Player skins supply their own hit sounds, and you can also override them from the CLI:
 
-Any folder works with `--samples <dir>`, and `--kit <name>` selects a
-synthesised pack instead. Whatever a folder lacks falls back to synthesis, so a
-partial set is fine and no set at all still renders.
+- `--samples <dir>` loads WAV samples from any folder.
+- `--kit <name>` selects a synthesised sample pack.
+
+Any sample missing from a skin or custom folder falls back to synthesis, so partial sets and empty folders still render cleanly.

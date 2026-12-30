@@ -1,5 +1,7 @@
 # osu!mania simulation foundation
 
+> **Scope note:** Architecture and judgement rules for `dossier_sim::mania::Playback`. For corpus measurements, see [mania-corpus-status.md](mania-corpus-status.md); for open osu!stable verification cases, see [mania-reference-checks.md](mania-reference-checks.md).
+
 The first increment is `dossier_sim::mania::Playback`. It accepts a native mania
 beatmap and a supported mania replay, and returns a deterministic snapshot for a
 beatmap timestamp. It is not yet routed into video export or the desktop player.

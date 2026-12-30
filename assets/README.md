@@ -1,61 +1,44 @@
-# assets
+# Assets
 
-What the engine reads off disk rather than out of a skin.
+Files that the renderer and desktop app load from disk or embed at build time, separate from player skins.
 
 ## `fonts/`
 
-Four faces, every one of them under the SIL Open Font License 1.1, every one
-with its licence text beside it. They are a **chain rather than a choice**: the
-engine asks each in turn for the character it is about to draw and takes the
-first that has it.
+Every font in this folder is licensed under the SIL Open Font License 1.1, with its licence file stored next to the font.
 
-| | |
-|---|---|
-| `VarelaRound-Regular.ttf` | first, and most of what a HUD says — the score, the accuracy, the combo, the counters, mod acronyms, a player's name when it is Latin |
-| `Commissioner-Regular.ttf` | Cyrillic, which Varela Round does not carry at all |
-| `MPLUSRounded1c-Regular.ttf` | kana and 4,954 kanji, which is a great many osu! titles |
-| `JetBrainsMono-Bold.ttf` | last, for a sign none of the three has, so one missing character does not take the line down to nothing |
+### Renderer HUD fallback chain
 
-`dossier-produce` looks for them beside the program, in `assets/fonts` beside
-it, and in the checkout, so a render started from either finds them with
-nothing configured. `--font <path>` puts a different face at the front of that
-chain, and `$DOSSIER_FONT` does the same for a whole machine — **it wins over
-the search**, which is worth knowing, because a stale one set months ago will
-quietly draw every render in a face nobody chose.
+The replay renderer treats its four HUD faces as a fallback chain rather than a single font choice. For each character it draws, it checks the fonts in order and picks the first one that contains the glyph:
 
-Without any font the play still draws — the numbers simply do not.
+| Font file | Role in the chain |
+| --- | --- |
+| `VarelaRound-Regular.ttf` | Primary face for HUD numbers (score, accuracy, combo, counters), mod acronyms and Latin player names |
+| `Commissioner-Regular.ttf` | Cyrillic characters (absent from Varela Round) |
+| `MPLUSRounded1c-Regular.ttf` | Kana and 4,954 kanji for Japanese titles |
+| `JetBrainsMono-Bold.ttf` | Final fallback so a single missing glyph does not drop the whole line |
 
-`JetBrainsMono-ExtraBold.ttf` is baked into the binary rather than read, because
-it letters the mod badges and a badge with no lettering on it is not a badge.
-`IBMPlexMono-Regular.ttf` is the application's monospace face, and
-`Commissioner-SemiBold.ttf` the weight its headings and buttons are set in; the
-application in `native/` bakes them in from here along with Commissioner,
-IBM Plex Mono Bold and M PLUS. JetBrains Mono remains in the HUD fallback and
-the render engine's mod badges, with its own licence beside it.
+`dossier-produce` searches for these fonts beside the binary, in `assets/fonts` next to the binary, and in the source checkout. If no fonts are found, the play still renders, but HUD text is omitted.
 
-### What was here before
+Font override nuances:
 
-Until 2026-09-09 the HUD was set in **Torus Notched**, osu!'s own face:
-© 2018 Paulo Goode, all rights reserved. It was never ours to relicense or to
-put in a release, which is exactly what the release workflow had been doing.
+- `--font <path>` prepends a custom face to the front of the chain for a single command.
+- `$DOSSIER_FONT` prepends a custom face globally and **takes precedence over automatic discovery**. Check this environment variable first if renders unexpectedly use another font.
 
-Until 2026-09-10 it was **Huninn**, which is properly licensed and was replaced
-for fit rather than for paperwork. **Proxima Soft** was tried for an afternoon
-in the application and taken out again: it is a retail font, and a public
-repository that ships its binaries is the wrong place for one.
+### Embedded fonts
 
-The rule the three of them add up to: **if the licence does not permit
-redistribution, it does not belong in a repository that publishes its own
-builds** — however good it looks.
+Several faces in `assets/fonts/` are compiled directly into the binaries via `include_bytes!`:
 
-## `mods/`
+- `JetBrainsMono-ExtraBold.ttf` is embedded in `crates/dossier-render` for procedural mod badges.
+- `Commissioner-Regular.ttf`, `Commissioner-SemiBold.ttf`, `IBMPlexMono-Regular.ttf`, `IBMPlexMono-Bold.ttf`, `MPLUSRounded1c-Regular.ttf` and `Nunito-ExtraBold.ttf` are embedded in `native/` for desktop UI text, monospaced values and difficulty pills.
 
-The badges the renderer draws for a play's mods, and the SVG they are made
-from. See the README there: they are other people's drawings and it names every
-author.
+### Licensing rule
+
+Only fonts whose licence explicitly permits redistribution belong in this repository. Non-redistributable fonts (such as Torus Notched or retail faces like Proxima Soft) must never be committed or shipped in releases.
+
+## Mod icons and UI marks
+
+Desktop UI mod icons, OS marks and player glyphs live under `native/assets/` (`native/assets/mods/`, [marks](../native/assets/marks/README.md) and [player](../native/assets/player/README.md)). The replay renderer draws its mod badges directly using `JetBrainsMono-ExtraBold.ttf`.
 
 ## `hitsounds/`
 
-Empty, and documented rather than filled: see the README there. A skin carries
-its own samples, `--samples <dir>` names a folder, and `--kit <name>` synthesises
-a set instead.
+Intentionally empty; see [hitsounds/README.md](hitsounds/README.md) for the expected sample filenames and synthesis fallbacks.

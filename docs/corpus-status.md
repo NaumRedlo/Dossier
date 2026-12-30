@@ -1,4 +1,6 @@
-# Render corpus status — 2026-10-11
+# Render corpus status (osu!standard)
+
+Tracking log for osu!standard replay judgement checks against `tools/corpus.tsv` (191 available legacy replays, last updated 12 October 2026: **181/191 exact**, hit-count error 20, 186/187 scores within 0.5%) and the expanded server replay corpus (7 November 2026: 7,678 replays).
 
 ## Reproducing the check
 
@@ -64,7 +66,7 @@ rejected instead of weakening comparisons.
 4. Build PP and difficulty-graph validation on the established timing and
    difficulty pipeline after these foundations are measured.
 
-## Lazer slider corrections — 2026-10-11
+## Lazer slider corrections (2026-10-11)
 
 The first follow-up improved exact hit-count/combo matches from 178 to 180 of
 191, without per-replay regressions against the unchanged baseline. Hit-count
@@ -100,7 +102,7 @@ The original 13-case audit is six stable and seven lazer recordings. Following
 these fixes, six stable and five lazer recordings still disagree. None has been
 relabelled as exact or removed from the expectation file to make the check pass.
 
-## Follow-up investigation — overlapping lazer notes
+## Follow-up investigation: overlapping lazer notes
 
 The accepted result remains **180/191**, count error **22**. The following
 experiments were rejected and are **not present in the simulator**:
@@ -140,7 +142,7 @@ of extra breaks. Candidate boundaries are explicitly conditional. Neither the
 maximum-combo difference nor aggregate 300 counts can prove how many breaks
 occurred or uniquely identify the responsible objects.
 
-## Short slider-head lifetime — accepted follow-up
+## Short slider-head lifetime (accepted follow-up)
 
 The accepted result is now **181/191**, with total hit-count error **20**, no
 skipped measurements, and no per-replay regressions against the unchanged
@@ -200,7 +202,7 @@ The full corpus remains 181/191, count error 20, with zero regressions against
 the unchanged baseline. These cases fix a verified rule discrepancy but do not
 resolve any of the ten remaining recorded hit-count/combo mismatches.
 
-## Nested-judgement ordering audit — 2026-10-12
+## Nested-judgement ordering audit (2026-10-12)
 
 The accepted simulator remains at 181/191. Three additional experiments were
 run against all 191 available replays and reverted:
@@ -224,7 +226,7 @@ then misses the head at 56933 ms (combo 0). This is a concrete ordering suspect,
 not proof that moving that one event is a complete fix. Baseline expectations
 were not changed.
 
-## ScoreV2 spinner normalization — 2026-10-12
+## ScoreV2 spinner normalization (2026-10-12)
 
 Fixed an independent total-score error: stable ScoreV2 included spinner point
 and bonus events in the maximum combo-score denominator, while correctly
@@ -244,7 +246,7 @@ absent replays). This is a verified scoring correction, not a resolution of the
 ten remaining judgement discrepancies. Uika's Bug replay has no spinners, so
 its ScoreV2 residual requires a separate investigation.
 
-## Stable ScoreV2 slider verdict timing — 2026-10-12
+## Stable ScoreV2 slider verdict timing (2026-10-12)
 
 Stable ScoreV2's slider grade combines head accuracy with the collected pieces.
 It was nevertheless emitted at the head press, prematurely showing the result
@@ -263,7 +265,7 @@ before the paths diverge; the head still adds combo immediately and the final
 grades differ correctly. The existing 275 CLI/simulation tests and the added
 regression test passed.
 
-## Server corpus — 2026-11-07
+## Server corpus (2026-11-07)
 
 The bot's server kept every replay sent to it: donated, shared for video and
 uploaded by players. Copied on 7 November 2026, they give 7,678 replays not in

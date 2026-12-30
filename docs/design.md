@@ -1,10 +1,6 @@
-# The application's design
+# The application's design (historical archive)
 
-Written 2026-09-15, before the first line of the native application, so that
-the code reads its decisions from here rather than inventing them screen by
-screen. The web application in `app/` was drawn the other way round — one
-screen at a time, each with its own idea of a colour — and that is the reason
-it is being replaced.
+> **Archive notice:** Written on 2026-09-15 before the first line of the native application, replacing the older web app in `app/`. It is kept as a historical record of the original design direction and decisions. For the active UI contract, tokens, shared components and GPU golden workflow, see [DESIGN.md](../DESIGN.md).
 
 ## The reference
 

@@ -1,99 +1,54 @@
-# Plates through tosu
+# Plates through tosu (alternative overlay plan)
 
-Witness Overlay draws its plates in windows of its own over the game. On
-17 October 2026 a tester showed that this cannot work in one mode: with
-osu! stable in full screen without compatibility mode, NVIDIA's OpenGL driver
-sends the game straight to the display and no window over it is seen (see
-`witness-hud.md`). Dossier does not load anything into the game. tosu does:
-it is a separate, open program that many players already run, and its in-game
-overlay shows ordinary web pages ("counters") inside the game in every mode.
-So the plates can be a tosu counter, which the player adds to tosu's in-game
-overlay themselves.
+Why this exists: Witness Overlay draws external topmost windows over osu!. Testing on 17 October 2026 confirmed that in **osu!stable fullscreen without Compatibility Mode** on NVIDIA GPUs, the OpenGL driver scans out directly to the display and hides all external windows (see [witness-hud.md](witness-hud.md)).
 
-What follows was read from tosu's source at commit `a4da331` (7 October 2026),
-licensed LGPL-3.0. Dossier takes no code from it and only talks to it over the
-network, so the licence asks nothing of Dossier.
+Because Dossier does not inject DLLs into osu!, players who want plates in OpenGL fullscreen can instead run a Dossier counter inside [tosu](https://github.com/tosuapp/tosu), an open-source memory reader with an opt-in in-game overlay.
 
-## What tosu is
+Technical notes below were verified against `tosu` commit `a4da331` (7 October 2026, LGPL-3.0). Dossier copies no `tosu` code and communicates only over localhost HTTP/WebSocket, so LGPL imposes no obligations on Dossier.
 
-One program (`tosu.exe`) reads the memory of osu! stable or lazer and serves
-what it reads on `http://127.0.0.1:24050` (`SERVER_IP`, `SERVER_PORT` in
-`tosu.env`). Its dashboard lists counters and their settings.
+## How tosu works
 
-- `/websocket/v2` streams the whole state about every 150 ms (`POLL_RATE`).
-- `/websocket/v2/precise` streams key presses and the hit errors every 10 ms
-  (`PRECISE_DATA_POLL_RATE`).
-- `/json/v2` answers the same state once.
-- `/files/beatmap/background`, `/files/beatmap/file` and the like give the
-  current map's files.
+`tosu.exe` reads osu!stable or osu!lazer memory and serves state on `http://127.0.0.1:24050` (configured via `SERVER_IP` and `SERVER_PORT` in `tosu.env`):
 
-## What the plates need, and where it is in `/websocket/v2`
+- `/websocket/v2`: full state every ~150 ms (`POLL_RATE`).
+- `/websocket/v2/precise`: key presses and hit errors every ~10 ms (`PRECISE_DATA_POLL_RATE`).
+- `/json/v2`: one-shot state snapshot.
+- `/files/beatmap/background`, `/files/beatmap/file`: current beatmap files.
 
-| Plate needs | Field |
-|---|---|
-| Which screen the game shows | `state` (`number`, `name`) |
-| Whether the game window is in front, paused | `game.focused`, `game.paused` |
-| PP so far and PP without misses | `play.pp.current`, `play.pp.fc` |
-| Unstable rate | `play.unstableRate`; raw errors in `play.hitErrorArray` |
-| The game's own hit error meter: kind and size | `settings.scoreMeter.type`, `settings.scoreMeter.size` |
-| A break | `beatmap.isBreak` |
-| The map, for the pool and the chat places | `beatmap.checksum`, `beatmap.id`, `beatmap.set` |
-| A pass or a fail | `play.failed`, `resultsScreen` |
-| The player | `profile`, `play.playerName` |
-| Ruleset and client | `play.mode`, `client` (stable or lazer) |
+### Field mapping (`/websocket/v2`)
 
-What tosu does not know is Dossier's: the pool the map is in, its stars as
-Dossier counts them, the places in the chat, the day's summary, the player's
-record on the map and the outcome of a kept replay. `dossier_hud::context::Packet`
-already carries the first four for `tools/overlay-host` (`Card` and `Day`);
-Dossier does not fill the day yet, and the record and the outcome have no
-field yet.
+| Plate requirement | tosu field |
+| --- | --- |
+| Current screen | `state` (`number`, `name`) |
+| Window focus and pause | `game.focused`, `game.paused` |
+| Live PP and FC PP | `play.pp.current`, `play.pp.fc` |
+| Unstable rate and hit errors | `play.unstableRate`, `play.hitErrorArray` |
+| Hit error meter style and scale | `settings.scoreMeter.type`, `settings.scoreMeter.size` |
+| Break state | `beatmap.isBreak` |
+| Beatmap identity (pool/chat lookup) | `beatmap.checksum`, `beatmap.id`, `beatmap.set` |
+| Pass or fail | `play.failed`, `resultsScreen` |
+| Player identity | `profile`, `play.playerName` |
+| Ruleset and client | `play.mode`, `client` (`stable` or `lazer`) |
 
-## What a counter is
+Dossier-only data that tosu does not know: pool membership, Dossier star ratings, chat leaderboard ranks, daily summaries, local map record and saved-replay outcomes. `dossier_hud::context::Packet` already covers the first four (`Card` and `Day`; daily summaries, records and outcomes are not populated yet).
 
-A counter is a folder under tosu's `static` folder (`STATIC_FOLDER_PATH`,
-`./static` beside `tosu.exe` on Windows) holding at least `index.html`. tosu
-serves it at `http://127.0.0.1:24050/<folder>/`. An optional `metadata.txt`
-names it (`Name`, `Version`, `Author`, `Usecase: ingame`, `Resolution:
-<width> x <height>`, `CompatibleWith: tosu`), and an optional `settings.json`
-describes settings the player can change in the dashboard.
+## Counter format and tosu's in-game overlay
 
-## The in-game overlay
+- A counter is a directory under tosu's `static` folder (`STATIC_FOLDER_PATH`, default `./static` beside `tosu.exe`) containing `index.html`, served at `http://127.0.0.1:24050/<folder>/`.
+- Optional `metadata.txt` declares `Name`, `Version`, `Author`, `Usecase: ingame`, `Resolution: <w> x <h>` and `CompatibleWith: tosu`; optional `settings.json` exposes dashboard controls.
+- tosu's in-game overlay is opt-in (`ENABLE_INGAME_OVERLAY=true` in `tosu.env`), built with Electron + `asdf-overlay` (OpenGL for stable/lazer, D3D9 for stable Compatibility Mode, D3D11 for lazer). Players open its editor with `Ctrl+Shift+Space` (`INGAME_OVERLAY_KEYBIND`) and position counters per profile.
 
-It is off by default and turned on with `ENABLE_INGAME_OVERLAY=true` in
-`tosu.env`. It is an Electron program that draws through asdf-overlay
-(OpenGL for stable and lazer, Direct3D 9 for stable's compatibility mode,
-Direct3D 11 for lazer). The player opens its editor in the game with
-`Ctrl+Shift+Space` (`INGAME_OVERLAY_KEYBIND`), picks counters from the local
-list, and places and scales each one. It keeps that layout in its own
-settings, by profile.
+## Implementation plan
 
-## The plan
+1. **Local context endpoint in Dossier:** Serve `GET /tosu/context` on `127.0.0.1` returning the same packet written to `witness-context.json`, with `Access-Control-Allow-Origin: http://127.0.0.1:24050`.
+2. **Full-window counter (`dossier/index.html`):** Subscribe to `/websocket/v2`, poll Dossier's context endpoint, and draw the agreed plates (dark glass, bottom-right tile, UR above osu!'s meter, PP counter). Covers the full game canvas so the player places it once.
+3. **One-click install from Settings:** Ask for the tosu folder path, copy the counter into `static/`, and document enabling `ENABLE_INGAME_OVERLAY=true`.
+4. **Validation:** Test in CrossOver if supported, then verify on Windows + NVIDIA in OpenGL fullscreen without Compatibility Mode.
 
-1. **Dossier serves its part.** A small server in Dossier on `127.0.0.1`
-   answers `GET /tosu/context` with the same packet it writes to
-   `witness-context.json` today, and lets tosu's origin read it
-   (`Access-Control-Allow-Origin: http://127.0.0.1:24050`).
-2. **The counter.** `dossier/index.html` with its script and styles: it listens
-   to `/websocket/v2`, asks Dossier for the context, and draws the plates agreed
-   on the canvas (dark glass, the common tile in the bottom-right corner, the
-   unstable rate above the game's meter, PP instead of misses). It covers the
-   whole game window, so the player adds it once and stretches it over the
-   screen.
-3. **Putting it in place.** In its settings Dossier asks where tosu lives and
-   copies the counter into its `static` folder, and says how to turn the
-   in-game overlay on.
-4. **Trying it.** In the CrossOver bottle with stable first, then a tester on
-   Windows with NVIDIA in full screen without compatibility mode.
+Witness Core remains responsible for saving every play's replay to Dossier's journal, which tosu does not do.
 
-Witness keeps its other work: keeping a replay of every play in the journal,
-which tosu does not do.
+## Open questions to verify before shipping
 
-## Not known yet
-
-- Whether tosu's in-game overlay runs in the CrossOver bottle on this Mac; if
-  not, step 4 starts on Windows.
-- Whether the counter's page may read Dossier's server from inside tosu's
-  in-game browser without more than the header in step 1.
-- How the counter should tell the player that Dossier is not running: most
-  likely by showing only what tosu knows.
+- Whether tosu's in-game overlay runs inside the macOS CrossOver bottle (if not, testing starts directly on Windows).
+- Whether tosu's embedded Electron overlay allows `fetch()` to Dossier's localhost port with only the CORS header above.
+- Fallback behaviour when Dossier is closed (most likely displaying only tosu-provided live PP/UR plates).

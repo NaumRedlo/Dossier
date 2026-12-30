@@ -1,4 +1,6 @@
-# Mania corpus status — 2026-10-16
+# Mania corpus status (2026-10-16)
+
+> **Reference log:** Chronological audit of osu!mania judgement counts, maximum combo and ScoreV1 diagnostics across 204 replays. For manual verification cases in osu!stable, see [mania-reference-checks.md](mania-reference-checks.md); for playback architecture, see [mania-simulation.md](mania-simulation.md).
 
 This audits six judgement counts, maximum combo for lazer and stable maps,
 and lazer unmodified score;

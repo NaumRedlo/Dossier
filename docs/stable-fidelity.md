@@ -1,9 +1,6 @@
 # Where this engine stands against stable and lazer
 
-> The corpus holds replays from both clients and they do not judge alike. The
-> rules are split in `crates/dossier-sim/src/ruleset.rs`, one variant each,
-> with the source of every rule named where it is stated. Read that file first;
-> this document is the evidence behind it.
+> **Forensic archive:** This log preserves dated measurements and replay evidence behind osu!standard simulation rules. Start with `crates/dossier-sim/src/ruleset.rs` for the active rule definitions, and [corpus-status.md](corpus-status.md) for current corpus pass rates and reproduction commands. Historical figures below are intentionally left unmodified as evidence.
 
 osu!stable is closed source. There is no repository to read, so "what stable
 does" has to come from reimplementations that set out to match it. Two are

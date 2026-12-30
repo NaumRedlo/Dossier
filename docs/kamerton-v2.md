@@ -1,205 +1,113 @@
-# Kamerton v2: skill × mod, an extra slot
+# Kamerton v2: stacked skills, rhythm features and extra slots
 
-A plan for the next version of the slot model. The condition is unchanged: the
-architecture changes only with a measurable gain on the same OWC year splits.
-The server code lives in the `1984` repository (`services/duels`), the review in
-`native/src/desk_screen.rs`.
+Architecture notes and OWC benchmarks for Dossier's slot classifier (`1984` server code in `services/duels`, reviewer interface in `native/src/desk_screen.rs` and `native/src/desk_screen/`).
 
-## Why one label per map gets in the way
+Guiding rule: architecture changes are accepted only when they show a measurable gain on identical held-out OWC year splits.
 
-Today Kamerton is one logistic regression: map features → one of the slots.
-Training pulls the labelled slot's probability towards 1 and **every other slot
-towards 0**. That causes three problems:
+## Current status
 
-1. A slot is a combination of a **skill** and a **mod**: NM1 "Jumps" and HR1 "Aim
-   with HR" test one skill under different mods. The model learns them as
-   unrelated classes and splits an already small sample between them.
-2. A map that honestly fits two slots becomes a negative example for the second
-   one during training. The model learns to be confused.
-3. Rare slots (HR1, HD1, DT3, FM1–FM4) have almost no examples, while criterion
-   M04 asks for at least 30 checked maps per slot.
+- **Accepted architecture (`kamerton.StackedModel`):** Two-stage stacking (`skills -> slots`). Stage 1 predicts ten skills from NoMod and DT features (trained out-of-fold by mapset third); stage 2 is the slot logistic regression taking both raw features and stage-1 skill estimates.
+- **Rejected architecture (`skill x mod` product):** Dropped after benchmark regression (see [Measurement of 27 October 2026](#measurement-of-27-october-2026)).
+- **Accepted rhythm features (`features-v3`):** Only triplet share and grid-change rate enter the model; the remaining seven rhythm fractions stay stored in the analysis for future experiments without recomputing.
+- **Extra slot:** Implemented in storage, training (`SECONDARY_SHARE = 0.25`), generator fallback and catalogue display (`5 +2`).
 
-## Skills
+## Why one hard label per map was limiting
 
-A skill is what a map tests in a player regardless of the mod. Each slot splits
-into a skill and a mod; combined slots give a skill a share.
+Original Kamerton used a single multiclass logistic regression mapping beatmap features directly to one slot, pushing the chosen slot toward 1 and every other slot toward 0. Three issues followed:
 
-| Skill | What it tests | Slots (mod) |
-|---|---|---|
-| `aim` | long jumps, direction changes, arm load | NM1, DT1, HR1, HD1 (steady aim), FM1 |
-| `stream` | long even runs of notes | NM2 |
-| `alt` | runs with spacing between notes at a middle tempo | NM3, HD3 (½) |
-| `speed` | high tap density, tapping stamina | NM5, DT2 |
-| `burst` | short fast runs of 3–8 notes | DT3 |
-| `tech` | rhythm changes, sliders, unusual patterns | NM4, HD3 (½), HR3, DT4 (½), FM3 |
-| `reading` | screen density, overlaps, low AR | HD2, NM6 (½), FM2 (½) |
-| `gimmick` | unusual patterns and anti-mod | NM6 (½), DT4 (½) |
-| `precision` | small circles and exact transitions | HR2, FM2 (½) |
-| `mix` | an even mix of skills, length | TB |
+1. Slots combine a **skill** and a **mod** (for example `NM1` and `HR1` both test aim), so treating them as unrelated classes split an already small dataset.
+2. A map legitimately fitting two slots became a negative training example for its second slot.
+3. Rare slots (`HR1`, `HD1`, `DT3`, `FM1–FM3`) lacked enough examples to meet criterion M04 (at least 30 checked maps per slot).
 
-By OWC rules free mod allows HD, HR or HD+HR. FM1 counts as aim like NM1, HD1
-and HR1, FM2 as accuracy and reading like HR2 and HD2, FM3 as technique like
-NM4, HD3 and HR3. FM4 is not used.
+## Skill taxonomy and transparent signatures
 
-The skills are stricter than the slot names: `stream`, `alt`, `speed` and
-`burst` are kept apart because in pools they are different tasks, and one
-"speed" label mixed them.
+A skill describes what a map tests independently of mods. Combined slots split weight across two skills:
 
-### The skill profile: a transparent estimate before training
+| Skill | What it tests | Slots (weight) |
+| --- | --- | --- |
+| `aim` | Long jumps, sharp angle changes, arm load | `NM1`, `DT1`, `HR1`, `HD1` (steady aim), `FM1` |
+| `stream` | Long even runs of notes | `NM2` |
+| `alt` | Spaced mid-tempo runs | `NM3`, `HD3` (1/2) |
+| `speed` | High tap density and tapping stamina | `NM5`, `DT2` |
+| `burst` | Short fast runs of 3–8 notes | `DT3` |
+| `tech` | Rhythm changes, sliders, unusual patterns | `NM4`, `HD3` (1/2), `HR3`, `DT4` (1/2), `FM3` |
+| `reading` | Screen density, overlaps, low AR | `HD2`, `NM6` (1/2), `FM2` (1/2) |
+| `gimmick` | Unusual patterns and anti-mod design | `NM6` (1/2), `DT4` (1/2) |
+| `precision` | Small circles and exact cursor transitions | `HR2`, `FM2` (1/2) |
+| `mix` | Balanced mix of skills and map length | `TB` |
 
-So that the model does not start from nothing, every skill has a **signature**:
-a formula over the analyser's features with signs fixed in advance, without
-training. Features are normalised over the corpus (median and interquartile
-range, as in `Normaliser`) and the signature is mapped to 0–1. For example:
+By OWC rules, FreeMod allows `HD`, `HR` or `HD+HR` (`FM1` = aim, `FM2` = precision/reading, `FM3` = technique; `FM4` is unused). `stream`, `alt`, `speed` and `burst` stay distinct because pool slots separate those tasks.
 
-- `aim`: larger distances in radii (p90) and peak 2 s aim load, smaller stream share;
-- `stream`: stream share and runs of 16–31 and 32+;
-- `alt`: streams × spacing between notes inside runs above the usual;
-- `speed`: a short interval (median), 10 s tap load, share of loaded time;
-- `burst`: runs of 3–5 and 6–15 with a short median pause between runs;
-- `tech`: rhythm changes (p90), slider share and speed, repeats;
-- `reading`: visible objects (p90), overlaps, long approach time;
-- `precision`: effective CS and distances in radii with a small radius;
-- `mix`: length and evenness of load (share of loaded time over 30 s, no dominant skill).
+### Handcrafted skill signatures
 
-The profile serves three goals: it gives the model ready, meaningful features;
-it is shown to the reviewer ("the map is 80% aim, 40% technique"); and it is
-tested for truth: for each skill we measure how well the signature separates
-maps labelled with that skill from the rest (AUC). A signature that does not
-separate is fixed or dropped.
+Before training, each skill has a fixed-sign formula over corpus-normalised features (median and interquartile range via `Normaliser`, scaled to `0–1`):
 
-## A two-layer model
+- `aim`: p90 jump distance in object radii, peak 2 s aim load, low stream share.
+- `stream`: stream share plus runs of 16–31 and 32+ notes.
+- `alt`: stream activity combined with above-usual spacing inside runs.
+- `speed`: short median interval, 10 s tap load, share of loaded time.
+- `burst`: runs of 3–5 and 6–15 notes with short median pauses between runs.
+- `tech`: p90 rhythm changes, slider share, slider speed and repeats.
+- `reading`: p90 simultaneously visible objects, overlaps, long approach time.
+- `precision`: effective CS and distances in radii at small circle radius.
+- `mix`: map length and evenness of load over 30 s with no single dominant skill.
 
-```
-features in the mod's form ─┬─► skill layer: softmax over skills ──┐
-skill profile ──────────────┘                                      ├─► slot = skill × mod
-NF, NFHR, NFDT features, rules ─► mod layer: yes/no ───────────────┘
+Signatures serve as interpretable features for the model, readable hints for reviewers, and testable priors measured by AUC against labelled slots.
+
+## Extra slot rules
+
+- Every assignment has one main slot and at most one extra slot (stored as an ordered list so capacity can expand later without a migration).
+- Only a human reviewer sets an extra slot; Kamerton suggests one when the runner-up is close to the top choice.
+- The pool generator uses a map's extra slot only with a surcharge when the main slot's corridor lacks candidates. A beatmap never appears twice in one pool.
+- The catalogue displays extra-slot counts separately (for example `5 +2`).
+- Player feedback ("does not fit the slot") attaches to the slot the map was actually played in.
+- During training, both layers of `StackedModel` learn both targets explicitly: the extra slot receives `SECONDARY_SHARE` (`0.25`) and the main slot receives `0.75`. Adding an extra slot changes the data fingerprint and triggers retraining. In evaluation reports, `admitted.acceptable` measures the share of admitted maps landing in either their main or extra slot.
+
+## Benchmarks and architectural decisions
+
+All benchmarks hold out one OWC year at a time with zero beatmapset overlap between training and validation, passing all models through one shared decision path (`kamerton.decide`, enforcing hard `HD2` and `HR2` rules). OWC labels are original tournament slot numbers rather than verified skills, so final validation still depends on reviewer labelling.
+
+To reproduce on the server database:
+
+```sh
+python scripts/duel_corpus.py compare
 ```
 
-**The skill layer.** A softmax over skills whose input is the features **in the
-slot's mod form** (DT1 with DT, HR1 with HR) and the skill profile. It learns from
-all slots at once: `aim` gets the examples of NM1, DT1, HR1, HD1 and FM1. A combined
-slot gives a soft target (HD3: `alt` 0.5, `tech` 0.5).
+### Measurement of 27 October 2026
 
-**The mod layer.** A separate yes/no for NM, HD, HR and DT: mods do not compete,
-and a map may fit several. The hard rules stay: HD2 only at AR ≤ 8.5, HR2 only at
-CS ≥ 6 after HR, and stars in the mod's form within 5–10★. Positive examples are
-the mod the map was put under and confirmed extra slots; negative ones are only
-explicit decisions by people (removed from a slot, moved). Everything else is
-"unknown" with a small negative weight, otherwise the model would learn that
-almost any map is "not for HR".
+Corpus: 566 OWC 2021–2025 maps (`load_corpus`, files from `osu.direct`; 40 maps unavailable), `features-v2` after `reanalyse`.
 
-**The slot.** A slot's score = the skill's probability (in the slot's mod form) ×
-the mod's fitness, normalised over the allowed slots. The best combination is the
-main slot; a strong second one with another skill or mod is a candidate extra slot.
+| Metric (287 working-slot maps / 566 total) | Baseline Kamerton | Skill x mod | Skills -> slots (`StackedModel`) |
+| --- | ---: | ---: | ---: |
+| Working slots: macro-F1 | 0.803 | 0.711 | 0.802 |
+| Right slot in top 2 | 0.83 | 0.79 | 0.83 |
+| Admitted to duels | 123 (43%) | 33 (11%) | 148 (52%) |
+| Precision of admitted | 0.94 | 0.85 | 0.95 |
+| Confident admissions | 50 (17%) | 7 (2%) | 82 (29%) |
+| Precision of confident | 0.92 | 1.00 | 0.95 |
+| Refusals (out of range / non-working / low confidence) | 6 / 43 / 115 | 14 / 46 / 194 | 5 / 48 / 86 |
+| Full catalogue (566): macro-F1 over working slots | 0.654 | 0.570 | 0.664 |
+| Full catalogue (566): macro-F1 over all 21 classes | 0.393 | 0.345 | 0.397 |
 
-Both parts are logistic regressions: on ~600 maps a neural network would overfit
-and lose explainability. The explanation becomes two-part: "this is an aim map
-(distances, aim load peaks); with HR it stays aim and asks for precision".
+Note on evaluation fix: an earlier run counted out-of-range predictions as confident (88 confident at 0.93 precision for stacking) and miscomputed the 21-class row over working slots only. Reports now strictly separate catalogue classification (`macro_f1`, `macro_f1_all`) from live admission (`admitted` share, precision and refusal breakdown).
 
-## The extra slot
+Conclusions:
 
-- An assignment keeps one main slot and gets at most one extra slot. It is stored
-  as an ordered list so it can grow later without a migration.
-- Only a person sets the extra slot; Kamerton suggests one when the second
-  combination is close to the first.
-- The pool generator takes a map into its extra slot at a surcharge, that is,
-  when the main slot's corridor lacks maps. A map is never repeated in a pool.
-- The catalogue shows extra slots separately: "5 +2".
-- "Does not fit the slot" feedback refers to the slot the map was played in.
-- Training: both layers of the accepted model learn the two allowed answers
-  explicitly. In a map's target the extra slot gets `SECONDARY_SHARE` (0.25) and
-  the main slot the rest. In the skill layer this is a mix of the two slots'
-  skills; in the slot layer the extra slot becomes a class of its own, even a
-  reserve one. That is why HR1 on NM1 maps changes the model although their skill
-  is shared. The data fingerprint includes the extra slot, and adding one is a
-  reason to train again. In the report, `admitted.acceptable` is the share of
-  admitted maps that landed in their main or extra slot.
+- **Rejected (`skill x mod` product):** Estimating skills from mod-adjusted features conflated skill with mod (for instance `HR` multiplying CS by 1.3 or `DT` raising AR), OWC slot numbers do not map cleanly onto a strict skill-times-mod grid, and multiplying probabilities across 21 classes smeared confidence.
+- **Accepted (`StackedModel`, `skills -> slots`):** Matches baseline macro-F1 while producing 1.6x more confident admissions with higher precision (0.95 vs 0.92). Improved `HD2`, `HR2`, `NM1` and `HR1`; `NM3` and `DT3` dipped and became the next tuning targets.
+- **Signature AUCs against OWC labels:** `precision` 0.98, `stream` 0.85, `reading` 0.85, `mix` 0.76, `tech` 0.75, `burst` 0.75, `speed` 0.74, `aim` 0.69. `alt` (0.45) and `gimmick` (0.52) need revised formulas built from NoMod features.
 
-## Order and checks
+### Measurement of 29 October 2026 (rhythm features)
 
-1. **An honest estimate** (step 1 of the DT/FM4 plan): one decision path for the
-   check and for real assignment; a report over all classes, by skill and by mod,
-   and the second slot's share among the top two.
-2. **Load windows:** fix the false peak of the last note, raise `FEATURE_VERSION`,
-   recompute analyses from the stored `.osu` files.
-3. **The skill profile** and the signature check (AUC per skill).
-4. **The two-layer model** next to the current one, on the same splits. The report
-   compares both: macro-F1 of the working slots, precision and recall per slot,
-   rare slots, precision of confident decisions. It is published only as a shadow
-   version and only if it is not worse.
-5. **The extra slot:** storage, the reviewer's decision, the generator, the
-   catalogue, the interface.
+Corpus: 602 OWC 2021–2026 maps from allowed mirrors, leave-one-year-out cross-validation. `features-v3` extracts per-pair beat fractions (`1/2`, `1/4`, `1/3`, `1/6`, `1/8`, whole beat, other), triplet share, grid-change rate, pauses and BPM change count. Rhythm features became essential for `NM3`, which has increasingly used `1/3` alternating since 2023.
 
-The measuring corpus is built by the same `load_corpus` (OWC 2021–2025 pools from
-osu-wiki and files from allowed mirrors). OWC labels are the original slot
-numbers, not checked skills: conclusions from them are preliminary, and the
-decisive check is the reviewers' labelling.
-
-## Measurement of 27 October 2026
-
-Corpus: 566 OWC 2021–2025 maps (`load_corpus`, files from osu.direct; 40 maps were
-not found), `features-v2` after `reanalyse`. Each year is held out in turn, map
-sets never overlap with training; the three models decide through one path
-(`kamerton.decide`, with the HD2 and HR2 rules). Labels are OWC slot numbers.
-
-| Working duel slots, 287 maps | Current Kamerton | Skill × mod | Skills → slots |
-|---|---|---|---|
-| macro-F1 | 0.803 | 0.711 | 0.802 |
-| Right slot among the top two | 0.83 | 0.79 | 0.83 |
-| Would be admitted to duels | 123 (43%) | 33 (11%) | 148 (52%) |
-| Precision of the admitted | 0.94 | 0.85 | 0.95 |
-| Of them confident | 50 (17%) | 7 (2%) | 82 (29%) |
-| Precision of the confident | 0.92 | 1.00 | 0.95 |
-| Refusals: outside the trained range / not a working slot / below threshold | 6 / 43 / 115 | 14 / 46 / 194 | 5 / 48 / 86 |
-| Catalogue, 566 maps: macro-F1 over working slots | 0.654 | 0.570 | 0.664 |
-| Catalogue: macro-F1 over all 21 classes | 0.393 | 0.345 | 0.397 |
-
-The table was recomputed after review. The earlier count took a model's answer as
-confident even when the map lay outside the trained range and would never reach a
-duel (stacking had 88 confident at 0.93 precision). And the "catalogue, 21
-classes" row actually computed macro-F1 over working slots only. The report now
-separates catalogue classification (`macro_f1`, `macro_f1_all`) from real
-admission (`admitted`: share, precision, refusals by reason).
-
-**The skill × mod product is rejected.** A skill estimated in the slot's mod form
-mixes with the mod: HR2's CS is multiplied by 1.3, DT3's AR rises, and the
-features tell the mod apart rather than the skill. Besides, OWC numbering does
-not follow a "HR1 is aim with HR" scheme, and a product over 21 classes smears
-confidence.
-
-**Stacking is accepted: skills → slots** (`kamerton.StackedModel`). The first
-layer estimates ten skills from the map without mods and in its DT form (trained
-outside its own third of the sets); the second is the old slot model, getting
-these estimates along with the usual features. Slot quality is the same, and 1.6
-times more maps are assigned confidently with no loss of precision. HD2, HR2, NM1
-and HR1 got better; NM3 and DT3 got worse, which is the next thing to work on.
-
-**Skill signatures** (AUC against OWC labels): precision 0.98, streams 0.85,
-reading 0.85, mix 0.76, technique 0.75, bursts 0.75, speed 0.74, aim 0.69; alt
-0.45 and gimmick 0.52, whose formulas are wrong and will be rebuilt from the
-map's features without mods.
-
-To repeat the measurement on the server's database: `python scripts/duel_corpus.py compare`.
-
-## Rhythm, measurement of 29 October 2026
-
-Corpus: 602 OWC 2021–2026 maps from allowed mirrors, labels are OWC slot numbers,
-each year held out in turn. The `features-v3` analyser computes for each pair of
-neighbouring notes the beat fraction (1/2, 1/4, 1/3, 1/6, 1/8, a whole beat,
-other), the triplet share, how often the grid changes, pauses and the number of
-BPM changes. Without rhythm NM3 cannot be told apart since 2023: pickers put more
-and more 1/3 alternating into it.
-
-| Working slots | v2 | All rhythm features | Triplets and grid changes |
-|---|---|---|---|
+| Working slots | `features-v2` | All 9 rhythm features | Triplets + grid changes |
+| --- | ---: | ---: | ---: |
 | macro-F1 | 0.820 | 0.807 | 0.817 |
-| Would be admitted to duels, precision | 174, 0.943 | 171, 0.953 | 173, 0.954 |
-| Confident, precision | 98, 0.949 | 102, 0.971 | 103, 0.971 |
-| NM3 | 0.676 | 0.667 | 0.706 |
-| NM4 | 0.757 | 0.833 | 0.806 |
-| HD2 | 0.812 | 0.727 | 0.824 |
+| Admitted to duels (count, precision) | 174, 0.943 | 171, 0.953 | 173, 0.954 |
+| Confident (count, precision) | 98, 0.949 | 102, 0.971 | 103, 0.971 |
+| `NM3` F1 | 0.676 | 0.667 | 0.706 |
+| `NM4` F1 | 0.757 | 0.833 | 0.806 |
+| `HD2` F1 | 0.812 | 0.727 | 0.824 |
 
-All nine features at once add noise: on 600 maps HD2 and NM2 dropped. Only the
-triplet share and the grid change rate went into the model; the other shares stay
-in the analysis for later measurements without recomputing.
+Conclusion: feeding all nine rhythm features into ~600 training maps added noise and hurt `HD2` and `NM2`. Only triplet share and grid-change rate were enabled in the model; the rest stay stored in `map_analysis` for future evaluations.

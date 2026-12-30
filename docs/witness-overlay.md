@@ -1,126 +1,75 @@
 # Witness overlay foundation
 
-The foundation is `crates/dossier-overlay`: a shared telemetry protocol, a bounded
-reader, a latest-state mailbox and a rendering-host contract. The existing stable
-reader supplies it through `crates/dossier-witness/src/overlay.rs`.
+Shared telemetry protocol (`crates/dossier-overlay`), bounded stream reader, latest-state mailbox and graphics-host contract. osu!stable telemetry is produced by `crates/dossier-witness/src/overlay.rs`.
 
-This does not yet draw inside either client. No renderer hook, DLL loader, C ABI,
-lazer component or lazer telemetry reader is implemented by this change.
+Scope note: this crate defines the protocol and host interface only. In-process client rendering lives separately (see [tools/overlay-host](../tools/overlay-host/README.md) for experimental Windows `asdf-overlay` transport and [witness-hud.md](witness-hud.md) for the external `witness-overlay.exe` host).
 
-## Trying the stable source
+## Running the stable telemetry stream
 
-Build Witness for Windows as usual. Beside stable, on Windows or in its Wine
-prefix, run `witness.exe --overlay`. This is an explicit telemetry-only mode:
-stdout contains only overlay JSON lines, up to ten snapshots per second. It does
-not record or transmit replays. The existing `--serve` mode and Dossier's normal
-launch stay unchanged. `--leash` can be used with either mode.
+Build Witness for Windows and run it beside osu!stable (natively on Windows or inside its Wine prefix):
 
-The consumer example reads that stream:
-
-```
-cargo run -p dossier-overlay --example monitor
+```sh
+witness.exe --overlay
 ```
 
-Pipe Witness's stdout to the example's stdin on the same machine (or run both
-Windows executables in the prefix). The example prints decoded telemetry; it is
-not a graphical overlay. A lost pipe ends the receiver lifetime. Production hosts
-must read on a worker thread, clear their mailbox on EOF/error and never perform
-pipe reads on a game/render thread.
+Behaviour:
+
+- Explicit telemetry-only mode: stdout emits only overlay JSON lines, capped at 10 snapshots per second. Does not record or transmit replays.
+- `--leash` works with both `--overlay` and `--serve`; existing `--serve` behaviour is unchanged.
+- Inspect the decoded stream locally with the monitor example (pipe Witness's stdout into its stdin on the same OS/prefix):
+  ```sh
+  cargo run -p dossier-overlay --example monitor
+  ```
+
+Host threading rule: production hosts must read the pipe on a dedicated worker thread, clear their mailbox on EOF or error, and never block a game or render thread on pipe I/O.
 
 ## Protocol version 1
 
-Each UTF-8 JSON line is at most 16 KiB including its newline. Every frame contains
-`event: "overlay"`, `version: 1`, a nonzero `session`, an increasing `sequence`,
-and a `kind`. Unknown versions and invalid numeric values are rejected.
+Framing: UTF-8 JSON lines, maximum **16 KiB** per line including the trailing newline. Every message carries `event: "overlay"`, `version: 1`, a non-zero `session`, a strictly increasing `sequence`, and `kind`. Unknown versions, malformed values or oversized lines close the transport immediately without attempting recovery.
 
-- `hello`: `client` (`stable` or `lazer`), `pid`, `build`. Required before data;
-  starts an empty view. Session numbers increase on client reattachment within
-  the same producer process.
-- `snapshot`: `snapshot.screen`, optional `beatmap`, optional `gameplay`, and
-  nullable `watching_replay`. Every snapshot replaces the previous one completely.
-- `disconnected`: clears the view and closes that session. More data requires a
-  new hello with a higher session number.
+Message kinds:
 
-Reset the receiver for a new transport/producer process; its session counter may
-restart. Do not join independent producers onto one receiver. Sequence gaps are
-valid, duplicates and older/foreign sessions are not. Invalid or oversized input
-closes the transport; the bounded reader does not attempt to recover framing.
+- **`hello`:** `client` (`stable` or `lazer`), `pid`, `build`. Required before any data; starts an empty view. `session` increments on client reattachment within the same producer process.
+- **`snapshot`:** `snapshot.screen`, optional `beatmap`, optional `gameplay`, nullable `watching_replay`, optional `meter` and `display`. Each snapshot replaces the previous state completely.
+- **`disconnected`:** Clears the active view and closes that session. Further snapshots require a new `hello` with a higher `session`.
 
-Gameplay includes ruleset, map time in milliseconds (negative lead-in is valid),
-score, current and maximum combo, misses and optional accuracy in percent.
-`legacy_mods` preserves stable's bitmask. `mods` supports lazer acronyms with
-per-mod settings, including custom clock rates. Stable only computes accuracy
-for osu!standard; other rulesets report it as unknown rather than applying the
-standard formula. No replay frames, account tokens or process addresses cross
-this protocol. Map text is capped by the stable publisher.
+Ordering and producer rules:
 
-Three values were added on 10 October 2026 without a new version, all optional:
-`gameplay.unstable_rate` (ten times the spread of the hit errors, at the played
-speed, from two hits on), `gameplay.resting` (the map is in its lead-in, a break
-or its outro; unknown when the map's file could not be read) and
-`snapshot.meter` with `shown` and `scale` (the client's hit error meter, as its
-configuration said when Witness attached; a change made in the client's settings
-is not seen until the next attach). The rules live in `dossier_overlay::live`.
+- Reset the receiver whenever launching a new producer process (whose `session` counter starts over). Never multiplex independent producers into one receiver.
+- Sequence gaps are permitted; duplicates and stale/foreign sessions are rejected.
+- No replay frames, account tokens or raw memory addresses cross this protocol. Stable caps beatmap text lengths before publishing.
 
-Two more followed the same day, again optional and only for osu!standard:
-`gameplay.pp` is the play so far, valued over the part of the map that has been
-judged (the difficulty of the map cut at the last judged object, the hits and
-the best combo as they stand), and `gameplay.pp_clean` is the whole map with a
-full combo, the misses turned into hits and the hundreds and fifties kept. Both
-are worked out by `dossier-assay` in `crates/dossier-witness/src/pace.rs`, as a
-classic score without its total. The value so far is worked out again when the
-hits change, but not more often than every quarter of a second; one calculation
-took at most 6 ms on the maps it was timed on. A map whose file cannot be read
-has neither value.
+### `gameplay` and `snapshot` fields
 
-`gameplay.pp_record` followed: the best PP among the player's own local scores on
-the map, read from the client's `scores.db` (scores under another name are left
-out when the client's configuration names the player) and valued the same way.
-It is read when a play starts and again on a retry. A record that exists only
-online is not known here.
+Standard gameplay fields: `ruleset`, `map_time_ms` (negative lead-in allowed), `score`, `combo`, `max_combo`, `misses`, optional `accuracy` (computed by stable for osu!standard only; other rulesets report unknown rather than applying the standard formula), `legacy_mods` (stable bitmask) and `mods` (lazer acronyms with per-mod settings including custom clock rates).
 
-`snapshot.meter` is no longer fixed at the attach: the configuration file is
-looked at every two seconds and read again when it has been written. Whether
-stable writes it as soon as a setting changes, and not only on leaving, has not
-been confirmed on a running client.
+Optional live metrics (backward-compatible additions to v1, logic in `dossier_overlay::live` and `crates/dossier-witness/src/pace.rs`):
 
-`Mailbox` holds one latest snapshot. Its render-side `try_view` never waits for
-its mutex: if the receiver is busy, the host gets no view for that frame. Data
-expires two seconds after receipt, even if no explicit disconnection arrived.
-Hosts must clear/hide their widgets on an absent view. A stalled stdout reader
-can delay the telemetry producer; it cannot create an unbounded mailbox. Pipe
-writing is synchronous in this opt-in development mode.
+| Field | Scope | Behaviour and caveats |
+| --- | --- | --- |
+| `gameplay.unstable_rate` | All rulesets | `10 * stddev(hit_errors)` at played rate, emitted once at least 2 hits are recorded |
+| `gameplay.resting` | When `.osu` is readable | `true` during lead-in, breaks or outro; absent if the beatmap file cannot be read |
+| `gameplay.pp` | osu!standard, readable `.osu` | Live PP over objects judged so far (computed via `dossier-assay` as classic score without total score); recalculated on hit changes at most once every 250 ms (timed at <= 6 ms) |
+| `gameplay.pp_clean` | osu!standard, readable `.osu` | Full-combo PP for the whole map keeping current 100s/50s and turning misses into hits |
+| `gameplay.pp_record` | osu!standard, local `scores.db` | Best local PP by the player on this map (filtering out other usernames when config names the player), refreshed on play start and retry; online-only records are unknown |
+| `snapshot.meter` | stable config | `shown` and `scale` for the client's hit error meter. Config file is polled every 2 seconds and re-read on modification (unconfirmed whether stable flushes settings changes before exit) |
 
-## Integrating inside the clients
+### Mailbox and expiry
 
-`Host::draw` receives the current view and a viewport in physical pixels plus a
-UI scale. The host owns the game graphics context, runs draw on its proper thread,
-handles window resize/device recreation, and calls `release` before unloading.
-No IPC, disk/network I/O or waiting belongs in draw. This initial HUD is passive;
-there is no input capture or game-control command in the protocol.
+- `Mailbox` retains only the single latest snapshot.
+- Render-side `try_view()` never blocks on its mutex: if the reader holds the lock, that frame sees no view.
+- Snapshots expire **2 seconds** after receipt even without an explicit `disconnected` event; hosts must clear/hide widgets when no valid view is present.
+- In `--overlay` mode, stdout writes are synchronous: a stalled consumer back-pressures the producer instead of growing an unbounded buffer.
 
-- **stable:** implement the in-process graphics host and its lifecycle separately;
-  feed it the stable telemetry stream. Renderer/API detection and loading still
-  need real Windows/Wine validation. The Witness memory reader stays independent
-  of the graphics host.
-- **lazer:** implement a client-side component and telemetry adapter with the
-  same messages. Use osu!framework's update/draw separation, not stable memory
-  offsets or its mods bitmask. `Client::Lazer` and the round-trip tests establish
-  the data contract only, not compatibility with an unmodified lazer release.
-  See the upstream [threading model](https://github.com/ppy/osu-framework/wiki/Threading)
-  and [OsuGame](https://github.com/ppy/osu/blob/master/osu.Game/OsuGame.cs).
+## Client integration contract
 
-Next integration tests must cover fullscreen/windowed rendering, DPI/resize,
-context loss, client restart, a stalled/disconnected transport and host unloading
-without affecting gameplay. Protocol tests cannot establish those properties.
+`Host::draw` receives the current view, viewport size in physical pixels and UI scale. Hosts own their graphics context, draw on the appropriate render thread, handle resize and device loss, and invoke `release` before unloading. Zero IPC, disk/network I/O or blocking waits are allowed inside `draw`. The initial HUD is passive (no input capture or game control commands in the protocol).
 
+- **osu!stable:** Keep Witness Core independent of any graphics host. In-process rendering and renderer detection require live Windows/Wine validation.
+- **osu!lazer:** Implement a client-side component emitting the same protocol using osu!framework's update/draw separation, never stable offsets or bitmasks. `Client::Lazer` validates the wire contract only, not compatibility with unmodified lazer releases. Reference: [osu!framework threading](https://github.com/ppy/osu-framework/wiki/Threading) and [OsuGame.cs](https://github.com/ppy/osu/blob/master/osu.Game/OsuGame.cs).
 
-## macOS stock lazer: current source boundary (2026-10-11)
+Integration verification must cover fullscreen/windowed modes, DPI/resizing, graphics context loss, client restarts, stalled/dropped transports and clean unloading without gameplay stutter.
 
-`tools/macos-overlay` follows runtime-log screen transitions and optionally
-connects to the stock client's localhost WebSocket API, enabled per launch with
-`OSU_WEBSOCKET_SERVER=1`. The installed 2026.1005.1.0 client publishes map metadata
-and user activity, including map maximum PP/combo and mods. It does not publish
-current combo, accuracy or hit offsets in these messages. This is not a gameplay
-producer for protocol version 1: map limits must never be mapped into `Gameplay`.
-See `tools/macos-overlay/README.md` for launch steps and validation limits.
+## macOS stock lazer boundary (2026-10-11)
+
+`tools/macos-overlay` reads lazer's runtime log and optionally connects to stock lazer's localhost WebSocket (`OSU_WEBSOCKET_SERVER=1`, verified on version `2026.1005.1.0`). That WebSocket publishes beatmap metadata, mods and map maximum PP/combo, but **not** live combo, accuracy or hit offsets. It is therefore not a protocol v1 gameplay producer, and map limits must never be mapped into `Gameplay`. See [tools/macos-overlay/README.md](../tools/macos-overlay/README.md).

@@ -76,7 +76,7 @@ Read more: [Duel rules and room flow](docs/duels.md)
 
 ### Community and Witness
 
-- **Community and Telegram.** Sign in with osu! to share clips, browse player dossiers and publish pools. Linking Telegram connects Dossier with the [1984 bot](https://github.com/NaumRedlo/1984) for match notices and chat commands.
+- **Community and Telegram.** Sign in with osu! to share clips, browse player dossiers and publish pools. Linking Telegram connects Dossier with its companion bot for match notices, chat commands and remote video renders.
 - **Witness.** A separate read-only helper (`witness.exe`) watches live osu!stable memory without writing, injecting or sending input. It saves live plays (fails included) as replays and feeds an experimental live overlay. [What Witness reads](docs/witness.md)
 
 *Desktop previews above use sample data. Click any screenshot to open the full-size image.*
